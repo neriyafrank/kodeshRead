@@ -36,6 +36,11 @@ export interface StreamSpec {
   expectedBytes: number | null;
   requireSqliteHeader: boolean;
   progressIntervalMs: number;
+  /** Android foreground notification title. */
+  notificationTitle: string;
+  /** The job card's window (compressed bytes before this stream / of the whole flow; 0 = none): the notification's %. */
+  progressOffset: number;
+  progressTotal: number;
 }
 export interface StreamSpecInput {
   id: string;
@@ -46,6 +51,9 @@ export interface StreamSpecInput {
   expectedBytes?: number | null;
   requireSqliteHeader?: boolean;
   progressIntervalMs?: number;
+  notificationTitle?: string;
+  progressOffset?: number;
+  progressTotal?: number;
 }
 /** `onStreamProgress` event of the native module (bytes as numbers; -1 = unknown). */
 export interface StreamProgressEvent {
@@ -66,6 +74,8 @@ export interface StreamResult {
   bytesDownloaded?: number;
   bytesWritten?: number;
   reconnects?: number;
+  /** Cancelled: by the app ("js"), the notification's ביטול ("notification") or a JS reload ("shutdown"). */
+  cancelledBy?: 'js' | 'notification' | 'shutdown';
   /** Failure: http | network | size | range | checksum | format | disk | engine | cancelled. */
   code?: string;
   message?: string;
@@ -94,8 +104,9 @@ export function tempPathOf(dest: string): string;
 export function nameOfUrl(url: string): string;
 export function buildStreamSpec(s: StreamSpecInput): StreamSpec;
 export function totalSourceBytes(spec: StreamSpec): number | null;
-export function specForCloudPackage(pkg: CloudPackageView, manifestUrl: string, dest: string, id?: string): StreamSpec;
-export function specForRelease(release: { manifest: ReleaseManifest | null; assetUrl: string; compression: Compression; size: number | null }, dest: string, id?: string): StreamSpec;
+export type StreamSpecExtra = Pick<StreamSpecInput, 'notificationTitle' | 'progressOffset' | 'progressTotal' | 'progressIntervalMs'>;
+export function specForCloudPackage(pkg: CloudPackageView, manifestUrl: string, dest: string, id?: string, extra?: StreamSpecExtra): StreamSpec;
+export function specForRelease(release: { manifest: ReleaseManifest | null; assetUrl: string; compression: Compression; size: number | null }, dest: string, id?: string, extra?: StreamSpecExtra): StreamSpec;
 export function chooseCloudStrategy(o: { preview?: boolean; platform?: string; streaming?: boolean; resumableBytes?: number }): CloudStrategy;
 export function chooseReleaseStrategy(o: { platform?: string; streaming?: boolean }): ReleaseStrategy;
 export function requiredFreeBytesStreaming(uncompressedDbBytes: number): number;
@@ -104,6 +115,30 @@ export function createProgressMapper(ctx?: { window?: ProgressWindow | null; exp
 export function createThrottle(intervalMs?: number, now?: () => number): (force?: boolean) => boolean;
 export function parseStreamResult(raw: unknown): StreamResult;
 export function isCancelledResult(r: StreamResult | null | undefined): boolean;
+export function isNotificationCancel(r: StreamResult | null | undefined): boolean;
+export const DEFAULT_NOTIFICATION_TITLE: string;
+export const ORPHAN_MIN_AGE_MS: number;
+export function isStreamTempName(name: string): boolean;
+export interface DirEntry {
+  name: string;
+  mtimeMs?: number | null;
+  size?: number | null;
+}
+export interface OrphanOptions {
+  /** A library job runs in JS: nothing is deleted. */
+  jobActive?: boolean;
+  /** Paths / URIs owned by running native streams (dest + `<dest>.tmp`). */
+  activePaths?: string[];
+  /** Default true: any running stream blocks the whole sweep. */
+  strict?: boolean;
+  now?: number;
+  minAgeMs?: number;
+}
+export function orphanedStreamTemps(entries: DirEntry[], opts?: OrphanOptions): string[];
+export function cleanupOrphanedStreamTemps(
+  fsLike: { list(): DirEntry[] | Promise<DirEntry[]>; remove(name: string): void | Promise<void> },
+  opts?: OrphanOptions,
+): Promise<{ removed: string[]; bytes: number; errors: string[] }>;
 export function streamErrorFrom(r: StreamResult): DownloadError;
 export interface Hasher {
   update(bytes: Uint8Array): void;

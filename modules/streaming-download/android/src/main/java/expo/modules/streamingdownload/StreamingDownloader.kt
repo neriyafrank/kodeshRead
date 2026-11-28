@@ -65,6 +65,9 @@ class StreamingDownloader(
   private val backoffBaseMs: Long = 2_000L,
 ) {
   @Volatile private var cancelled = false
+  /** Who cancelled: "js" (the app's ביטול), "notification" (the notification's ביטול), "shutdown" (JS reload). */
+  @Volatile var cancelledBy: String? = null
+    private set
   @Volatile private var source: SourceInputStream? = null
   private var state = StreamState(SourceInputStream.PHASE_DOWNLOADING)
   private var written = 0L
@@ -72,10 +75,13 @@ class StreamingDownloader(
 
   val isCancelled: Boolean get() = cancelled
 
-  fun cancel() {
+  fun cancel(by: String = "js") {
+    if (cancelledBy == null) cancelledBy = by
     cancelled = true
     source?.abort()
   }
+
+  private fun cancelledResult(): JSONObject = JSONObject().put("ok", false).put("code", "cancelled").put("message", "cancelled").put("cancelledBy", cancelledBy ?: "js")
 
   fun run(): JSONObject {
     val tmp = spec.temp
@@ -110,14 +116,14 @@ class StreamingDownloader(
       return result(true, null, s)
     } catch (e: StreamCancelled) {
       cleanup(tmp)
-      return JSONObject().put("ok", false).put("code", "cancelled").put("message", "cancelled")
+      return cancelledResult()
     } catch (e: StreamError) {
       cleanup(tmp)
-      if (cancelled) return JSONObject().put("ok", false).put("code", "cancelled").put("message", "cancelled")
+      if (cancelled) return cancelledResult()
       return result(false, e, src)
     } catch (e: Throwable) {
       cleanup(tmp)
-      if (cancelled) return JSONObject().put("ok", false).put("code", "cancelled").put("message", "cancelled")
+      if (cancelled) return cancelledResult()
       val code = if (e is IOException && isDiskError(e)) "disk" else "engine"
       return result(false, StreamError(code, e.javaClass.simpleName + ": " + (e.message ?: "")), src)
     } finally {

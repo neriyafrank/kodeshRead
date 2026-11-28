@@ -250,7 +250,11 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > stream; manual redirects, Range on every hop, in-place Range continuation after a drop, per-part + whole-zip SHA-256 on the fly) ->
 > decoder (`ZipEntryInputStream`: own forward-only zip reader, raw Inflater + CRC-32, data descriptors / ZIP64; `GZIPInputStream`; none)
 > -> `<dest>.tmp` (64 KB buffer, fsync) -> size + SQLite header checks -> `renameTo(dest)`; any failure / cancel deletes `<dest>.tmp`.
-> Native thread, `onStreamProgress` events ~200 ms. `shared/streamingDownload.js` = spec builders (`specForCloudPackage`, `specForRelease`),
+> Native thread inside the module's own dataSync foreground service (`StreamingDownloadService` + `plugins/withStreamingDownload.js`;
+> WakeLock, low-priority `מוריד ספרייה… N%` notification with ביטול (`cancelledBy: 'notification'` = the app's ביטול), updated <= 1/s
+> (`NotificationThrottle`), stopped when the last stream ends; same crash-safety rules as import-foreground-service; the stream is NOT
+> wrapped in the job service). `onStreamProgress` events ~200 ms. Startup sweep (`cleanupOrphanedStreamTempsOnStartup`, LibraryProvider):
+> orphaned `*.db.tmp.tmp` deleted only when no JS job and no native stream (`activeDownloads()`) runs and the file is >= 2 min old. `shared/streamingDownload.js` = spec builders (`specForCloudPackage`, `specForRelease`),
 > `streamProgress` / `createProgressMapper` / `createThrottle`, `chooseCloudStrategy` / `chooseReleaseStrategy` (fallbacks: resumable parts
 > pipeline on iOS / Expo Go / when resumable bytes of the release exist; browser preview unchanged), `streamErrorFrom` (DownloadError
 > diagnostics) and `streamToFile`, the JS reference of the native contract. App: `src/services/streamingDownload.ts`, `cloudLibrary.ts`

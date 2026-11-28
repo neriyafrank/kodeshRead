@@ -36,7 +36,7 @@ import { readMeta, SCHEMA_VERSION } from '../../shared/indexer';
 import { runStagedFlow, STAGE_TITLES, type InstalledState, type Plan } from '../../shared/libraryRelease';
 import { clearDownloadState, createHttpEngine, DownloadPausedError, patchDownloadState, readDownloadState, type Connectivity, type DownloadState, type PersistedDownload } from '../../shared/cloudDownload';
 import { checkFreeSpace, cloudManifestUrl, createMemoryIO, existingBytes, formatBytes, packageOf, planPackages, requiredFreeBytesForPlan, stageCloudLibrary, validateCloudManifest, type CloudManifest, type CloudPackageView, type PartsIO } from '../../shared/multipart';
-import { chooseCloudStrategy, createProgressMapper, isCancelledResult, requiredFreeBytesStreaming, specForCloudPackage, streamErrorFrom } from '../../shared/streamingDownload';
+import { chooseCloudStrategy, createProgressMapper, isCancelledResult, isNotificationCancel, requiredFreeBytesStreaming, specForCloudPackage, streamErrorFrom } from '../../shared/streamingDownload';
 import { closeQuietly } from '../db/dbUtils';
 import { coreInfoFromMeta, CORE_TMP_DB, dbFile, EXTENDED_TMP_DB, isWeb, removeDbFiles, toAdapter } from '../db/library';
 import { CancelledError, useLibraryJobs } from '../state/libraryJobs';
@@ -303,15 +303,19 @@ async function streamPackage(io: PartsIO, pkg: CloudPackageView, manifest: Cloud
   useLibraryJobs.getState().update({ pausable: false, streaming: true });
   // Nothing of this package survives an interruption: the saved progress is that of the packages before it.
   await patchDownloadState(io, { mode: 'streaming', progress: { done: win.offset, total: win.total } });
-  const spec = specForCloudPackage(pkg, manifestUrl, dbFile(tmp).uri);
+  // The notification shows the WHOLE flow's percentage (core + extended in one bar), like the job card.
+  const spec = specForCloudPackage(pkg, manifestUrl, dbFile(tmp).uri, undefined, { notificationTitle: 'מוריד ספרייה…', progressOffset: win.offset, progressTotal: win.total });
   const toLine = createProgressMapper({ window: win, expectedBytes: pkg.uncompressedDbBytes });
   const stop = () => cancelled() || pauseRequested();
   try {
-    await withKeepAwake(CLOUD_KEEP_AWAKE_TAG, () =>
-      withJobService('מוריד ספרייה מהענן…', async () => {
+    // The native stream runs in its own dataSync foreground service (WakeLock + notification): no job service here,
+    // or Android would show two notifications.
+    await withKeepAwake(CLOUD_KEEP_AWAKE_TAG, async () => {
         report({ stage: 'מוריד…', fraction: win.total ? win.offset / win.total : 0, detail: win.label, download: 'downloading' });
         const r = await runStreamingDownload(spec, { isCancelled: stop, onProgress: (e) => report(toLine(e)) });
         if (r.ok) return;
+        // "ביטול" in the notification = the app's ביטול.
+        if (isNotificationCancel(r)) useLibraryJobs.getState().requestCancel();
         if (isCancelledResult(r) || stop()) {
           if (cancelled()) throw new CancelledError();
           await patchDownloadState(io, { status: 'paused' });
@@ -320,8 +324,7 @@ async function streamPackage(io: PartsIO, pkg: CloudPackageView, manifest: Cloud
         const err = streamErrorFrom(r);
         await patchDownloadState(io, { status: 'error', error: { code: err.code, message: err.message, diagnostic: err.diagnostic } });
         throw err;
-      }),
-    );
+    });
     report({ stage: 'בודק את מסד הנתונים…', fraction: null, detail: win.label, download: 'completed' });
     await validateStagedCloud(manifest.version, tmp, pkg.kind === 'extended' ? 'extended' : manifest.extended ? 'core' : null);
     await patchDownloadState(io, { packages: { [pkg.kind]: null } });

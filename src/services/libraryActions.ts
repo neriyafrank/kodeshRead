@@ -26,6 +26,7 @@ import { libraryState, STAGE_TITLES, type Plan } from '../../shared/libraryRelea
 import { formatBytes, type CloudManifest } from '../../shared/multipart';
 import { discardCloudDownload, isPreviewCloudDownload, runCloudFlow } from './cloudLibrary';
 import { defaultManifestUrl, downloadAndStageCore, fetchReleaseInfo, type ReleaseInfo } from './coreLibrary';
+import { hasStreamingDownloads } from './streamingDownload';
 import { startJobService } from './jobService';
 import {
   buildCoreFromFolder,
@@ -246,7 +247,10 @@ export function useLibraryActions() {
           useLibraryJobs.getState().update({ stage: 'מתקין…', fraction: null, detail: null });
           await ctl.installCore();
           return `ספריית הליבה הותקנה (גרסה ${version})`;
-        }),
+        },
+        undefined,
+        // A streamed download brings its own foreground service (modules/streaming-download): never two notifications.
+        { service: !hasStreamingDownloads() }),
 
       /**
        * Multi-part cloud library (library-latest), staged: plan `core` (ספריית יסוד), `extended` (only the expansion pack,

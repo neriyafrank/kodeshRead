@@ -544,9 +544,19 @@ part-03 ─┘                                                                GZ
 
 - No archive, part or partial file is ever written: free space needed = the database + 500 MB (the card's warning uses
   this rule when the module is present). RAM is constant (one 64 KB buffer + the decoder window); bytes never reach JS.
-- Runs on a native background thread under the job foreground service; progress events every ~200 ms
-  (`bytesDownloaded`, `totalBytes`, `bytesWritten`) drive the same progress bar / notification
+- Runs on a native background thread inside the module's own **dataSync foreground service**
+  (`StreamingDownloadService`, declared by `plugins/withStreamingDownload.js`: `FOREGROUND_SERVICE`,
+  `FOREGROUND_SERVICE_DATA_SYNC`, `POST_NOTIFICATIONS`, `WAKE_LOCK`) with a partial WakeLock, so switching apps or
+  turning the screen off does not freeze or kill it. Its low-priority ongoing notification (`מוריד ספרייה… 42%`,
+  `חלק 2 מתוך 3 · 1.4 GB / 3.2 GB`, a **ביטול** action) is updated at most once a second and shows the whole flow's
+  percentage; the service stops on completion, error or cancellation. Android 13+: the notification permission is
+  asked once; refusing it only hides the notification. A refused foreground start (Android 12+ from the background) or
+  the Android 15 dataSync time limit never crashes the app: the stream continues without the service.
+- Progress events every ~200 ms (`bytesDownloaded`, `totalBytes`, `bytesWritten`) drive the job card's bar
   (`shared/streamingDownload.js` `streamProgress`).
+- On launch (`LibraryProvider`) a sweep deletes orphaned streaming temp files (`*.db.tmp.tmp`) a hard OS kill left
+  behind — never while a library job or a native stream runs (`activeDownloads()`), never a file touched in the last
+  2 minutes, never a library or the staged `*.db.tmp` (`cleanupOrphanedStreamTemps`).
 - A dropped connection continues **in place** with `Range: bytes=<offset>-` (the decoder keeps its state); backoff
   2 s ... 30 s, offline = `ממתין לחיבור לרשת…`. **ביטול** aborts the request and deletes the temp file.
 - Every failure (bad SHA-256, corrupt archive, wrong size, not a SQLite file, HTTP error) deletes `<dest>.tmp` and leaves

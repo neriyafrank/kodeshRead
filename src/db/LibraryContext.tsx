@@ -13,6 +13,7 @@ import { openTimings, perfLog, runAfterRender } from '../lib/perf';
 import { useSearch } from '../state/searchStore';
 import { useTabs } from '../state/tabsStore';
 import { closeQuietly } from './dbUtils';
+import { cleanupOrphanedStreamTempsOnStartup } from '../services/streamingDownload';
 import { readMeta } from '../../shared/indexer';
 import { deleteExtendedDatabase, deleteStarterDatabase, installStagedCore, installStagedExtended, isWeb, openCoreDatabase, openExtendedDatabase, openStarterDatabase, openUserDatabase, deleteCoreDatabase, starterDbExists, toAdapter, type CoreInfo } from './library';
 
@@ -222,6 +223,13 @@ export function LibraryProvider({ fallback, children }: ProviderProps) {
     const next = busy.current.then(fn, fn);
     busy.current = next.catch(() => undefined);
     return next;
+  }, []);
+
+  // Startup cleanup: `<db>.tmp` files a hard OS kill left mid-stream (never while a download runs; after the first paint).
+  useEffect(() => {
+    runAfterRender(() => {
+      cleanupOrphanedStreamTempsOnStartup().catch((e) => console.warn('orphaned temp cleanup failed', e));
+    });
   }, []);
 
   useEffect(() => {

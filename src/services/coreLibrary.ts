@@ -24,7 +24,7 @@ import { readMeta, SCHEMA_VERSION } from '../../shared/indexer';
 import { compressionOf, decompressStream, isDirectAssetUrl, resolveAssetUrl, validateManifest, type Compression, type ReleaseManifest } from '../../shared/release';
 import { closeQuietly } from '../db/dbUtils';
 import { coreInfoFromMeta, CORE_TMP_DB, dbFile, EXTENDED_TMP_DB, isWeb, removeDbFiles, toAdapter } from '../db/library';
-import { chooseReleaseStrategy, createProgressMapper, isCancelledResult, specForRelease, streamErrorFrom } from '../../shared/streamingDownload';
+import { chooseReleaseStrategy, createProgressMapper, isCancelledResult, isNotificationCancel, specForRelease, streamErrorFrom } from '../../shared/streamingDownload';
 import { CancelledError, formatMB, useLibraryJobs } from '../state/libraryJobs';
 import { hasStreamingDownloads, removeStreamTemp, runStreamingDownload } from './streamingDownload';
 
@@ -173,7 +173,7 @@ async function streamAndStageCore(release: ReleaseInfo): Promise<string> {
   useLibraryJobs.getState().update({ streaming: true });
   try {
     progress('מוריד…', 0);
-    const r = await runStreamingDownload(specForRelease(release, dbFile(CORE_TMP_DB).uri), {
+    const r = await runStreamingDownload(specForRelease(release, dbFile(CORE_TMP_DB).uri, undefined, { notificationTitle: 'מוריד ספרייה…' }), {
       isCancelled: cancelled,
       onProgress: (e) => {
         const line = toLine(e);
@@ -181,6 +181,7 @@ async function streamAndStageCore(release: ReleaseInfo): Promise<string> {
       },
     });
     if (!r.ok) {
+      if (isNotificationCancel(r)) useLibraryJobs.getState().requestCancel();
       if (isCancelledResult(r) || cancelled()) throw new CancelledError();
       throw streamErrorFrom(r);
     }

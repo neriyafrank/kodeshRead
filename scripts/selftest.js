@@ -1489,6 +1489,118 @@ async function streamingDownloadTests() {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 
+  await check('streaming: orphaned <db>.tmp sweep: deletes only stale streaming temps; never while a job / stream runs', () => {
+    const now = 10_000_000;
+    const old = now - sd.ORPHAN_MIN_AGE_MS - 1;
+    const entries = [
+      { name: 'core_library.db.tmp.tmp', mtimeMs: old },
+      { name: 'extended_library.db.tmp.tmp', mtimeMs: null },
+      { name: 'core_library.db.tmp', mtimeMs: old }, // the staged DB (installed by LibraryController): never touched here
+      { name: 'core_library.db', mtimeMs: old },
+      { name: 'core_library.db-wal', mtimeMs: old },
+      { name: 'user_library.db', mtimeMs: old },
+      { name: 'core_library.build.db', mtimeMs: old },
+      { name: 'fresh.db.tmp.tmp', mtimeMs: now - 1000 }, // being written a second ago
+    ];
+    assert.deepStrictEqual(sd.orphanedStreamTemps(entries, { now }), ['core_library.db.tmp.tmp', 'extended_library.db.tmp.tmp']);
+    assert.deepStrictEqual(sd.orphanedStreamTemps(entries, { now, jobActive: true }), [], 'a library job runs: nothing is deleted');
+    assert.deepStrictEqual(sd.orphanedStreamTemps(entries, { now, activePaths: ['/data/user/0/app/files/SQLite/extended_library.db.tmp.tmp'] }), [], 'any running native stream blocks the sweep');
+    assert.deepStrictEqual(
+      sd.orphanedStreamTemps(entries, { now, strict: false, activePaths: ['file:///data/SQLite/core_library.db.tmp', 'file:///data/SQLite/core_library.db.tmp.tmp'] }),
+      ['extended_library.db.tmp.tmp'],
+      'non-strict: the running stream\'s own files are kept (paths or file:// URIs)',
+    );
+    assert.deepStrictEqual(sd.orphanedStreamTemps(entries, { now, minAgeMs: 0 }), ['core_library.db.tmp.tmp', 'extended_library.db.tmp.tmp', 'fresh.db.tmp.tmp']);
+    assert.ok(sd.isStreamTempName('core_library.db.tmp.tmp') && sd.isStreamTempName('x.sqlite3.tmp.tmp') && !sd.isStreamTempName('core_library.db.tmp') && !sd.isStreamTempName('core_library.db'));
+    // Every temp the app streams into is recognised by the sweep.
+    for (const dest of ['core_library.db.tmp', 'extended_library.db.tmp']) assert.ok(sd.isStreamTempName(sd.tempPathOf(dest)), dest);
+  });
+
+  await check('streaming: startup sweep on a real directory (a killed stream\'s GB-sized temp freed; an active download is never deleted)', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kodeshread-orphans-'));
+    try {
+      const put = (n, bytes, ageMs) => {
+        fs.writeFileSync(path.join(dir, n), Buffer.alloc(bytes, 1));
+        const t = (Date.now() - ageMs) / 1000;
+        fs.utimesSync(path.join(dir, n), t, t);
+      };
+      put('core_library.db.tmp.tmp', 4096, 3600_000); // left by an OS kill an hour ago
+      put('core_library.db', 100, 3600_000);
+      put('core_library.db.tmp', 100, 3600_000);
+      const fsLike = {
+        list: () => fs.readdirSync(dir).map((name) => ({ name, size: fs.statSync(path.join(dir, name)).size, mtimeMs: fs.statSync(path.join(dir, name)).mtimeMs })),
+        remove: (name) => fs.rmSync(path.join(dir, name)),
+      };
+      // 1. a download is active (JS job, or a native stream): everything stays.
+      assert.deepStrictEqual((await sd.cleanupOrphanedStreamTemps(fsLike, { jobActive: true })).removed, []);
+      assert.deepStrictEqual((await sd.cleanupOrphanedStreamTemps(fsLike, { activePaths: [path.join(dir, 'core_library.db.tmp.tmp')] })).removed, []);
+      assert.ok(fs.existsSync(path.join(dir, 'core_library.db.tmp.tmp')), 'the active download\'s temp file is intact');
+      // 2. nothing runs: the orphan goes, the libraries stay.
+      const r = await sd.cleanupOrphanedStreamTemps(fsLike, {});
+      assert.deepStrictEqual([r.removed, r.bytes, r.errors], [['core_library.db.tmp.tmp'], 4096, []]);
+      assert.deepStrictEqual(fs.readdirSync(dir).sort(), ['core_library.db', 'core_library.db.tmp']);
+      // 3. failures are reported, never thrown (a startup path must not crash).
+      const broken = await sd.cleanupOrphanedStreamTemps({ list: () => { throw new Error('EACCES'); }, remove: () => undefined }, {});
+      assert.deepStrictEqual([broken.removed, broken.errors], [[], ['EACCES']]);
+      const stuck = await sd.cleanupOrphanedStreamTemps({ list: () => [{ name: 'a.db.tmp.tmp' }], remove: () => { throw new Error('busy'); } }, {});
+      assert.deepStrictEqual([stuck.removed, stuck.errors], [[], ['a.db.tmp.tmp: busy']]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  await check('streaming: foreground notification fields of the spec; the notification\'s ביטול is a real cancel', () => {
+    const spec = sd.specForCloudPackage(pkg, 'https://h/r/library-manifest.json', '/d/core.db.tmp', 'c', { notificationTitle: 'מוריד ספרייה…', progressOffset: 100, progressTotal: 900 });
+    assert.deepStrictEqual([spec.notificationTitle, spec.progressOffset, spec.progressTotal], ['מוריד ספרייה…', 100, 900]);
+    const plain = sd.buildStreamSpec({ id: 'x', dest: '/d/x.db', sources: [{ url: 'https://h/x.db' }] });
+    assert.deepStrictEqual([plain.notificationTitle, plain.progressOffset, plain.progressTotal], [sd.DEFAULT_NOTIFICATION_TITLE, 0, 0]);
+    assert.throws(() => sd.buildStreamSpec({ id: 'x', dest: '/d/x.db', sources: [{ url: 'https://h/x.db' }], progressTotal: -5 }), /non-negative/);
+    assert.ok(sd.isNotificationCancel({ ok: false, code: 'cancelled', cancelledBy: 'notification' }));
+    assert.ok(!sd.isNotificationCancel({ ok: false, code: 'cancelled', cancelledBy: 'js' }) && !sd.isNotificationCancel({ ok: false, code: 'http', cancelledBy: 'notification' }));
+  });
+
+  await check('streaming: dataSync foreground service is declared (plugin + manifest merge) and wired (start / ~1 s updates / stop / cancel)', () => {
+    const plugin = require('../plugins/withStreamingDownload');
+    const mf = { manifest: { $: {}, application: [{ $: { 'android:name': '.MainApplication' } }] } };
+    plugin.applyStreamingDownload(mf);
+    plugin.applyStreamingDownload(mf);
+    const svc = mf.manifest.application[0].service;
+    assert.strictEqual(svc.length, 1, 'idempotent');
+    assert.deepStrictEqual(svc[0].$, { 'android:name': 'expo.modules.streamingdownload.StreamingDownloadService', 'android:exported': 'false', 'android:foregroundServiceType': 'dataSync' });
+    const perms = mf.manifest['uses-permission'].map((p) => p.$['android:name']);
+    assert.deepStrictEqual(perms, ['android.permission.FOREGROUND_SERVICE', 'android.permission.FOREGROUND_SERVICE_DATA_SYNC', 'android.permission.POST_NOTIFICATIONS', 'android.permission.WAKE_LOCK']);
+    // Coexists with the other two services (prebuild runs all plugins on one manifest).
+    require('../plugins/withImportForegroundService').applyImportForegroundService(mf);
+    require('../plugins/withCloudDownload').applyCloudDownload(mf);
+    assert.strictEqual(mf.manifest.application[0].service.length, 3);
+    assert.strictEqual(new Set(mf.manifest['uses-permission'].map((p) => p.$['android:name'])).size, mf.manifest['uses-permission'].length, 'no duplicate permission');
+    assert.ok(JSON.parse(fs.readFileSync(path.join(ROOT, 'app.json'), 'utf8')).expo.plugins.includes('./plugins/withStreamingDownload'));
+    const kt = (f) => fs.readFileSync(path.join(ROOT, 'modules/streaming-download/android/src/main/java/expo/modules/streamingdownload', f), 'utf8');
+    const service = kt('StreamingDownloadService.kt');
+    assert.ok(/FOREGROUND_SERVICE_TYPE_DATA_SYNC/.test(service) && /override fun onTimeout\(startId: Int, fgsType: Int\)/.test(service), 'typed foreground start + Android 15 time limit');
+    assert.ok(/PARTIAL_WAKE_LOCK/.test(service) && /STOP_FOREGROUND_REMOVE/.test(service) && /START_NOT_STICKY/.test(service));
+    assert.ok(/catch \(e: Exception\) \{\s*\/\/ Android 12\+ from the background/.test(service), 'a refused startForegroundService() never crashes');
+    assert.ok(/stopRequested \|\| StreamingJobs\.isEmpty/.test(service) && !service.split('\n').some((l) => !/^\s*(\*|\/\/)/.test(l) && /stopService\(/.test(l)), 'never stopService() before startForeground()');
+    assert.ok(/ACTION_CANCEL/.test(service) && /cancelAll\("notification"\)/.test(service));
+    const note = kt('StreamingNotification.kt');
+    assert.ok(/IMPORTANCE_LOW/.test(note) && /"ביטול"/.test(note) && /setOngoing\(true\)/.test(note) && /setOnlyAlertOnce\(true\)/.test(note));
+    assert.ok(/catch \(e: Exception\)/.test(note.slice(note.indexOf('fun notify'))), 'a missing POST_NOTIFICATIONS never throws');
+    assert.ok(/"מוריד ספרייה…"/.test(kt('StreamSpec.kt')));
+    const mod = kt('StreamingDownloadModule.kt');
+    assert.ok(/StreamingDownloadService\.begin\(/.test(mod) && /StreamingDownloadService\.finish\(\)/.test(mod) && /NOTIFY_INTERVAL_MS = 1_000L/.test(mod) && /Function\("activeDownloads"\)/.test(mod));
+    assert.ok(/finally \{[^}]*StreamingJobs\.remove\(spec\.id, job\)\) StreamingDownloadService\.finish\(\)/.test(mod), 'stopped on completion, error and cancellation alike');
+    const app = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
+    const cloud = app('src/services/cloudLibrary.ts');
+    const body = cloud.slice(cloud.indexOf('async function streamPackage'), cloud.indexOf('/**', cloud.indexOf('async function streamPackage')));
+    assert.ok(!/withJobService/.test(body), 'the stream does not ALSO start the job service (no second notification)');
+    assert.ok(/progressTotal: win\.total/.test(body) && /isNotificationCancel\(r\)/.test(body));
+    assert.ok(/service: !hasStreamingDownloads\(\)/.test(app('src/services/libraryActions.ts')));
+    const wrap = app('src/services/streamingDownload.ts');
+    assert.ok(/POST_NOTIFICATIONS/.test(wrap) && /Number\(Platform\.Version\) < 33/.test(wrap), 'Android 13+ permission asked, never required');
+    assert.ok(/jobActive: !!useLibraryJobs\.getState\(\)\.job, activePaths/.test(wrap), 'the startup sweep checks the JS job and the native streams');
+    assert.ok(/cleanupOrphanedStreamTempsOnStartup\(\)/.test(app('src/db/LibraryContext.tsx')), 'runs on launch');
+  });
+
   await check('streaming: the Android module is wired (Kotlin streaming + decoders + checks, autolinking config, app integration, fallbacks kept)', () => {
     const dir = path.join(ROOT, 'modules/streaming-download');
     const kt = (f) => fs.readFileSync(path.join(dir, 'android/src/main/java/expo/modules/streamingdownload', f), 'utf8');

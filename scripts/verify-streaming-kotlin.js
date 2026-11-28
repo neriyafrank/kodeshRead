@@ -43,7 +43,15 @@ const STUBS = `
 package android.content
 abstract class Context { abstract fun getSystemService(name: String): Any?
   open val applicationContext: Context get() = this
-  companion object { const val CONNECTIVITY_SERVICE = "connectivity" } }
+  open val packageName: String get() = "app"
+  open val packageManager: android.content.pm.PackageManager get() = throw IllegalStateException()
+  fun startForegroundService(i: Intent): Any? = null
+  fun startService(i: Intent): Any? = null
+  companion object { const val CONNECTIVITY_SERVICE = "connectivity"; const val NOTIFICATION_SERVICE = "notification"; const val POWER_SERVICE = "power" } }
+class Intent(c: Context? = null, cls: Class<*>? = null) { var flags: Int = 0
+  fun setAction(a: String): Intent = this; val action: String? = null
+  fun putExtra(k: String, v: String): Intent = this; fun getStringExtra(k: String): String? = null
+  companion object { const val FLAG_ACTIVITY_NEW_TASK = 1; const val FLAG_ACTIVITY_RESET_TASK_IF_NEEDED = 2 } }
 ---
 package android.net
 class Network
@@ -54,6 +62,55 @@ abstract class ConnectivityManager { abstract val activeNetwork: Network?
 ---
 package android.util
 object Log { @JvmStatic fun w(tag: String, msg: String, t: Throwable?): Int = 0 }
+---
+package android.os
+interface IBinder
+object Build { object VERSION { @JvmField val SDK_INT: Int = 34 }
+  object VERSION_CODES { const val O = 26; const val Q = 29; const val S = 31 } }
+class Looper { companion object { @JvmStatic fun getMainLooper(): Looper = Looper() } }
+class Handler(l: Looper) { fun post(r: Runnable): Boolean { r.run(); return true } }
+class PowerManager { companion object { const val PARTIAL_WAKE_LOCK = 1 }
+  fun newWakeLock(level: Int, tag: String): WakeLock = WakeLock()
+  class WakeLock { val isHeld: Boolean = false; fun setReferenceCounted(b: Boolean) {}; fun acquire(ms: Long) {}; fun release() {} } }
+---
+package android.content.pm
+object ServiceInfo { const val FOREGROUND_SERVICE_TYPE_DATA_SYNC = 1 }
+abstract class PackageManager { abstract fun getLaunchIntentForPackage(p: String): android.content.Intent? }
+---
+package android
+object R { object drawable { const val stat_sys_download = 1; const val ic_menu_close_clear_cancel = 2 } }
+---
+package android.app
+import android.content.Context
+import android.content.Intent
+abstract class Service : Context() {
+  abstract fun onBind(intent: Intent?): android.os.IBinder?
+  open fun onCreate() {}
+  open fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = 0
+  open fun onTimeout(startId: Int, fgsType: Int) {}
+  open fun onDestroy() {}
+  fun startForeground(id: Int, n: Notification) {}
+  fun startForeground(id: Int, n: Notification, type: Int) {}
+  fun stopForeground(flags: Int) {}
+  fun stopSelf() {}
+  override fun getSystemService(name: String): Any? = null
+  companion object { const val START_NOT_STICKY = 2; const val STOP_FOREGROUND_REMOVE = 1 } }
+class Notification { companion object { const val PRIORITY_LOW = -1; const val CATEGORY_PROGRESS = "progress"; const val FOREGROUND_SERVICE_IMMEDIATE = 1 }
+  class Builder(c: Context, ch: String = "") {
+    fun setPriority(p: Int) = this; fun setSmallIcon(i: Int) = this; fun setContentTitle(s: CharSequence) = this
+    fun setContentText(s: CharSequence) = this; fun setOngoing(b: Boolean) = this; fun setOnlyAlertOnce(b: Boolean) = this
+    fun setShowWhen(b: Boolean) = this; fun setCategory(c: String) = this; fun setProgress(m: Int, p: Int, i: Boolean) = this
+    fun setForegroundServiceBehavior(b: Int) = this; fun setContentIntent(p: PendingIntent) = this
+    fun addAction(icon: Int, title: CharSequence, p: PendingIntent) = this; fun build(): Notification = Notification() } }
+class NotificationChannel(id: String, name: CharSequence, importance: Int) { var description: String? = null
+  fun setShowBadge(b: Boolean) {}; fun enableVibration(b: Boolean) {}; fun setSound(u: Any?, a: Any?) {} }
+abstract class NotificationManager { companion object { const val IMPORTANCE_LOW = 2 }
+  abstract fun getNotificationChannel(id: String): NotificationChannel?
+  abstract fun createNotificationChannel(c: NotificationChannel)
+  abstract fun notify(id: Int, n: Notification) }
+class PendingIntent { companion object { const val FLAG_UPDATE_CURRENT = 1; const val FLAG_IMMUTABLE = 2
+  @JvmStatic fun getActivity(c: Context, r: Int, i: Intent, f: Int): PendingIntent = PendingIntent()
+  @JvmStatic fun getService(c: Context, r: Int, i: Intent, f: Int): PendingIntent = PendingIntent() } }
 ---
 package expo.modules.kotlin
 interface Promise { fun resolve(value: Any?); fun reject(code: String?, message: String?, cause: Throwable?) }
@@ -90,15 +147,38 @@ function kotlinc(args, label) {
 
 async function main() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kt-stream-'));
-  const core = ['StreamSpec.kt', 'StreamErrors.kt', 'SourceInputStream.kt', 'ZipEntryInputStream.kt', 'StreamingDownloader.kt'].map((f) => path.join(SRC, f));
+  // No android.* imports: these run on the JVM.
+  const core = ['StreamSpec.kt', 'StreamErrors.kt', 'SourceInputStream.kt', 'ZipEntryInputStream.kt', 'StreamingDownloader.kt', 'StreamingNotificationText.kt', 'StreamingJobs.kt'].map((f) => path.join(SRC, f));
+  const androidFiles = ['StreamingDownloadModule.kt', 'StreamingDownloadService.kt', 'StreamingNotification.kt'].map((f) => path.join(SRC, f));
+  const listed = fs.readdirSync(SRC).filter((f) => f.endsWith('.kt')).sort();
+  assert.deepStrictEqual(listed, [...core, ...androidFiles].map((f) => path.basename(f)).sort(), 'every Kotlin file of the module is compiled here');
   console.log('compiling the core classes + harness…');
   kotlinc([...core, path.join(ROOT, 'modules/streaming-download/jvm-test/Harness.kt'), '-cp', JSON_JAR, '-include-runtime', '-d', path.join(tmp, 'harness.jar')], 'core');
 
-  console.log('type-checking StreamingDownloadModule.kt against Expo / android stubs…');
+  console.log('type-checking the module, service and notification against Expo / android stubs…');
   const stubDir = path.join(tmp, 'stubs');
   fs.mkdirSync(stubDir);
   STUBS.split('---').forEach((src, i) => fs.writeFileSync(path.join(stubDir, `Stub${i}.kt`), src.trim() + '\n'));
-  kotlinc([...core, path.join(SRC, 'StreamingDownloadModule.kt'), ...fs.readdirSync(stubDir).map((f) => path.join(stubDir, f)), '-cp', JSON_JAR, '-d', path.join(tmp, 'module-check')], 'module');
+  kotlinc([...core, ...androidFiles, ...fs.readdirSync(stubDir).map((f) => path.join(stubDir, f)), '-cp', JSON_JAR, '-d', path.join(tmp, 'module-check')], 'module');
+
+  // --- unit checks of the foreground-service wiring (notification text, 1 s throttle, job registry) -----------
+  let failed = 0;
+  {
+    const r = spawnSync('java', ['-cp', `${path.join(tmp, 'harness.jar')}${path.delimiter}${JSON_JAR}`, 'expo.modules.streamingdownload.HarnessKt', '--units'], { encoding: 'utf8' });
+    const lines = (r.stdout || '').trim().split('\n').filter((l) => l.startsWith('{'));
+    if (!lines.length) {
+      console.error(`✗ units: no output\n${r.stdout}\n${r.stderr}`);
+      failed++;
+    }
+    for (const l of lines) {
+      const u = JSON.parse(l);
+      if (u.ok) console.log(`✓ ${u.unit}`);
+      else {
+        failed++;
+        console.error(`✗ ${u.unit}: ${u.detail}`);
+      }
+    }
+  }
 
   // --- fixtures -----------------------------------------------------------------------------------------------
   const db = fs.readFileSync(path.join(ROOT, 'assets/db/library.db'));
@@ -200,7 +280,6 @@ async function main() {
   ];
   if (infozip) jobs.push({ spec: { id: 'info-zip', dest: dest('info.db'), compression: 'zip', sources: [src('info.zip')], expectedBytes: db.length }, expect: 'ok' });
 
-  let failed = 0;
   for (const job of jobs) {
     if (job.cut) cut.set(job.cut[0], job.cut[1]);
     ignoreRange.clear();
@@ -255,7 +334,7 @@ async function main() {
   }
   server.close();
   fs.rmSync(tmp, { recursive: true, force: true });
-  console.log(failed ? `\n${failed} Kotlin scenario(s) failed` : `\nall ${jobs.length} Kotlin scenarios passed`);
+  console.log(failed ? `\n${failed} Kotlin check(s) failed` : `\nall Kotlin unit checks and ${jobs.length} scenarios passed`);
   process.exit(failed ? 1 : 0);
 }
 

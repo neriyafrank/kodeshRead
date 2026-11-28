@@ -35,6 +35,11 @@ data class StreamSpec(
   val expectedBytes: Long,
   val requireSqliteHeader: Boolean,
   val progressIntervalMs: Long,
+  /** Foreground notification title ("מוריד ספרייה…"). */
+  val notificationTitle: String = DEFAULT_TITLE,
+  /** The job card's window: compressed bytes of the packages before this stream / of the whole flow (0 = none). */
+  val progressOffset: Long = 0L,
+  val progressTotal: Long = 0L,
 ) {
   /** `<dest>.tmp`: the only file written while the stream runs. */
   val temp: File get() = File(dest.path + TEMP_SUFFIX)
@@ -44,6 +49,7 @@ data class StreamSpec(
 
   companion object {
     const val TEMP_SUFFIX = ".tmp"
+    const val DEFAULT_TITLE = "מוריד ספרייה…"
     private val HEX64 = Regex("^[0-9a-f]{64}$")
     private val COMPRESSIONS = setOf("gzip", "zip", "none")
 
@@ -74,6 +80,9 @@ data class StreamSpec(
         expectedBytes = if (o.has("expectedBytes") && !o.isNull("expectedBytes")) o.getLong("expectedBytes") else -1L,
         requireSqliteHeader = o.optBoolean("requireSqliteHeader", true),
         progressIntervalMs = o.optLong("progressIntervalMs", 200L).coerceIn(50L, 5_000L),
+        notificationTitle = o.optString("notificationTitle", "").trim().ifEmpty { DEFAULT_TITLE }.take(80),
+        progressOffset = o.optLong("progressOffset", 0L).coerceAtLeast(0L),
+        progressTotal = o.optLong("progressTotal", 0L).coerceAtLeast(0L),
       )
     }
 
