@@ -7,7 +7,7 @@ import android.util.Log
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
-import java.util.concurrent.ConcurrentHashMap
+import org.json.JSONArray
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -16,17 +16,20 @@ import java.util.concurrent.Executors
  *
  *   start(specJson) -> result JSON      resolves when the job ends: { ok: true, bytesDownloaded, bytesWritten } or
  *                                       { ok: false, code, message, source, httpStatus, bytes, expected, attempts, host }
- *                                       (code "cancelled" after cancel()). Never rejects for a download failure.
+ *                                       (code "cancelled" + cancelledBy "js" | "notification" | "shutdown").
+ *                                       Never rejects for a download failure.
  *   cancel(id) -> boolean               aborts the HTTP stream; the job deletes `<dest>.tmp` and resolves "cancelled"
+ *   activeDownloads() -> JSON           absolute paths owned by running streams (dest + `<dest>.tmp`): the startup
+ *                                       cleanup of orphaned temp files never touches them
  *   isNetworkAvailable()
  *   event onStreamProgress              { id, phase, bytesDownloaded, totalBytes, bytesWritten, expectedBytes,
  *                                         sourceIndex, sourceCount, attempt, delayMs, reason }, every ~200 ms
  *
- * Each job runs on its own background thread (never the JS or UI thread). The process is kept alive by the job
- * foreground service the JS side starts around the job (modules/import-foreground-service, dataSync + WakeLock).
+ * Each job runs on its own background thread (never the JS or UI thread) inside [StreamingDownloadService], a dataSync
+ * foreground service with a WakeLock and an ongoing notification updated at most once a second; the service stops when
+ * the last stream ends (completed, failed or cancelled).
  */
 class StreamingDownloadModule : Module() {
-  private val jobs = ConcurrentHashMap<String, StreamingDownloader>()
   private val executor: ExecutorService = Executors.newCachedThreadPool { r -> Thread(r, "kodeshread-stream").apply { isDaemon = true } }
 
   private val context: Context?
@@ -45,16 +48,25 @@ class StreamingDownloadModule : Module() {
           promise.reject("ERR_STREAM_SPEC", e.message ?: "invalid stream spec", e)
           return@AsyncFunction
         }
+      val ctx = context
+      val throttle = NotificationThrottle(NOTIFY_INTERVAL_MS)
       val job =
         StreamingDownloader(
           spec,
-          onProgress = { p -> sendEvent(PROGRESS_EVENT, p.toMap()) },
+          onProgress = { p ->
+            sendEvent(PROGRESS_EVENT, p.toMap())
+            if (ctx != null && throttle.allow(p.phase)) {
+              val c = StreamingNotificationText.of(spec, p)
+              StreamingDownloadService.update(ctx, c.title, c.text, c.percent)
+            }
+          },
           networkAvailable = { networkAvailable(context) },
         )
-      if (jobs.putIfAbsent(spec.id, job) != null) {
+      if (!StreamingJobs.add(spec, job)) {
         promise.reject("ERR_STREAM_BUSY", "a streaming download with id ${spec.id} is already running", null)
         return@AsyncFunction
       }
+      if (ctx != null) StreamingDownloadService.begin(ctx, spec.notificationTitle)
       executor.execute {
         try {
           promise.resolve(job.run().toString())
@@ -62,15 +74,18 @@ class StreamingDownloadModule : Module() {
           Log.w(TAG, "streaming download crashed", e)
           promise.reject("ERR_STREAM_ENGINE", e.javaClass.simpleName + ": " + (e.message ?: ""), e)
         } finally {
-          jobs.remove(spec.id, job)
+          // Completed, failed or cancelled: the last stream out stops the foreground service.
+          if (StreamingJobs.remove(spec.id, job)) StreamingDownloadService.finish()
         }
       }
     }
 
     AsyncFunction("cancel") { id: String ->
-      val job = jobs[id]
-      job?.cancel()
-      job != null
+      StreamingJobs.cancel(id, "js")
+    }
+
+    Function("activeDownloads") {
+      JSONArray(StreamingJobs.activePaths()).toString()
     }
 
     Function("isNetworkAvailable") {
@@ -79,7 +94,7 @@ class StreamingDownloadModule : Module() {
 
     OnDestroy {
       // The JS runtime is going away (reload): stop every stream; each job removes its own temp file.
-      for (job in jobs.values) job.cancel()
+      StreamingJobs.cancelAll("shutdown")
       executor.shutdown()
     }
   }
@@ -87,6 +102,7 @@ class StreamingDownloadModule : Module() {
   companion object {
     private const val TAG = "StreamingDownload"
     const val PROGRESS_EVENT = "onStreamProgress"
+    private const val NOTIFY_INTERVAL_MS = 1_000L
 
     fun networkAvailable(ctx: Context?): Boolean {
       val cm = ctx?.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true

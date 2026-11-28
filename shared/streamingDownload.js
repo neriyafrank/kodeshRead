@@ -46,6 +46,7 @@ const HEX64 = /^[0-9a-f]{64}$/;
 
 /** `<dest>.tmp`: the only file the stream writes until every check passed. */
 const tempPathOf = (dest) => String(dest) + TEMP_SUFFIX;
+const DEFAULT_NOTIFICATION_TITLE = 'מוריד ספרייה…';
 
 // ------------------------------------------------------------------------------------------------
 // Spec
@@ -105,6 +106,10 @@ function buildStreamSpec(s) {
     expectedBytes: sizeOrNull(o.expectedBytes, 'expectedBytes'),
     requireSqliteHeader: o.requireSqliteHeader !== false,
     progressIntervalMs: interval,
+    // The Android foreground notification: its title and the job card's window (whole-flow percentage).
+    notificationTitle: String(o.notificationTitle || DEFAULT_NOTIFICATION_TITLE).slice(0, 80),
+    progressOffset: sizeOrNull(o.progressOffset, 'progressOffset') || 0,
+    progressTotal: sizeOrNull(o.progressTotal, 'progressTotal') || 0,
   };
 }
 
@@ -123,8 +128,9 @@ function partUrlOf(manifestUrl, part) {
  * One package of the multi-part cloud release (shared/multipart.js packageOf) as ONE stream: every part in order with
  * its size + SHA-256, the whole-zip SHA-256, the extracted size. `dest` = the staging DB (SQLite/core_library.db.tmp).
  */
-function specForCloudPackage(pkg, manifestUrl, dest, id) {
+function specForCloudPackage(pkg, manifestUrl, dest, id, extra) {
   return buildStreamSpec({
+    ...(extra || {}),
     id: id || `${pkg.kind || 'core'}-${String(pkg.fullZipSha256).slice(0, 12)}`,
     dest,
     compression: 'zip',
@@ -138,9 +144,10 @@ function specForCloudPackage(pkg, manifestUrl, dest, id) {
  * A single-file release (shared/release.js: manifest.json -> .gz / .zip / .db, or a direct asset URL) as one stream.
  * `release` = { manifest | null, assetUrl, compression, size }.
  */
-function specForRelease(release, dest, id) {
+function specForRelease(release, dest, id, extra) {
   const m = release.manifest || null;
   return buildStreamSpec({
+    ...(extra || {}),
     id: id || `release-${Date.now().toString(36)}`,
     dest,
     compression: release.compression || 'none',
@@ -304,6 +311,75 @@ function parseStreamResult(raw) {
 }
 
 const isCancelledResult = (r) => !!r && r.ok !== true && r.code === 'cancelled';
+/** Cancelled from the Android notification's "ביטול" (not from the app): the job is cancelled like the app's ביטול. */
+const isNotificationCancel = (r) => isCancelledResult(r) && r.cancelledBy === 'notification';
+
+// ------------------------------------------------------------------------------------------------
+// Orphaned temp files (a hard OS kill mid-stream leaves `<dest>.tmp`: up to the size of the database)
+// ------------------------------------------------------------------------------------------------
+
+/** A streaming temp file: `<staging db>.tmp`, i.e. `core_library.db.tmp.tmp` / `extended_library.db.tmp.tmp`. */
+const STREAM_TEMP_RE = /\.(db|sqlite3?)\.tmp\.tmp$/i;
+const isStreamTempName = (name) => STREAM_TEMP_RE.test(String(name || ''));
+/** Files younger than this are never treated as orphans (belt and braces next to the active-download check). */
+const ORPHAN_MIN_AGE_MS = 2 * 60 * 1000;
+const baseName = (p) => {
+  const s = String(p || '').replace(/[?#].*$/, '').replace(/\/+$/, '');
+  let b = s.slice(s.lastIndexOf('/') + 1);
+  try {
+    b = decodeURIComponent(b);
+  } catch {
+    // keep it
+  }
+  return b;
+};
+
+/**
+ * Which entries of a directory listing are orphaned streaming temp files (pure). Nothing is an orphan while a library
+ * job runs in JS (`jobActive`) or the native module reports any running stream; a file owned by a running stream
+ * (`activePaths`: dest / `<dest>.tmp`, paths or file:// URIs) or modified within `minAgeMs` is always kept.
+ *   entries: [{ name, mtimeMs? }]
+ */
+function orphanedStreamTemps(entries, opts) {
+  const o = opts || {};
+  if (o.jobActive) return [];
+  const active = (o.activePaths || []).map(baseName);
+  if (active.length && o.strict !== false) return [];
+  const keep = new Set(active);
+  const now = o.now == null ? Date.now() : o.now;
+  const minAge = o.minAgeMs == null ? ORPHAN_MIN_AGE_MS : o.minAgeMs;
+  return (entries || [])
+    .filter((e) => e && isStreamTempName(e.name) && !keep.has(e.name))
+    .filter((e) => !(typeof e.mtimeMs === 'number' && e.mtimeMs > 0 && now - e.mtimeMs < minAge))
+    .map((e) => e.name);
+}
+
+/**
+ * The startup sweep: lists a directory, deletes its orphaned streaming temp files, returns what was removed (bytes
+ * included). Never throws (a failed listing / deletion is reported in `errors`).
+ *   fsLike: { list() -> [{ name, mtimeMs?, size? }], remove(name) }
+ */
+async function cleanupOrphanedStreamTemps(fsLike, opts) {
+  const out = { removed: [], bytes: 0, errors: [] };
+  let entries;
+  try {
+    entries = await fsLike.list();
+  } catch (e) {
+    out.errors.push(e instanceof Error ? e.message : String(e));
+    return out;
+  }
+  const sizes = new Map((entries || []).map((e) => [e.name, Number(e.size) || 0]));
+  for (const name of orphanedStreamTemps(entries, opts)) {
+    try {
+      await fsLike.remove(name);
+      out.removed.push(name);
+      out.bytes += sizes.get(name) || 0;
+    } catch (e) {
+      out.errors.push(`${name}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  return out;
+}
 
 /** A failed result -> DownloadError (readable message + `CLOUD_DOWNLOAD_<CODE> · source · HTTP · bytes · host · reason`). */
 function streamErrorFrom(r) {
@@ -702,6 +778,12 @@ module.exports = {
   createThrottle,
   parseStreamResult,
   isCancelledResult,
+  isNotificationCancel,
+  isStreamTempName,
+  ORPHAN_MIN_AGE_MS,
+  DEFAULT_NOTIFICATION_TITLE,
+  orphanedStreamTemps,
+  cleanupOrphanedStreamTemps,
   streamErrorFrom,
   createSourceReader,
   streamToFile,
