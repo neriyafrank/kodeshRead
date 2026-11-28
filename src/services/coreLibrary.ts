@@ -10,6 +10,11 @@
  *   5. the staged DB is opened and checked (meta.db_version = manifest version, schema)
  *   6. LibraryController.installCore() renames it over core_library.db (atomic) and reopens;
  *      user_library.db is never touched.
+ *
+ * Android with modules/streaming-download: steps 2-4 are one native stream (streamingDownload.ts): the asset is
+ * decompressed on the fly straight into core_library.db.tmp (via `core_library.db.tmp.tmp`, renamed once its SHA-256,
+ * the archive's CRC, the size and the SQLite header passed). No `core_library.download` archive is written, so the
+ * device needs room for the database only. Elsewhere (iOS, Expo Go) the steps above run unchanged.
  */
 import Constants from 'expo-constants';
 import { File, FileMode, Paths } from 'expo-file-system';
@@ -18,8 +23,10 @@ import { openDatabaseAsync } from 'expo-sqlite';
 import { readMeta, SCHEMA_VERSION } from '../../shared/indexer';
 import { compressionOf, decompressStream, isDirectAssetUrl, resolveAssetUrl, validateManifest, type Compression, type ReleaseManifest } from '../../shared/release';
 import { closeQuietly } from '../db/dbUtils';
-import { coreInfoFromMeta, CORE_TMP_DB, dbFile, isWeb, removeDbFiles, toAdapter } from '../db/library';
+import { coreInfoFromMeta, CORE_TMP_DB, dbFile, EXTENDED_TMP_DB, isWeb, removeDbFiles, toAdapter } from '../db/library';
+import { chooseReleaseStrategy, createProgressMapper, isCancelledResult, specForRelease, streamErrorFrom } from '../../shared/streamingDownload';
 import { CancelledError, formatMB, useLibraryJobs } from '../state/libraryJobs';
+import { hasStreamingDownloads, removeStreamTemp, runStreamingDownload } from './streamingDownload';
 
 const FALLBACK_MANIFEST_URL = 'https://github.com/neriyafrank/kodeshRead/releases/latest/download/manifest.json';
 const DOWNLOAD_NAME = 'core_library.download';
@@ -67,6 +74,7 @@ const cancelled = () => useLibraryJobs.getState().cancelRequested;
  */
 export async function downloadAndStageCore(release: ReleaseInfo): Promise<string> {
   if (isWeb) throw new Error('הורדת ספרייה אינה נתמכת בתצוגה המקדימה בדפדפן');
+  if (chooseReleaseStrategy({ platform: 'android', streaming: hasStreamingDownloads() }) === 'streaming') return streamAndStageCore(release);
   const m = release.manifest;
   const needed = (release.size ?? 0) + (m?.dbSize ?? (release.size ?? 0) * 4);
   const free = Paths.availableDiskSpace;
@@ -145,6 +153,46 @@ export async function downloadAndStageCore(release: ReleaseInfo): Promise<string
   }
 }
 
+/**
+ * Android streaming: the release asset -> on-the-fly decompression -> SQLite/core_library.db.tmp (atomic rename after
+ * every check), then the same validation. A failure / cancellation leaves neither a temp file nor a partial archive.
+ */
+async function streamAndStageCore(release: ReleaseInfo): Promise<string> {
+  const m = release.manifest;
+  // Only the database is ever written: no room is needed for the archive.
+  const needed = m?.dbSize ?? (release.size ?? 0) * 4;
+  const free = Paths.availableDiskSpace;
+  if (needed && free && free < needed * 1.05) {
+    throw new Error(`אין מספיק מקום פנוי: נדרשים כ-${formatMB(needed)} MB, פנויים ${formatMB(free)} MB`);
+  }
+  const leftover = new File(Paths.document, DOWNLOAD_NAME);
+  if (leftover.exists) leftover.delete();
+  removeDbFiles(CORE_TMP_DB);
+  removeStreamTemp(CORE_TMP_DB);
+  const toLine = createProgressMapper({ expectedBytes: m?.dbSize ?? null });
+  useLibraryJobs.getState().update({ streaming: true });
+  try {
+    progress('מוריד…', 0);
+    const r = await runStreamingDownload(specForRelease(release, dbFile(CORE_TMP_DB).uri), {
+      isCancelled: cancelled,
+      onProgress: (e) => {
+        const line = toLine(e);
+        progress(line.stage, line.fraction, line.detail);
+      },
+    });
+    if (!r.ok) {
+      if (isCancelledResult(r) || cancelled()) throw new CancelledError();
+      throw streamErrorFrom(r);
+    }
+    progress('בודק את מסד הנתונים…', null);
+    return await validateStagedCore(m?.version ?? null);
+  } catch (e) {
+    removeDbFiles(CORE_TMP_DB);
+    removeStreamTemp(CORE_TMP_DB);
+    throw e;
+  }
+}
+
 /** Opens the staged DB read-only and checks it is a compatible library (returns its version). */
 export async function validateStagedCore(expectedVersion: string | null): Promise<string> {
   const db = await openDatabaseAsync(CORE_TMP_DB);
@@ -165,6 +213,10 @@ export async function validateStagedCore(expectedVersion: string | null): Promis
 /** Leftovers of an interrupted download (called when the manager opens). */
 export function cleanupDownloads(): void {
   if (isWeb) return;
+  if (useLibraryJobs.getState().job) return;
   const f = new File(Paths.document, DOWNLOAD_NAME);
-  if (f.exists && !useLibraryJobs.getState().job) f.delete();
+  if (f.exists) f.delete();
+  // `<db>.tmp` of a streaming job killed with the app (a running job deletes its own on failure / cancel).
+  removeStreamTemp(CORE_TMP_DB);
+  removeStreamTemp(EXTENDED_TMP_DB);
 }

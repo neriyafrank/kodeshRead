@@ -506,7 +506,8 @@ Each database has its own FTS5 index and meta (`part` = `core` / `extended`). Th
 may cross databases), cross-references and full-text search combine both. The library manager offers, on a fresh install,
 **ספריית יסוד** (core size) or **ספרייה מלאה** (combined size: core then extended in one flow, one progress bar; core is installed as
 soon as it is downloaded, so a cancellation keeps it usable); with core installed one button **הרחב לספרייה מלאה** downloads ONLY the
-extended size. Both stages use the resumable, pausable background download (below) with per-part and whole-zip SHA-256. Older monolithic
+extended size. Both stages use per-part and whole-zip SHA-256: on Android the streaming download (on-the-fly extraction, no archive on
+disk, see "Streaming download" below), elsewhere the resumable, pausable background download. Older monolithic
 `core_library.db` installs (and the classic build) keep working and are offered the two-stage update.
 
 Pipeline (each step deletes its input first, so the runner never holds two multi-GB copies; 35 GB free are enforced):
@@ -518,7 +519,7 @@ paragraphs / `paragraphs_fts` / `ref_links` non-empty) → `core_library.db.zip`
 parts[{name,sizeBytes,sha256}]`) → release upload (old manifest removed first, new manifest last).
 
 In the app: *ניהול ספרייה ועדכונים* → **הורד ספרייה מוכנה מהענן**. The card shows books, size, parts and build date, warns
-when free storage is below zip + extracted DB + 500 MB, and downloads the parts one by one
+when free storage is below zip + extracted DB + 500 MB (DB + 500 MB with the Android streaming download), and downloads the parts one by one
 (`חלק 2 מתוך 3 · 1.4 GB / 3.2 GB · 44%`). On Android the transfer is an OS-managed WorkManager job
 (`modules/cloud-download`): it keeps running with the screen off, the app in the background or closed, waits for the
 network (`ממתין לחיבור לרשת…`) and continues every part from the exact byte already on disk (HTTP Range, redirects followed
@@ -527,6 +528,39 @@ there, also after a restart or reboot. Every part's SHA-256 is verified before i
 reason plus a copyable diagnostic (HTTP status, bytes downloaded vs. expected, host). Parts are appended into one zip in 1 MB chunks (each deleted once appended), verified against
 `fullZipSha256`, streamed into `core_library.db.tmp`, checked (`PRAGMA quick_check` + meta) and installed with the
 awaited `File.move()` swap. Logic: `shared/cloudDownload.js` + `shared/multipart.js` (self-tested), UI `src/components/library/CloudLibraryCard.tsx`.
+
+### Streaming download (Android)
+
+On Android builds the download is **true streaming with on-the-fly decompression** (`modules/streaming-download`, a local
+Expo module in Kotlin, autolinked from `modules/` by `expo prebuild`; nothing to configure in `build-android-apk.yml`):
+
+```
+part-01 ─┐                    (manual redirects, Range on every hop,     (zip: own forward-only reader,
+part-02 ─┼─ ONE HTTP stream ── SHA-256 per part + whole zip on the fly) ── raw Inflater + CRC-32; gzip:
+part-03 ─┘                                                                GZIPInputStream; .db: as is)
+           ── 64 KB buffer ──> SQLite/core_library.db.tmp.tmp ── size + `SQLite format 3` header + fsync
+           ── rename(2) ──> core_library.db.tmp ── PRAGMA quick_check + meta ── installCore() swap
+```
+
+- No archive, part or partial file is ever written: free space needed = the database + 500 MB (the card's warning uses
+  this rule when the module is present). RAM is constant (one 64 KB buffer + the decoder window); bytes never reach JS.
+- Runs on a native background thread under the job foreground service; progress events every ~200 ms
+  (`bytesDownloaded`, `totalBytes`, `bytesWritten`) drive the same progress bar / notification
+  (`shared/streamingDownload.js` `streamProgress`).
+- A dropped connection continues **in place** with `Range: bytes=<offset>-` (the decoder keeps its state); backoff
+  2 s ... 30 s, offline = `ממתין לחיבור לרשת…`. **ביטול** aborts the request and deletes the temp file.
+- Every failure (bad SHA-256, corrupt archive, wrong size, not a SQLite file, HTTP error) deletes `<dest>.tmp` and leaves
+  the installed library untouched; the error card carries the usual `CLOUD_DOWNLOAD_<CODE>` diagnostic.
+- Trade-off: nothing is kept across a pause / app kill, so the job offers **ביטול** only; an interrupted package restarts
+  (a package already installed stays installed). A paused parts download of the same release that is already on disk
+  is finished by the resumable pipeline instead.
+- Fallbacks: iOS, Expo Go / builds without the module and the browser keep the resumable parts pipeline above
+  (`chooseCloudStrategy`); the single-file `manifest.json` download (advanced section) streams too
+  (`coreLibrary.ts`, `chooseReleaseStrategy`), else download -> verify -> extract.
+- Tests: `npm test` section 19 runs `streamToFile` (the JS reference of the native contract) against a local release
+  server (302 -> CDN, drops, Range-less servers, corrupt parts, cancel, temp cleanup, atomic swap);
+  `node scripts/verify-streaming-kotlin.js --kotlinc=… --json-jar=…` compiles the Kotlin classes with kotlinc and runs
+  them through the same scenarios on the JVM (and type-checks the Expo bridge against stubs).
 
 `paragraphs_fts` is already an FTS5 *external-content* table (`content='paragraphs_fts_source'`), so paragraph text is
 stored once; `npm test` asserts it returns the same rows as a duplicated-content table at ~1/4 of the FTS storage.

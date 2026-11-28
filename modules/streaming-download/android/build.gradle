@@ -1,0 +1,18 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'com.kodeshread'
+version = '1.0.0'
+
+android {
+  namespace "expo.modules.streamingdownload"
+  defaultConfig {
+    versionCode 1
+    versionName "1.0.0"
+  }
+}
+
+// No extra dependencies: java.net.HttpURLConnection, java.util.zip (GZIPInputStream / Inflater / CRC32),
+// java.security.MessageDigest and org.json all ship with Android.

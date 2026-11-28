@@ -245,6 +245,18 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > install run under the job foreground service (`src/services/jobService.ts`). Self-tested (section 12, "cloud download:"), `e2e:library`
 > (drop -> Range resume, pause, airplane mode, resume).
 
+> **Streaming download (Android):** `modules/streaming-download` (local Expo module, Kotlin, autolinked: `expo-module.config.json`
+> + `expo-module-gradle-plugin`) streams the library straight into the staging DB: HTTP source(s) (the cloud parts back to back as ONE
+> stream; manual redirects, Range on every hop, in-place Range continuation after a drop, per-part + whole-zip SHA-256 on the fly) ->
+> decoder (`ZipEntryInputStream`: own forward-only zip reader, raw Inflater + CRC-32, data descriptors / ZIP64; `GZIPInputStream`; none)
+> -> `<dest>.tmp` (64 KB buffer, fsync) -> size + SQLite header checks -> `renameTo(dest)`; any failure / cancel deletes `<dest>.tmp`.
+> Native thread, `onStreamProgress` events ~200 ms. `shared/streamingDownload.js` = spec builders (`specForCloudPackage`, `specForRelease`),
+> `streamProgress` / `createProgressMapper` / `createThrottle`, `chooseCloudStrategy` / `chooseReleaseStrategy` (fallbacks: resumable parts
+> pipeline on iOS / Expo Go / when resumable bytes of the release exist; browser preview unchanged), `streamErrorFrom` (DownloadError
+> diagnostics) and `streamToFile`, the JS reference of the native contract. App: `src/services/streamingDownload.ts`, `cloudLibrary.ts`
+> `streamPackage` (job `streaming`, not pausable: only ביטול; storage rule = DBs + 500 MB), `coreLibrary.ts` `streamAndStageCore`.
+> Self-tested (section 19 `streaming:`), Kotlin on the JVM via `scripts/verify-streaming-kotlin.js`, `e2e:library`.
+
 > **Library cold start (< 500 ms target):** the Library screen no longer waits on pairing the whole library. `shared/libraryCatalog.js`
 > splits `assembleCatalog` into analyse (`derive` / `buildTrees`) and `finish`, and `catalog.toSnapshot()` / `catalogFromSnapshot()` persist
 > everything derived (compact JSON, ~0.7 MB for 7,700 books: restore ~12 ms vs ~800 ms desktop / seconds on Hermes). `shared/catalogCache.js`

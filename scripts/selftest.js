@@ -1160,9 +1160,366 @@ async function main() {
   await coldStartTests();
   // 18. Search -> Reader: progressive search, result groups, term glow ranges, prefetch cache, jump wiring.
   await searchUpgradeTests();
+  // 19. Streaming download: spec / progress / fallback choice + the JS reference of the Android module's contract.
+  await streamingDownloadTests();
 
   console.log(`\n${passes} passed, ${failures} failed`);
   process.exit(failures ? 1 : 0);
+}
+
+/**
+ * Streaming download (section 19): shared/streamingDownload.js = the spec / progress / strategy / result layer of the
+ * Android module (modules/streaming-download) + `streamToFile`, the JS reference of its contract, run against a local
+ * "GitHub release" (302 -> CDN, Range, drops, corrupt bytes). Covers progress calculation, temp-file cleanup, the atomic
+ * swap and the fallback choice. The Kotlin classes run through the same scenarios in scripts/verify-streaming-kotlin.js.
+ */
+async function streamingDownloadTests() {
+  const http = require('http');
+  const zlib = require('zlib');
+  const { zipSync } = require('fflate');
+  const sd = require('../shared/streamingDownload');
+  const dl = require('../shared/cloudDownload');
+  const mp = require('../shared/multipart');
+  const SAMPLE_DB = path.join(ROOT, 'assets/db/library.db');
+  const db = fs.readFileSync(SAMPLE_DB);
+  const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
+  const createHash = () => {
+    const h = crypto.createHash('sha256');
+    return { update: (b) => void h.update(b), digest: () => h.digest('hex') };
+  };
+  const gz = zlib.gzipSync(db);
+  const zipBuf = Buffer.from(zipSync({ 'core_library.db': new Uint8Array(db) }, { level: 6 }));
+  const third = Math.ceil(zipBuf.length / 3);
+  const parts = [0, 1, 2].map((i) => zipBuf.subarray(i * third, (i + 1) * third));
+  const manifest = mp.validateCloudManifest({
+    version: 'v-stream',
+    bookCount: 17,
+    paragraphCount: 9000,
+    uncompressedDbBytes: db.length,
+    totalZipBytes: zipBuf.length,
+    fullZipSha256: sha(zipBuf),
+    parts: parts.map((p, i) => ({ name: mp.partName(i + 1), sizeBytes: p.length, sha256: sha(p) })),
+  });
+  const pkg = mp.packageOf(manifest, 'core');
+  const files = new Map([['lib.db.gz', gz], ['lib.db', db], ['garbage.db', Buffer.alloc(300000, 9)], ...manifest.parts.map((p, i) => [p.name, parts[i]])]);
+
+  await check('streaming: the cloud package is ONE zip stream of its parts (URLs, sizes, SHA-256s, whole-zip hash, DB size)', () => {
+    const spec = sd.specForCloudPackage(pkg, 'https://github.com/o/r/releases/download/library-latest/library-manifest.json', 'file:///data/SQLite/core_library.db.tmp');
+    assert.strictEqual(spec.compression, 'zip');
+    assert.deepStrictEqual(spec.sources.map((s) => s.url), manifest.parts.map((p) => `https://github.com/o/r/releases/download/library-latest/${p.name}`));
+    assert.deepStrictEqual(spec.sources.map((s) => [s.name, s.size, s.sha256]), manifest.parts.map((p) => [p.name, p.sizeBytes, p.sha256]));
+    assert.strictEqual(spec.sha256, manifest.fullZipSha256);
+    assert.strictEqual(spec.expectedBytes, db.length);
+    assert.strictEqual(spec.requireSqliteHeader, true);
+    assert.strictEqual(spec.progressIntervalMs, sd.PROGRESS_INTERVAL_MS);
+    assert.ok(spec.id.startsWith('core-'));
+    assert.strictEqual(sd.tempPathOf(spec.dest), 'file:///data/SQLite/core_library.db.tmp.tmp');
+    assert.strictEqual(sd.totalSourceBytes(spec), zipBuf.length);
+    // Single-file releases: manifest.json (.gz with size + SHA-256 + dbSize) and a direct URL (nothing known).
+    const r = sd.specForRelease({ manifest: { version: '1', compression: 'gzip', size: gz.length, sha256: sha(gz), dbSize: db.length }, assetUrl: 'https://x/releases/latest/download/core_library.db.gz', compression: 'gzip', size: gz.length }, '/d/core.db.tmp', 'r1');
+    assert.deepStrictEqual([r.compression, r.sources[0].size, r.sources[0].sha256, r.sources[0].name, r.expectedBytes, r.sha256], ['gzip', gz.length, sha(gz), 'core_library.db.gz', db.length, null]);
+    const direct = sd.specForRelease({ manifest: null, assetUrl: 'https://x/a%20b/lib.db', compression: 'none', size: null }, '/d/core.db.tmp', 'r2');
+    assert.deepStrictEqual([direct.sources[0].size, direct.sources[0].sha256, direct.sources[0].name, direct.expectedBytes], [null, null, 'lib.db', null]);
+    const bad = (patch, re) => assert.throws(() => sd.buildStreamSpec({ id: 'x', dest: '/d/x.db', compression: 'zip', sources: [{ url: 'https://h/a.zip' }], ...patch }), re);
+    bad({ id: '' }, /no id/);
+    bad({ dest: '' }, /no dest/);
+    bad({ dest: '/d/x.db.tmp.tmp' }, /temp file/);
+    bad({ compression: 'xz' }, /unsupported compression/);
+    bad({ sources: [] }, /no sources/);
+    bad({ sources: [{ url: 'ftp://h/a' }] }, /http/);
+    bad({ sources: [{ url: 'https://h/a', sha256: 'abc' }] }, /SHA-256/);
+    bad({ sources: [{ url: 'https://h/a', size: -1 }] }, /non-negative/);
+    bad({ expectedBytes: 1.5 }, /non-negative/);
+  });
+
+  await check('streaming: fallback choice (Android module -> streaming; resumable bytes, iOS, web, Expo Go -> the existing pipeline)', () => {
+    assert.strictEqual(sd.chooseCloudStrategy({ platform: 'android', streaming: true, resumableBytes: 0 }), 'streaming');
+    assert.strictEqual(sd.chooseCloudStrategy({ platform: 'android', streaming: true, resumableBytes: 1 }), 'resumable', 'a paused parts download of this release is finished, not thrown away');
+    assert.strictEqual(sd.chooseCloudStrategy({ platform: 'android', streaming: false }), 'resumable', 'Android without the module (Expo Go): WorkManager / DownloadTask');
+    assert.strictEqual(sd.chooseCloudStrategy({ platform: 'ios', streaming: false }), 'resumable');
+    assert.strictEqual(sd.chooseCloudStrategy({ platform: 'web', streaming: false }), 'none');
+    assert.strictEqual(sd.chooseCloudStrategy({ platform: 'web', preview: true, streaming: true }), 'preview', 'the browser e2e keeps its in-memory pipeline');
+    assert.strictEqual(sd.chooseReleaseStrategy({ platform: 'android', streaming: true }), 'streaming');
+    assert.strictEqual(sd.chooseReleaseStrategy({ platform: 'android', streaming: false }), 'download-then-extract');
+    assert.strictEqual(sd.chooseReleaseStrategy({ platform: 'web' }), 'none');
+    // Free space: the stream never stores the archive.
+    const big = { ...manifest, totalZipBytes: 3 * 1024 ** 3, uncompressedDbBytes: 7 * 1024 ** 3 };
+    assert.strictEqual(sd.requiredFreeBytesStreaming(big.uncompressedDbBytes), 7 * 1024 ** 3 + 500 * 1024 * 1024);
+    assert.strictEqual(mp.requiredFreeBytes(big) - sd.requiredFreeBytesStreaming(big.uncompressedDbBytes), big.totalZipBytes);
+  });
+
+  await check('streaming: progress calculation (window of a two-stage flow, unknown totals, phases, monotonic bar, throttle)', () => {
+    const MB = 1024 * 1024;
+    const ev = (o) => ({ id: 'x', phase: 'downloading', bytesDownloaded: 0, totalBytes: 100 * MB, bytesWritten: 0, expectedBytes: 300 * MB, sourceIndex: 0, sourceCount: 3, attempt: 0, delayMs: 0, reason: null, ...o });
+    let l = sd.streamProgress(ev({ bytesDownloaded: 25 * MB, bytesWritten: 70 * MB }));
+    assert.strictEqual(l.fraction, 0.25);
+    assert.strictEqual(l.stage, 'מוריד…');
+    assert.strictEqual(l.download, 'downloading');
+    assert.strictEqual(l.detail, 'חלק 1 מתוך 3 · 25 MB / 100 MB · 25% · חולצו 70 MB');
+    // Second package of a full flow: (offset + bytes) / combined total, labelled.
+    l = sd.streamProgress(ev({ bytesDownloaded: 50 * MB, sourceIndex: 1 }), { window: { offset: 100 * MB, total: 200 * MB, label: 'הרחבה לספרייה מלאה' } });
+    assert.strictEqual(l.fraction, 0.75);
+    assert.ok(l.detail.startsWith('הרחבה לספרייה מלאה · חלק 2 מתוך 3 · 150 MB / 200 MB · 75%'), l.detail);
+    // No Content-Length and no manifest size: extracted / expected; nothing known: indeterminate.
+    assert.strictEqual(sd.streamProgress(ev({ totalBytes: -1, bytesDownloaded: 9 * MB, bytesWritten: 150 * MB, sourceCount: 1 })).fraction, 0.5);
+    assert.strictEqual(sd.streamProgress(ev({ totalBytes: -1, expectedBytes: -1, bytesWritten: 5, sourceCount: 1 })).fraction, null);
+    assert.strictEqual(sd.streamProgress(ev({ bytesDownloaded: 999 * MB })).fraction, 1, 'clamped');
+    assert.deepStrictEqual([sd.streamProgress(ev({ phase: 'waiting_for_network' })).stage, sd.streamProgress(ev({ phase: 'waiting_for_network' })).download], [mp.WAITING_STAGE, 'waiting_for_network']);
+    const retry = sd.streamProgress(ev({ phase: 'retrying', attempt: 2, delayMs: 4000 }));
+    assert.deepStrictEqual([retry.stage, retry.download], [mp.NETWORK_RETRY_STAGE, 'waiting_for_network']);
+    assert.ok(retry.detail.startsWith('ניסיון 2 · בעוד 4 שנ׳'), retry.detail);
+    assert.deepStrictEqual([sd.streamProgress(ev({ phase: 'verifying' })).stage, sd.streamProgress(ev({ phase: 'verifying' })).download], [mp.VERIFY_STAGE, 'verifying']);
+    assert.strictEqual(sd.streamProgress(ev({ phase: 'completed', bytesDownloaded: 100 * MB })).download, 'completed');
+    // The notification maps the stage like the parts pipeline ("מוריד ספרייה מהענן… 25%").
+    assert.strictEqual(mp.formatCloudNotification('מוריד…', 0.25, 'x').title, 'מוריד ספרייה מהענן… 25%');
+    const map = sd.createProgressMapper({});
+    assert.strictEqual(map(ev({ bytesDownloaded: 40 * MB })).fraction, 0.4);
+    assert.strictEqual(map(ev({ bytesDownloaded: 30 * MB })).fraction, 0.4, 'never backwards');
+    assert.strictEqual(map(ev({ bytesDownloaded: 60 * MB })).fraction, 0.6);
+    let t = 0;
+    const th = sd.createThrottle(200, () => t);
+    const seen = [];
+    for (t = 0; t <= 1000; t += 50) seen.push(th(false));
+    assert.strictEqual(seen.filter(Boolean).length, 6, 'one event per 200 ms (0, 200, ... 1000)');
+    assert.strictEqual(th(true), true, 'forced events (phase changes, the end) always pass');
+  });
+
+  await check('streaming: native results -> DownloadError diagnostics / cancellation', () => {
+    assert.deepStrictEqual(sd.parseStreamResult('{"ok":true,"bytesWritten":5}'), { ok: true, bytesWritten: 5 });
+    assert.deepStrictEqual([sd.parseStreamResult('nope').ok, sd.parseStreamResult('nope').code], [false, 'engine']);
+    assert.strictEqual(sd.parseStreamResult(null).code, 'engine');
+    assert.ok(sd.isCancelledResult({ ok: false, code: 'cancelled' }) && !sd.isCancelledResult({ ok: true, code: 'cancelled' }));
+    const e = sd.streamErrorFrom({ ok: false, code: 'checksum', message: 'SHA-256 mismatch (ab)', source: 'core_library.db.zip.part-02', bytes: 10, expected: 10, host: 'objects.githubusercontent.com' });
+    assert.ok(e instanceof dl.DownloadError);
+    assert.strictEqual(e.diagnostic, 'CLOUD_DOWNLOAD_CHECKSUM · core_library.db.zip.part-02 · 10 / 10 bytes · host objects.githubusercontent.com · SHA-256 mismatch (ab)');
+    assert.ok(/פגום/.test(e.message));
+    const h = sd.streamErrorFrom({ ok: false, code: 'http', httpStatus: 404, source: 'x.gz' });
+    assert.ok(/HTTP 404/.test(h.message) && /CLOUD_DOWNLOAD_HTTP · x\.gz · HTTP 404/.test(h.diagnostic));
+    assert.ok(/אינו ספריית kodeshRead/.test(sd.streamErrorFrom({ ok: false, code: 'format', message: 'not sqlite' }).message));
+  });
+
+  // --- a local "GitHub release": /releases/... answers 302 -> /cdn/<file>?sig=…; the CDN honours Range ----------
+  const hits = [];
+  const behaviour = { cut: new Map(), ignoreRange: new Set(), slowMs: 0, corrupt: new Set() };
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://x');
+    const name = decodeURIComponent(url.pathname.split('/').pop());
+    if (url.pathname.startsWith('/releases/')) return res.writeHead(302, { location: `/cdn/${encodeURIComponent(name)}?sig=${Date.now()}` }).end();
+    hits.push({ name, range: req.headers.range || null });
+    let body = files.get(name);
+    if (!body) return res.writeHead(404).end();
+    if (behaviour.corrupt.has(name)) {
+      body = Buffer.from(body);
+      body[100] ^= 0xff;
+    }
+    const m = /^bytes=(\d+)-$/.exec(req.headers.range || '');
+    if (m && !behaviour.ignoreRange.has(name)) {
+      const from = Number(m[1]);
+      res.writeHead(206, { 'content-length': body.length - from, 'content-range': `bytes ${from}-${body.length - 1}/${body.length}` });
+      body = body.subarray(from);
+    } else res.writeHead(200, { 'content-length': body.length });
+    if (behaviour.cut.has(name)) {
+      const at = behaviour.cut.get(name);
+      behaviour.cut.delete(name);
+      res.write(body.subarray(0, at));
+      return setTimeout(() => res.destroy(), 15);
+    }
+    if (behaviour.slowMs) {
+      let at = 0;
+      const tick = () => {
+        if (res.destroyed) return;
+        res.write(body.subarray(at, at + 65536));
+        at += 65536;
+        if (at >= body.length) res.end();
+        else setTimeout(tick, behaviour.slowMs);
+      };
+      return tick();
+    }
+    res.end(body);
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const manifestUrl = `http://127.0.0.1:${server.address().port}/releases/download/library-latest/library-manifest.json`;
+  const relUrl = (n) => manifestUrl.replace('library-manifest.json', encodeURIComponent(n));
+  const reset = () => {
+    hits.length = 0;
+    behaviour.cut.clear();
+    behaviour.ignoreRange.clear();
+    behaviour.corrupt.clear();
+    behaviour.slowMs = 0;
+  };
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kodeshread-stream-'));
+  const fresh = (name) => {
+    const dir = path.join(tmp, name);
+    fs.mkdirSync(dir, { recursive: true });
+    const p = (n) => path.join(dir, n);
+    const io = {
+      size: (n) => (fs.existsSync(p(n)) ? fs.statSync(p(n)).size : null),
+      remove: (n) => fs.rmSync(p(n), { force: true }),
+      rename: (a, b) => fs.renameSync(p(a), p(b)),
+      openWrite: (n, append) => {
+        const fd = fs.openSync(p(n), append ? 'a' : 'w');
+        return { write: async (b) => void fs.writeSync(fd, b), close: () => fs.closeSync(fd) };
+      },
+    };
+    return { dir, io, list: () => fs.readdirSync(dir).sort() };
+  };
+  const quick = { createHash, sleep: () => new Promise((r) => setImmediate(r)), onlinePollMs: 1 };
+  const isMonotonic = (xs) => xs.every((x, i) => i === 0 || x >= xs[i - 1]);
+
+  try {
+    await check('streaming: split release -> ONE stream -> byte-exact DB; no archive / part ever on disk; dest swapped only at the end', async () => {
+      reset();
+      const { dir, io, list } = fresh('split');
+      fs.writeFileSync(path.join(dir, 'core.db'), 'OLD');
+      const events = [];
+      const listings = new Set();
+      behaviour.cut.set(manifest.parts[1].name, 9000); // a drop mid-part 2: continued in place with Range
+      const spec = sd.specForCloudPackage(pkg, manifestUrl, 'core.db', 'core-test');
+      const r = await sd.streamToFile(spec, {
+        ...quick,
+        io,
+        onProgress: (e) => {
+          events.push(e);
+          listings.add(list().join(','));
+          if (e.phase !== 'completed') assert.strictEqual(fs.readFileSync(path.join(dir, 'core.db'), 'utf8'), 'OLD', 'dest untouched while streaming');
+        },
+      });
+      assert.strictEqual(r.ok, true, JSON.stringify(r));
+      assert.ok(fs.readFileSync(path.join(dir, 'core.db')).equals(db), 'extracted DB equals the original');
+      assert.deepStrictEqual(list(), ['core.db'], 'no temp, part or zip left');
+      for (const l of listings) assert.ok(l === 'core.db' || l === 'core.db,core.db.tmp', `only the DB + its .tmp ever exist: ${l}`);
+      assert.strictEqual(r.bytesDownloaded, zipBuf.length, 'every compressed byte downloaded exactly once');
+      assert.strictEqual(r.bytesWritten, db.length);
+      assert.ok(r.reconnects >= 1);
+      const p2 = hits.filter((h) => h.name === manifest.parts[1].name).map((h) => h.range);
+      assert.ok(p2.length === 2 && p2[0] === null && /^bytes=\d+-$/.test(p2[1]), `part 2 resumed with Range on the CDN hop: ${p2}`);
+      assert.deepStrictEqual([...new Set(events.map((e) => e.phase))], ['downloading', 'retrying', 'verifying', 'completed']);
+      assert.ok(isMonotonic(events.map((e) => e.bytesDownloaded)) && isMonotonic(events.map((e) => e.bytesWritten)), 'monotonic byte counters');
+      assert.ok(events.every((e) => e.totalBytes === zipBuf.length && e.expectedBytes === db.length && e.sourceCount === 3));
+      assert.ok(events.length < 40, `throttled progress (${events.length} events)`);
+    });
+    await check('streaming: single-file releases (.gz with manifest; raw .db of unknown size, Range ignored after a drop)', async () => {
+      reset();
+      const { dir, io, list } = fresh('single');
+      const g = await sd.streamToFile({ id: 'g', dest: 'g.db', compression: 'gzip', sources: [{ url: relUrl('lib.db.gz'), size: gz.length, sha256: sha(gz) }], expectedBytes: db.length }, { ...quick, io });
+      assert.ok(g.ok && fs.readFileSync(path.join(dir, 'g.db')).equals(db), JSON.stringify(g));
+      behaviour.cut.set('lib.db', 200000);
+      behaviour.ignoreRange.add('lib.db');
+      const evs = [];
+      const raw = await sd.streamToFile({ id: 'raw', dest: 'raw.db', compression: 'none', sources: [{ url: relUrl('lib.db') }] }, { ...quick, io, onProgress: (e) => evs.push(e) });
+      assert.ok(raw.ok && fs.readFileSync(path.join(dir, 'raw.db')).equals(db), JSON.stringify(raw));
+      assert.strictEqual(raw.bytesDownloaded, db.length, 'bytes re-sent by a Range-less server are skipped, not counted twice');
+      assert.ok(evs.some((e) => e.totalBytes === db.length), 'the Content-Length becomes the progress total');
+      assert.deepStrictEqual(list(), ['g.db', 'raw.db']);
+    });
+    await check('streaming: offline -> waiting_for_network (not an attempt), then continues; transient errors exhaust into CLOUD_DOWNLOAD_NETWORK', async () => {
+      reset();
+      const { dir, io, list } = fresh('offline');
+      const net = { online: true, checks: 0 };
+      behaviour.cut.set('lib.db.gz', 5000);
+      const phases = [];
+      const r = await sd.streamToFile({ id: 'o', dest: 'o.db', compression: 'gzip', sources: [{ url: relUrl('lib.db.gz'), size: gz.length }] }, {
+        ...quick,
+        io,
+        connectivity: { isOnline: () => (net.checks++ < 3 ? false : true) },
+        onProgress: (e) => phases.push(e.phase),
+      });
+      assert.ok(r.ok && fs.readFileSync(path.join(dir, 'o.db')).equals(db), JSON.stringify(r));
+      assert.ok(phases.includes('waiting_for_network'), phases.join(','));
+      // A source that always drops: the attempt budget (no new byte) runs out, the temp file is removed.
+      const flaky = { id: 'f', dest: 'f.db', compression: 'none', sources: [{ url: 'http://127.0.0.1:1/nothing.db', size: 10 }] };
+      const f = await sd.streamToFile(flaky, { ...quick, io, maxAttempts: 2 });
+      assert.deepStrictEqual([f.ok, f.code, f.attempts], [false, 'network', 3]);
+      assert.ok(/CLOUD_DOWNLOAD_NETWORK · nothing\.db · 0 \/ 10 bytes · 3 attempts/.test(sd.streamErrorFrom(f).diagnostic), sd.streamErrorFrom(f).diagnostic);
+      assert.deepStrictEqual(list(), ['o.db']);
+    });
+    await check('streaming: every failure deletes <dest>.tmp and keeps the old dest (bad part / whole SHA-256, corrupt bytes, not SQLite, wrong size, 404)', async () => {
+      reset();
+      const { dir, io, list } = fresh('fail');
+      fs.writeFileSync(path.join(dir, 'core.db'), 'OLD');
+      const base = sd.specForCloudPackage(pkg, manifestUrl, 'core.db', 'f');
+      const run = async (spec, expectCode, prep) => {
+        reset();
+        if (prep) prep();
+        const r = await sd.streamToFile(spec, { ...quick, io });
+        assert.ok(!r.ok && [].concat(expectCode).includes(r.code), `${spec.id}: ${JSON.stringify(r)}`);
+        assert.strictEqual(fs.readFileSync(path.join(dir, 'core.db'), 'utf8'), 'OLD', `${spec.id}: the previous file is intact`);
+        assert.deepStrictEqual(list(), ['core.db'], `${spec.id}: no temp file left`);
+        return r;
+      };
+      const badPart = await run({ ...base, id: 'bad-part', sources: base.sources.map((s, i) => (i === 1 ? { ...s, sha256: sha(Buffer.from('x')) } : s)) }, 'checksum');
+      assert.strictEqual(badPart.source, manifest.parts[1].name);
+      assert.ok(!hits.some((h) => h.name === manifest.parts[2].name), 'stops at the corrupt part: part 3 is never requested');
+      await run({ ...base, id: 'bad-whole', sha256: sha(Buffer.from('y')) }, 'checksum');
+      // A flipped byte: the Deflate decoder or the part's SHA-256, whichever sees it first.
+      await run({ ...base, id: 'corrupt-bytes' }, ['format', 'checksum'], () => behaviour.corrupt.add(manifest.parts[0].name));
+      const ns = await run({ id: 'not-sqlite', dest: 'core.db', compression: 'none', sources: [{ url: relUrl('garbage.db') }] }, 'format');
+      assert.ok(ns.bytesWritten === 0, 'a non-SQLite file is rejected on its first bytes');
+      await run({ id: 'not-gzip', dest: 'core.db', compression: 'gzip', sources: [{ url: relUrl('garbage.db') }] }, 'format');
+      await run({ id: 'wrong-size', dest: 'core.db', compression: 'gzip', sources: [{ url: relUrl('lib.db.gz') }], expectedBytes: db.length - 1 }, 'size');
+      await run({ id: 'short-db', dest: 'core.db', compression: 'gzip', sources: [{ url: relUrl('lib.db.gz') }], expectedBytes: db.length + 1 }, 'size');
+      await run({ id: 'manifest-size', dest: 'core.db', compression: 'gzip', sources: [{ url: relUrl('lib.db.gz'), size: gz.length + 5 }] }, 'size');
+      const nf = await run({ id: '404', dest: 'core.db', compression: 'gzip', sources: [{ url: relUrl('missing.gz') }] }, 'http');
+      assert.strictEqual(nf.httpStatus, 404);
+    });
+    await check('streaming: cancel mid-stream aborts the request, deletes <dest>.tmp, keeps the old dest', async () => {
+      reset();
+      behaviour.slowMs = 5;
+      const { dir, io, list } = fresh('cancel');
+      fs.writeFileSync(path.join(dir, 'core.db'), 'OLD');
+      let stop = false;
+      let sawTemp = false;
+      const r = await sd.streamToFile({ id: 'c', dest: 'core.db', compression: 'none', sources: [{ url: relUrl('lib.db'), size: db.length, sha256: sha(db) }], progressIntervalMs: 50 }, {
+        ...quick,
+        io,
+        isCancelled: () => stop,
+        onProgress: (e) => {
+          if (e.bytesWritten > 0) sawTemp = sawTemp || list().includes('core.db.tmp');
+          if (e.bytesWritten >= 512 * 1024) stop = true;
+        },
+      });
+      assert.deepStrictEqual([r.ok, r.code], [false, 'cancelled']);
+      assert.ok(sawTemp, 'the stream wrote into <dest>.tmp');
+      assert.ok(r.bytesDownloaded < db.length, 'stopped before the end');
+      assert.strictEqual(fs.readFileSync(path.join(dir, 'core.db'), 'utf8'), 'OLD');
+      assert.deepStrictEqual(list(), ['core.db']);
+    });
+  } finally {
+    server.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+
+  await check('streaming: the Android module is wired (Kotlin streaming + decoders + checks, autolinking config, app integration, fallbacks kept)', () => {
+    const dir = path.join(ROOT, 'modules/streaming-download');
+    const kt = (f) => fs.readFileSync(path.join(dir, 'android/src/main/java/expo/modules/streamingdownload', f), 'utf8');
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'expo-module.config.json'), 'utf8')), { platforms: ['android'], android: { modules: ['expo.modules.streamingdownload.StreamingDownloadModule'] } });
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).name, 'streaming-download');
+    const gradle = fs.readFileSync(path.join(dir, 'android/build.gradle'), 'utf8');
+    assert.ok(/expo-module-gradle-plugin/.test(gradle) && /namespace "expo\.modules\.streamingdownload"/.test(gradle), 'autolinked Expo module (no manual Gradle step)');
+    const mod = kt('StreamingDownloadModule.kt');
+    assert.ok(/Name\("StreamingDownload"\)/.test(mod) && /Events\(PROGRESS_EVENT\)/.test(mod) && /"onStreamProgress"/.test(mod) && /AsyncFunction\("start"\)/.test(mod) && /AsyncFunction\("cancel"\)/.test(mod));
+    assert.ok(/Executors\.newCachedThreadPool/.test(mod) && /executor\.execute/.test(mod), 'jobs run off the JS / UI thread');
+    const src = kt('SourceInputStream.kt');
+    assert.ok(/instanceFollowRedirects = false/.test(src) && /setRequestProperty\("Range", "bytes=\$offset-"\)/.test(src), 'manual redirects, Range on every hop');
+    assert.ok(/MessageDigest\.getInstance\("SHA-256"\)/.test(src) && /"Accept-Encoding", "identity"/.test(src));
+    assert.ok(/BUFFER_BYTES = 64 \* 1024/.test(src), '64 KB buffers');
+    const run = kt('StreamingDownloader.kt');
+    assert.ok(/GZIPInputStream\(s/.test(run) && /ZipEntryInputStream\(s\)/.test(run), 'gzip / zip decoded on the fly');
+    assert.ok(/FileOutputStream\(tmp\)/.test(run) && /tmp\.renameTo\(dest\)/.test(run) && /fd\.sync\(\)/.test(run), 'temp file -> fsync -> atomic rename');
+    assert.ok(/SQLite format 3\\u0000/.test(run) && /expectedBytes/.test(run) && /cleanup\(tmp\)/.test(run));
+    assert.ok(/Inflater\(true\)/.test(kt('ZipEntryInputStream.kt')) && /CRC32/.test(kt('ZipEntryInputStream.kt')));
+    assert.ok(/ACCESS_NETWORK_STATE/.test(fs.readFileSync(path.join(dir, 'android/src/main/AndroidManifest.xml'), 'utf8')));
+    const app = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
+    assert.ok(/requireOptionalNativeModule<NativeStreamingDownload>\('StreamingDownload'\)/.test(app('src/services/streamingDownload.ts')) && /Platform\.OS === 'android'/.test(app('src/services/streamingDownload.ts')));
+    const cloud = app('src/services/cloudLibrary.ts');
+    assert.ok(/chooseCloudStrategy\(/.test(cloud) && /streamPackage\(/.test(cloud) && /specForCloudPackage\(/.test(cloud) && /validateStagedCloud\(/.test(cloud));
+    assert.ok(/deviceDownloadEngine\(/.test(cloud) && /stagePackageForPreview\(/.test(cloud) && /createHttpEngine\(/.test(cloud), 'the resumable + browser-preview pipelines are kept as fallbacks');
+    const core = app('src/services/coreLibrary.ts');
+    assert.ok(/chooseReleaseStrategy\(/.test(core) && /streamAndStageCore\(/.test(core) && /File\.createDownloadTask/.test(core), 'single-file: streaming, else download -> extract');
+    // CI: build-android-apk.yml runs `expo prebuild` (autolinking scans modules/) then Gradle: no extra step needed.
+    const wf = app('.github/workflows/build-android-apk.yml');
+    assert.ok(/expo prebuild --platform android --clean/.test(wf) && /assembleRelease/.test(wf));
+  });
 }
 
 /**

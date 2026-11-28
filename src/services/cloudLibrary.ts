@@ -16,6 +16,15 @@
  *   5. the staged DB is checked (PRAGMA quick_check + meta) and installed by LibraryController.installCore()
  *      (awaited same-directory File.move), exactly like the single-file download in coreLibrary.ts
  *
+ * Android with modules/streaming-download (the default there): steps 3-4 are ONE native stream instead
+ * (streamingDownload.ts, shared/streamingDownload.js): the parts are requested back to back, fed to the zip decoder
+ * on the fly and written straight into SQLite/core_library.db.tmp (via `<db>.tmp.tmp`, renamed once every part
+ * SHA-256, the whole-zip SHA-256, the zip CRC, the size and the SQLite header passed). No part, partial or zip ever
+ * touches the disk (free space needed: the database + 500 MB), RAM stays constant, a dropped connection continues in
+ * place with Range. Trade-off: the bytes are not kept across a pause / kill, so "השהה" is hidden (only "ביטול") and an
+ * interrupted stream restarts that package. A package with resumable parts already on disk (from an older build or
+ * the fallback engine) is finished by the resumable pipeline instead.
+ *
  * The orchestration is shared (pure, self-tested in Node); this file supplies the expo-file-system storage
  * backend, the engine and the app wiring.
  */
@@ -25,12 +34,14 @@ import { openDatabaseAsync } from 'expo-sqlite';
 
 import { readMeta, SCHEMA_VERSION } from '../../shared/indexer';
 import { runStagedFlow, STAGE_TITLES, type InstalledState, type Plan } from '../../shared/libraryRelease';
-import { clearDownloadState, createHttpEngine, patchDownloadState, readDownloadState, type Connectivity, type DownloadState, type PersistedDownload } from '../../shared/cloudDownload';
-import { checkFreeSpace, cloudManifestUrl, createMemoryIO, formatBytes, packageOf, planPackages, requiredFreeBytesForPlan, stageCloudLibrary, validateCloudManifest, type CloudManifest, type CloudPackageView, type PartsIO } from '../../shared/multipart';
+import { clearDownloadState, createHttpEngine, DownloadPausedError, patchDownloadState, readDownloadState, type Connectivity, type DownloadState, type PersistedDownload } from '../../shared/cloudDownload';
+import { checkFreeSpace, cloudManifestUrl, createMemoryIO, existingBytes, formatBytes, packageOf, planPackages, requiredFreeBytesForPlan, stageCloudLibrary, validateCloudManifest, type CloudManifest, type CloudPackageView, type PartsIO } from '../../shared/multipart';
+import { chooseCloudStrategy, createProgressMapper, isCancelledResult, requiredFreeBytesStreaming, specForCloudPackage, streamErrorFrom } from '../../shared/streamingDownload';
 import { closeQuietly } from '../db/dbUtils';
 import { coreInfoFromMeta, CORE_TMP_DB, dbFile, EXTENDED_TMP_DB, isWeb, removeDbFiles, toAdapter } from '../db/library';
 import { CancelledError, useLibraryJobs } from '../state/libraryJobs';
 import { deviceDownloadEngine, hasNativeBackgroundDownloads, nativeTransferWasStopped, stopNativeDownload } from './backgroundDownload';
+import { hasStreamingDownloads, removeStreamTemp, runStreamingDownload } from './streamingDownload';
 import { withJobService } from './jobService';
 import { withKeepAwake } from './keepAwake';
 
@@ -79,9 +90,17 @@ export interface StorageVerdict {
   message: string | null;
 }
 
-/** "free < zips + dbs + 500 MB" of one plan -> a Hebrew warning; ok otherwise. */
-export function storageVerdict(m: CloudManifest, plan: Plan = 'core', free: number | null = freeDiskBytes()): StorageVerdict {
+/**
+ * "free < zips + dbs + 500 MB" of one plan -> a Hebrew warning; ok otherwise. A streamed download (Android) never
+ * stores the archive: it needs only the databases + 500 MB.
+ */
+export function storageVerdict(m: CloudManifest, plan: Plan = 'core', free: number | null = freeDiskBytes(), streaming: boolean = hasStreamingDownloads()): StorageVerdict {
   const p = planPackages(m, plan);
+  if (streaming) {
+    const required = requiredFreeBytesStreaming(p.uncompressedDbBytes);
+    const ok = free == null || free >= required;
+    return { ok, required, free, message: ok ? null : `אין מספיק מקום פנוי: נדרשים ${formatBytes(required)} (מסד הנתונים ${formatBytes(p.uncompressedDbBytes)} + 500 MB רזרבה; ההורדה מחולצת תוך כדי, בלי קובץ ארכיון), פנויים ${formatBytes(free ?? 0)}.` };
+  }
   const v = checkFreeSpace({ ...m, totalZipBytes: p.totalZipBytes, uncompressedDbBytes: p.uncompressedDbBytes }, free);
   return {
     ...v,
@@ -198,7 +217,7 @@ export function clearCloudParts(pkgs?: CloudPackageView[]): void {
     if (!pkgs) return dir.delete();
     for (const pkg of pkgs) {
       for (const p of pkg.parts) {
-        for (const suffix of ['', '.partial', '.partial.resume.json']) {
+        for (const suffix of ['', '.partial', '.partial.resume.json', '.partial.id', '.chunk']) {
           const f = new File(dir, p.name + suffix);
           if (f.exists) f.delete();
         }
@@ -226,6 +245,12 @@ async function stagePackage(pkg: CloudPackageView, manifest: CloudManifest, mani
   const io = nativePartsIO();
   const tmp = tmpDbOf(pkg.kind);
   removeDbFiles(tmp);
+  removeStreamTemp(tmp);
+  const strategy = chooseCloudStrategy({ platform: 'android', streaming: hasStreamingDownloads(), resumableBytes: hasStreamingDownloads() ? await resumableBytesOf(io, pkg) : 0 });
+  if (strategy === 'streaming') {
+    clearCloudParts([pkg]); // stale bytes of another release / an older engine: free the space the stream needs
+    return streamPackage(io, pkg, manifest, manifestUrl, win);
+  }
   // WorkManager runs the transfer in its own foreground service; the JS steps after it (assembly, extraction) run under
   // the job's. Without the native module (Expo Go) the whole stage needs the job's service.
   const native = hasNativeBackgroundDownloads();
@@ -255,6 +280,54 @@ async function stagePackage(pkg: CloudPackageView, manifest: CloudManifest, mani
     await (native ? run() : withJobService('מוריד ספרייה מהענן…', run));
   } catch (e) {
     removeDbFiles(tmp); // the parts stay: the next attempt resumes
+    throw e;
+  }
+}
+
+/** Bytes of a resumable parts download of THIS release already on disk (0: none, or bytes of another release). */
+async function resumableBytesOf(io: PartsIO, pkg: CloudPackageView): Promise<number> {
+  const saved = await readDownloadState(io);
+  const rec = (saved?.packages as Record<string, { release?: string } | null> | undefined)?.[pkg.kind];
+  if (!rec || rec.release !== pkg.fullZipSha256) return 0;
+  return existingBytes(io, pkg);
+}
+
+/**
+ * Android streaming (modules/streaming-download): the package's parts -> ONE stream -> zip decoder -> the staging DB.
+ * Nothing but the database is written; a failure / cancellation leaves no file behind. Not resumable across a pause or
+ * a kill (no bytes are kept), so the job shows only "ביטול"; a pause requested anyway stops it like a cancel and is
+ * recorded as paused (the next run restarts this package; packages already installed stay installed).
+ */
+async function streamPackage(io: PartsIO, pkg: CloudPackageView, manifest: CloudManifest, manifestUrl: string, win: { offset: number; total: number; label: string }): Promise<void> {
+  const tmp = tmpDbOf(pkg.kind);
+  useLibraryJobs.getState().update({ pausable: false, streaming: true });
+  // Nothing of this package survives an interruption: the saved progress is that of the packages before it.
+  await patchDownloadState(io, { mode: 'streaming', progress: { done: win.offset, total: win.total } });
+  const spec = specForCloudPackage(pkg, manifestUrl, dbFile(tmp).uri);
+  const toLine = createProgressMapper({ window: win, expectedBytes: pkg.uncompressedDbBytes });
+  const stop = () => cancelled() || pauseRequested();
+  try {
+    await withKeepAwake(CLOUD_KEEP_AWAKE_TAG, () =>
+      withJobService('מוריד ספרייה מהענן…', async () => {
+        report({ stage: 'מוריד…', fraction: win.total ? win.offset / win.total : 0, detail: win.label, download: 'downloading' });
+        const r = await runStreamingDownload(spec, { isCancelled: stop, onProgress: (e) => report(toLine(e)) });
+        if (r.ok) return;
+        if (isCancelledResult(r) || stop()) {
+          if (cancelled()) throw new CancelledError();
+          await patchDownloadState(io, { status: 'paused' });
+          throw new DownloadPausedError({ doneBytes: win.offset, totalBytes: win.total });
+        }
+        const err = streamErrorFrom(r);
+        await patchDownloadState(io, { status: 'error', error: { code: err.code, message: err.message, diagnostic: err.diagnostic } });
+        throw err;
+      }),
+    );
+    report({ stage: 'בודק את מסד הנתונים…', fraction: null, detail: win.label, download: 'completed' });
+    await validateStagedCloud(manifest.version, tmp, pkg.kind === 'extended' ? 'extended' : manifest.extended ? 'core' : null);
+    await patchDownloadState(io, { packages: { [pkg.kind]: null } });
+  } catch (e) {
+    removeDbFiles(tmp);
+    removeStreamTemp(tmp);
     throw e;
   }
 }
@@ -342,6 +415,8 @@ export interface PendingCloudDownload {
   progress: { done: number; total: number } | null;
   error: { code: string; message: string; diagnostic: string } | null;
   updatedAt: string | null;
+  /** It was a streamed download (Android): no bytes were kept, "המשך הורדה" restarts the package that was running. */
+  streaming: boolean;
 }
 
 /** The saved, unfinished cloud download (null when there is none). */
@@ -358,7 +433,7 @@ export async function pendingCloudDownload(): Promise<PendingCloudDownload | nul
   } catch {
     return null;
   }
-  return { status, plan: s.plan as Plan, manifest, manifestUrl: String(s.manifestUrl), progress: s.progress ?? null, error: s.error ?? null, updatedAt: s.updatedAt ?? null };
+  return { status, plan: s.plan as Plan, manifest, manifestUrl: String(s.manifestUrl), progress: s.progress ?? null, error: s.error ?? null, updatedAt: s.updatedAt ?? null, streaming: s.mode === 'streaming' };
 }
 
 /**
@@ -367,6 +442,8 @@ export async function pendingCloudDownload(): Promise<PendingCloudDownload | nul
  */
 export async function shouldAutoResumeCloudDownload(p: PendingCloudDownload): Promise<boolean> {
   if (p.status !== 'downloading' && p.status !== 'waiting_for_network' && p.status !== 'verifying') return false;
+  // A streamed download has no WorkManager work: its status there (an older run) says nothing about it.
+  if (p.streaming) return true;
   if (await nativeTransferWasStopped()) {
     const io = cloudIO();
     if (io) await patchDownloadState(io, { status: 'paused' });
@@ -398,12 +475,13 @@ export async function runCloudFlow(manifest: CloudManifest, manifestUrl: string,
   const io = cloudIO();
   if (!io) throw new Error('הורדת ספרייה אינה נתמכת בתצוגה המקדימה בדפדפן');
   const free = freeDiskBytes();
-  if (!preview && free != null && free < requiredFreeBytesForPlan(manifest, plan) * 0.5) {
+  const need = hasStreamingDownloads() ? requiredFreeBytesStreaming(planPackages(manifest, plan).uncompressedDbBytes) : requiredFreeBytesForPlan(manifest, plan);
+  if (!preview && free != null && free < need * 0.5) {
     // The card already warned; this only stops a run that cannot possibly fit.
     throw new Error(storageVerdict(manifest, plan, free).message ?? 'אין מספיק מקום פנוי');
   }
   // (A saved download of another release is never continued: the controller drops partials of another fullZipSha256.)
-  await patchDownloadState(io, { manifest, manifestUrl, plan, status: 'downloading', error: null });
+  await patchDownloadState(io, { manifest, manifestUrl, plan, status: 'downloading', error: null, mode: null }); // streamPackage sets mode: 'streaming'
   try {
     const r = await runStagedFlow({
       state,

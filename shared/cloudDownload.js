@@ -99,6 +99,8 @@ function describeFailure(code, i) {
       return `השרת אינו מאפשר להמשיך את הורדת ${file} מאותה נקודה (Range)${i.reason ? `: ${i.reason}` : ''}.`;
     case 'disk':
       return `שמירת ${file} נכשלה: ${i.reason || 'אין מספיק מקום פנוי'}.`;
+    case 'format':
+      return `הקובץ שהורד פגום או אינו ספריית kodeshRead${i.reason ? `: ${i.reason}` : ''}. נסו שוב.`;
     default:
       return `הורדת ${file} נכשלה${i.reason ? `: ${i.reason}` : ''}.`;
   }
@@ -724,6 +726,7 @@ module.exports = {
   backoffDelayMs,
   parseContentRange,
   fetchRequest,
+  bodyChunks,
   createHttpEngine,
   phaseFromWorkStatus,
   readDownloadState,

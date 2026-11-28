@@ -1,0 +1,7 @@
+{
+  "name": "streaming-download",
+  "version": "1.0.0",
+  "description": "Android streaming download of the library database: HTTP -> on-the-fly gzip / zip / none decompression -> <dest>.tmp -> SHA-256 + SQLite checks -> atomic rename. No intermediate archive on disk, constant RAM.",
+  "private": true,
+  "main": "index.ts"
+}

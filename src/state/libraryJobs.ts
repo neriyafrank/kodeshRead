@@ -28,6 +28,8 @@ export interface JobProgress {
   resumable: boolean;
   /** Cloud download: "השהה" stops it with its bytes saved; "המשך הורדה" continues from them (also after a restart). */
   pausable?: boolean;
+  /** Streaming download (Android): decompressed on the fly, no archive on disk; not pausable (only "ביטול"). */
+  streaming?: boolean;
   /** Cloud download: the engine state (downloading / waiting_for_network / verifying / paused / ...). */
   download?: DownloadState | null;
   /** Ingestion phase (scan / books / links / finalize), for the Android progress notification. */
