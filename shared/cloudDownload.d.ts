@@ -89,6 +89,7 @@ export interface Connectivity {
   isOnline(): boolean | Promise<boolean>;
 }
 export function fetchRequest(doFetch?: typeof fetch): HttpRequest;
+export function bodyChunks(res: HttpResponseLike): AsyncGenerator<Uint8Array>;
 export function createHttpEngine(opts: {
   io: PartsIO;
   request?: HttpRequest;

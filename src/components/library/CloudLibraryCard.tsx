@@ -293,6 +293,11 @@ function PendingDownload({ pending, newer, onResume, onDiscard, disabled }: { pe
           </Text>
         </>
       ) : null}
+      {pending.streaming ? (
+        <Text style={s.hint} testID="cloud-pending-streaming">
+          ההורדה מחולצת תוך כדי ואינה שומרת חלקים: ״המשך הורדה״ יתחיל מחדש את החבילה שלא הושלמה (חבילה שכבר הותקנה נשארת).
+        </Text>
+      ) : null}
       {pending.error ? (
         <View style={s.gap}>
           <Text style={s.error} testID="cloud-pending-error">

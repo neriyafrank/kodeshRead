@@ -6,10 +6,14 @@ import { useLibraryJobs } from '../../state/libraryJobs';
 import { radius, spacing, useThemedStyles, type Palette } from '../../theme';
 import { ErrorDetails } from './ErrorDetails';
 
-/** Cancelling an import discards its progress (pausing keeps it): ask first on the device. */
-function confirmCancel(resumable: boolean, onOk: () => void) {
-  if (!resumable || Platform.OS === 'web') return onOk();
-  Alert.alert('לבטל את הפעולה?', 'ההתקדמות תימחק. כדי להמשיך מאותה נקודה מאוחר יותר בחרו ״השהה״.', [
+/**
+ * Cancelling an import discards its progress (pausing keeps it): ask first on the device. A streamed download has no
+ * pause: cancelling it deletes what was downloaded.
+ */
+function confirmCancel(resumable: boolean, onOk: () => void, streaming = false) {
+  if ((!resumable && !streaming) || Platform.OS === 'web') return onOk();
+  const text = streaming ? 'ההורדה תיעצר ומה שירד יימחק.' : 'ההתקדמות תימחק. כדי להמשיך מאותה נקודה מאוחר יותר בחרו ״השהה״.';
+  Alert.alert('לבטל את הפעולה?', text, [
     { text: 'חזרה', style: 'cancel' },
     { text: 'בטל ומחק', style: 'destructive', onPress: onOk },
   ]);
@@ -63,7 +67,7 @@ export function JobStatus({ compact, onPress }: { compact?: boolean; onPress?: (
             </Pressable>
           ) : null}
           {job.kind !== 'delete' ? (
-            <Pressable onPress={() => confirmCancel(job.resumable || !!job.pausable, requestCancel)} disabled={cancelRequested} hitSlop={8} accessibilityRole="button" testID="job-cancel">
+            <Pressable onPress={() => confirmCancel(job.resumable || !!job.pausable, requestCancel, !!job.streaming)} disabled={cancelRequested} hitSlop={8} accessibilityRole="button" testID="job-cancel">
               <Text style={[s.cancel, cancelRequested && s.muted]}>{cancelRequested ? 'מבטל…' : 'ביטול'}</Text>
             </Pressable>
           ) : null}
@@ -78,6 +82,11 @@ export function JobStatus({ compact, onPress }: { compact?: boolean; onPress?: (
         {job.pausable ? (
           <Text style={s.hint} testID="job-download-hint">
             ההורדה נמשכת גם ברקע ובמסך כבוי. אפשר להשהות ולהמשיך מאותה נקודה, גם אחרי סגירת האפליקציה או ניתוק מהרשת.
+          </Text>
+        ) : null}
+        {job.streaming ? (
+          <Text style={s.hint} testID="job-stream-hint">
+            הספרייה מחולצת תוך כדי הורדה, בלי קובץ ארכיון על המכשיר. ניתוק קצר מהרשת ממשיך מאותה נקודה; ביטול מוחק את מה שירד.
           </Text>
         ) : null}
       </View>
