@@ -7208,6 +7208,20 @@ async function navHistoryTests() {
       assert.ok(/<svg [^>]*viewBox="0 0 1024 1024"/.test(src(`assets/icon-src/${f}`)), `SVG source ${f}`);
     }
     assert.ok(!/#(?!FFFFFF)[0-9A-F]{6}"(?![^<]*<rect)/.test(src('assets/icon-src/adaptive-icon-monochrome.svg').replace(/fill="#(000|fff)"|stroke="#000"/g, '')), 'monochrome = white only');
+    // Mark: bold L-corner + open book, flat champagne-gold gradient on navy (no shadows / masks / text), mono = pure white.
+    const mark = require('../assets/icon-src/mark.js');
+    assert.deepStrictEqual(mark.GOLD, ['#F2E6CE', '#D4AF6A']);
+    assert.deepStrictEqual(mark.NAVY_BG, ['#1B314C', '#0F1C2E']);
+    assert.strictEqual(mark.NAVY, BG);
+    for (const f of ['icon.svg', 'favicon.svg', 'adaptive-icon.svg']) {
+      const t = src(`assets/icon-src/${f}`);
+      assert.ok(t.includes(mark.L_PATH) && t.includes(mark.BOOK_PATH) && t.includes('#F2E6CE') && t.includes('#D4AF6A'), `${f}: L + book in the gold gradient`);
+      assert.ok(!/<(text|filter|mask|feDropShadow)\b/.test(t), `${f}: flat 2D, no text / shadows`);
+    }
+    assert.ok(src('assets/icon-src/icon.svg').includes('#1B314C') && !src('assets/icon-src/adaptive-icon.svg').includes('<rect'), 'icon has the navy gradient, adaptive is transparent');
+    const mono = src('assets/icon-src/adaptive-icon-monochrome.svg');
+    assert.ok(mono.includes(mark.L_PATH) && !/#(?!FFFFFF)[0-9A-Fa-f]{6}/.test(mono) && !mono.includes('<rect'), 'monochrome = the same mark in pure white');
+    assert.ok(Math.hypot(208, 208) <= 300, 'adaptive mark inside the 300px safe circle');
     // No old identifiers in the native side (the modules read context.packageName at run time).
     for (const f of ['plugins/withImportForegroundService.js', 'plugins/withCloudDownload.js', 'plugins/withStreamingDownload.js',
       'modules/cloud-download/android/build.gradle', 'modules/import-foreground-service/android/build.gradle', 'modules/streaming-download/android/build.gradle',

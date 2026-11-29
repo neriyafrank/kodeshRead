@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * App icon set of "קרן זוית": one geometric mark (an open book whose top outer page corner is folded over: the
- * "corner" of the name), written as SVG sources to assets/icon-src/ and rendered to the PNGs app.json uses.
+ * App icon set of "קרן זוית": one geometric mark (a bold L-shaped corner with a minimalist open book nestled
+ * in its inner corner), whose geometry lives in assets/icon-src/mark.js, written as SVG sources to assets/icon-src/ and rendered to the PNGs app.json uses.
  *
  *   node scripts/render-icons.js          # write SVGs + render PNGs + verify them
  *   node scripts/render-icons.js --check  # verify the committed PNGs only
@@ -27,106 +27,18 @@ const ROOT = path.join(__dirname, '..');
 const ASSETS = path.join(ROOT, 'assets');
 const SRC = path.join(ASSETS, 'icon-src');
 
-const BACKGROUND = '#16263B'; // deep navy (app.json adaptiveIcon.backgroundColor / splash backgroundColor)
-const PAGE_LEFT = '#F6EFE2'; // parchment
-const PAGE_RIGHT = '#F2E6CE'; // a shade warmer: the two pages read apart at a glance
-const GOLD = '#D2AE6D'; // the dark theme's accent (src/theme.ts)
-const WHITE = '#FFFFFF';
+const { svg, NAVY: BACKGROUND } = require('../assets/icon-src/mark'); // deep navy (app.json adaptiveIcon / splash backgroundColor)
 
 /** Scale of the mark around the canvas centre: adaptive = inside the 66 / 108 safe circle, full = full-bleed icon. */
-const SCALE_ADAPTIVE = 0.96;
-const SCALE_FULL = 1.22;
+const SCALE_ADAPTIVE = 1;
+const SCALE_FULL = 1.3;
+const SCALE_FAVICON = 1.4;
 /** Android masks keep a centred circle of 66 / 108 of the canvas; the mark must stay inside it (with a margin). */
 const SAFE_RADIUS = (1024 * 66) / 108 / 2; // 312.9 px
 
-// ---- geometry (1024 canvas, centre 512 / 512, before scaling) -------------------------------------------------
-// Two straight-edged pages rising from the spine (open book seen from the front), 14 px spine gap.
-const SPINE_L = 505;
-const SPINE_R = 519;
-const OUTER_L = 268;
-const OUTER_R = 756;
-const TOP_SPINE = 396;
-const TOP_OUTER = 356;
-const BOTTOM_SPINE = 676;
-const BOTTOM_OUTER = 636;
-const FOLD = 96; // length of the folded corner along each edge
-const GAP = 12; // gap between the flap and the page (keeps the silhouette readable in one colour)
-const LINE_W = 14; // text lines (cut out of the pages)
-
-const pt = (x, y) => `${x.toFixed(1)} ${y.toFixed(1)}`;
-const slope = (TOP_SPINE - TOP_OUTER) / (OUTER_R - SPINE_R); // y drop per px towards the spine
-
-// Folded corner: C = the page corner, A / B = fold points on the top / outer edge, C2 = C reflected over AB.
-const C = [OUTER_R, TOP_OUTER];
-const topLen = Math.hypot(OUTER_R - SPINE_R, TOP_SPINE - TOP_OUTER);
-const u = [-(OUTER_R - SPINE_R) / topLen, (TOP_SPINE - TOP_OUTER) / topLen];
-const A = [C[0] + FOLD * u[0], C[1] + FOLD * u[1]];
-const B = [C[0], C[1] + FOLD];
-const M = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2];
-const C2 = [2 * M[0] - C[0], 2 * M[1] - C[1]];
-
-const leftPage = `M${pt(SPINE_L, TOP_SPINE)} L${pt(OUTER_L, TOP_OUTER)} L${pt(OUTER_L, BOTTOM_OUTER)} L${pt(SPINE_L, BOTTOM_SPINE)} Z`;
-const rightPage = `M${pt(SPINE_R, TOP_SPINE)} L${pt(...A)} L${pt(...B)} L${pt(OUTER_R, BOTTOM_OUTER)} L${pt(SPINE_R, BOTTOM_SPINE)} Z`;
-const flap = `M${pt(...A)} L${pt(...B)} L${pt(...C2)} Z`;
-
-/** Text lines parallel to the top edge (`offset` below it), from `x0` to `x1`; left page mirrors the right one. */
-function textLine(side, offset, from, to) {
-  const yAt = (x) => (side === 'left' ? TOP_SPINE - slope * (SPINE_L - x) : TOP_SPINE - slope * (x - SPINE_R)) + offset;
-  return `M${pt(from, yAt(from))} L${pt(to, yAt(to))}`;
-}
-const lines = [
-  textLine('left', 70, 470, 304),
-  textLine('left', 122, 470, 304),
-  textLine('left', 174, 470, 304),
-  textLine('left', 226, 470, 356),
-  textLine('right', 70, 554, 618),
-  textLine('right', 122, 554, 618),
-  textLine('right', 174, 554, 720),
-  textLine('right', 226, 606, 720),
-];
-
-// Gold cover under the pages: a chevron following the bottom edges, 16 px below them.
-const coverY = (x) => BOTTOM_SPINE + 31 - slope * Math.abs(x - 512);
-const cover = `M${pt(250, coverY(250))} L${pt(512, BOTTOM_SPINE + 31)} L${pt(774, coverY(774))}`;
-const COVER_W = 30;
-
-/** Vertical centre of the drawn mark (top of the pages .. bottom of the cover stroke): moved onto the canvas centre. */
-const markTop = TOP_OUTER;
-const markBottom = BOTTOM_SPINE + 31 + COVER_W / 2;
-const centreShift = 512 - (markTop + markBottom) / 2;
-
-function mark({ scale, mono }) {
-  const fill = (c) => (mono ? WHITE : c);
-  const t = `translate(512 512) scale(${scale}) translate(-512 ${(-512 + centreShift).toFixed(1)})`;
-  return `
-  <defs>
-    <mask id="pages" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
-      <rect width="1024" height="1024" fill="#fff"/>
-      <path d="${lines.join(' ')}" stroke="#000" stroke-width="${LINE_W}" stroke-linecap="round" fill="none"/>
-      <path d="${flap}" stroke="#000" stroke-width="${GAP * 2}" stroke-linejoin="round" fill="#000"/>
-    </mask>
-  </defs>
-  <g transform="${t}">
-    <g mask="url(#pages)">
-      <path d="${leftPage}" fill="${fill(PAGE_LEFT)}"/>
-      <path d="${rightPage}" fill="${fill(PAGE_RIGHT)}"/>
-    </g>
-    <path d="${flap}" fill="${fill(GOLD)}" stroke="${fill(GOLD)}" stroke-width="6" stroke-linejoin="round"/>
-    <path d="${cover}" fill="none" stroke="${fill(GOLD)}" stroke-width="${COVER_W}" stroke-linecap="round" stroke-linejoin="round"/>
-  </g>`;
-}
-
-function svg({ size = 1024, background, scale, mono = false }) {
-  const bg = background ? `\n  <rect width="1024" height="1024" fill="${background}"/>` : '';
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<!-- קרן זוית app icon. Generated by scripts/render-icons.js: edit the script, not this file. -->
-<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 1024 1024">${bg}${mark({ scale, mono })}
-</svg>
-`;
-}
-
 const SOURCES = {
-  'icon.svg': svg({ background: BACKGROUND, scale: SCALE_FULL }),
+  'icon.svg': svg({ bg: true, scale: SCALE_FULL }),
+  'favicon.svg': svg({ bg: true, scale: SCALE_FAVICON }),
   'adaptive-icon.svg': svg({ scale: SCALE_ADAPTIVE }),
   'adaptive-icon-monochrome.svg': svg({ scale: SCALE_ADAPTIVE, mono: true }),
 };
@@ -135,7 +47,7 @@ const SOURCES = {
 const OUTPUTS = [
   ['icon.png', 'icon.svg', 1024, true],
   ['play-store-icon-512.png', 'icon.svg', 512, true],
-  ['favicon.png', 'icon.svg', 64, true],
+  ['favicon.png', 'favicon.svg', 64, true],
   ['adaptive-icon.png', 'adaptive-icon.svg', 1024, false],
   ['adaptive-icon-monochrome.png', 'adaptive-icon-monochrome.svg', 1024, false],
   ['splash-icon.png', 'adaptive-icon.svg', 1024, false],
