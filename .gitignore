@@ -51,3 +51,13 @@ raw_library/full/**
 !raw_library/full/.gitkeep
 raw_links/full/**
 !raw_links/full/.gitkeep
+
+# Signing keys & credentials (never commit)
+credentials.json
+*.keystore
+.env
+.env.*
+!.env.example
+keystore.properties
+google-services.json
+*-service-account*.json
