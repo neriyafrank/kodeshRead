@@ -1,0 +1,138 @@
+name: Build Android AAB (Google Play)
+
+# Builds a release-signed Android App Bundle for Google Play on a GitHub runner.
+#
+#   npm ci -> db:ensure -> expo prebuild -> gradlew bundleRelease -> keren-zavit-<versionName>-<versionCode>.aab
+#
+# All four signing secrets are REQUIRED (same ones plugins/withAndroidReleaseSigning.js uses). If any is
+# missing the run fails immediately: a debug-signed bundle is never produced. The AAB is uploaded as a
+# workflow artifact only; no GitHub release is created or modified.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-android-aab
+  cancel-in-progress: true
+
+jobs:
+  aab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CI: "1"
+      EXPO_NO_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Require release signing secrets
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          missing=""
+          [ -n "$KEYSTORE_B64" ]      || missing="$missing ANDROID_KEYSTORE_BASE64"
+          [ -n "$KEYSTORE_PASSWORD" ] || missing="$missing ANDROID_KEYSTORE_PASSWORD"
+          [ -n "$KEY_ALIAS" ]         || missing="$missing ANDROID_KEY_ALIAS"
+          [ -n "$KEY_PASSWORD" ]      || missing="$missing ANDROID_KEY_PASSWORD"
+          if [ -n "$missing" ]; then
+            echo "::error title=Missing signing secrets::Cannot build a Google Play AAB without release signing. Missing repository secret(s):$missing. Add them under Settings > Secrets and variables > Actions. Refusing to build a debug-signed bundle."
+            exit 1
+          fi
+          f="$RUNNER_TEMP/release.keystore"
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$f"
+          [ -s "$f" ] || { echo "::error::ANDROID_KEYSTORE_BASE64 decoded to an empty file"; exit 1; }
+          {
+            echo "KODESHREAD_KEYSTORE_FILE=$f"
+            echo "KODESHREAD_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+            echo "KODESHREAD_KEY_ALIAS=$KEY_ALIAS"
+            echo "KODESHREAD_KEY_PASSWORD=$KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+          echo "Release keystore configured."
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Validate app.json (version / versionCode)
+        id: ver
+        run: |
+          node -e '
+            const a = require("./app.json").expo;
+            const vc = a.android && a.android.versionCode;
+            const v = a.version;
+            const fail = (m) => { console.log("::error title=app.json::" + m); process.exit(1); };
+            if (!Number.isInteger(vc) || vc < 1) fail("expo.android.versionCode must be an integer >= 1 (got " + JSON.stringify(vc) + ")");
+            if (typeof v !== "string" || !/^\d+\.\d+\.\d+([-+.][0-9A-Za-z.-]+)?$/.test(v)) fail("expo.version must look like 1.2.3 (got " + JSON.stringify(v) + ")");
+            if (!a.android.package) fail("expo.android.package is missing");
+            require("fs").appendFileSync(process.env.GITHUB_OUTPUT, "versionName=" + v + "\nversionCode=" + vc + "\n");
+            console.log("versionName " + v + ", versionCode " + vc + ", package " + a.android.package);
+          '
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Ensure generated assets
+        run: npm run db:ensure
+
+      - name: Expo prebuild (android)
+        run: npx expo prebuild --platform android --clean
+
+      - name: Gradle bundleRelease
+        working-directory: android
+        run: ./gradlew bundleRelease --no-daemon --stacktrace
+
+      - name: Collect and verify AAB
+        id: aab
+        env:
+          VN: ${{ steps.ver.outputs.versionName }}
+          VC: ${{ steps.ver.outputs.versionCode }}
+        run: |
+          set -euo pipefail
+          src="android/app/build/outputs/bundle/release/app-release.aab"
+          [ -f "$src" ] || { echo "::error::$src not found"; ls -R android/app/build/outputs/bundle || true; exit 1; }
+          # An AAB is a zip: it must be signed with a real (non-debug) key via jarsigner.
+          jarsigner -verify -verbose -certs "$src" | tee "$RUNNER_TEMP/jarsigner.txt" | tail -n 15
+          grep -q 'jar verified' "$RUNNER_TEMP/jarsigner.txt" || { echo "::error::AAB signature did not verify"; exit 1; }
+          if grep -qi 'CN=Android Debug' "$RUNNER_TEMP/jarsigner.txt"; then
+            echo "::error::AAB is signed with the Android debug key; refusing to upload it"; exit 1
+          fi
+          name="keren-zavit-${VN}-${VC}.aab"
+          rm -rf dist-aab && mkdir -p dist-aab
+          cp "$src" "dist-aab/$name"
+          cp "$src" dist-aab/keren-zavit-release.aab
+          (cd dist-aab && sha256sum *.aab | tee SHA256SUMS.txt)
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.aab.outputs.name }}
+          path: |
+            dist-aab/${{ steps.aab.outputs.name }}
+            dist-aab/keren-zavit-release.aab
+            dist-aab/SHA256SUMS.txt
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
+      - name: Summary
+        run: |
+          {
+            echo "### AAB: \`${{ steps.aab.outputs.name }}\`"
+            echo "- versionName ${{ steps.ver.outputs.versionName }}, versionCode ${{ steps.ver.outputs.versionCode }}"
+            echo "- Signed with the release keystore (secrets). Upload it in Play Console; bump \`expo.android.versionCode\` for every new upload."
+            echo "- Download: the run's **Artifacts** section (no GitHub release is published)."
+          } >> "$GITHUB_STEP_SUMMARY"
