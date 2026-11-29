@@ -36,7 +36,7 @@ export function OnboardingCard({ hasUserBooks, starter }: { hasUserBooks: boolea
       </Text>
       <Pressable onPress={download} disabled={busy} style={({ pressed }) => [s.primary, busy && s.disabled, pressed && s.pressed]} accessibilityRole="button" testID="onboarding-download">
         <Text style={s.primaryText}>☁︎  הורד ספרייה מוכנה מהענן</Text>
-        <Text style={s.hint}>ספריית אוצריא מאונדקסת לחיפוש — מורדת בחלקים, אפשר להמשיך אחרי הפסקה</Text>
+        <Text style={s.hint}>ספריית אוצריא מאונדקסת לחיפוש — אפשר לצאת מהאפליקציה במהלך ההורדה</Text>
       </Pressable>
       <Pressable onPress={() => nav.open('/library-manager')} style={({ pressed }) => [s.secondary, pressed && s.pressed]} accessibilityRole="button" testID="onboarding-import">
         <Text style={s.secondaryText}>📁  ייבא ספרים מהמכשיר</Text>
