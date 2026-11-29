@@ -57,6 +57,7 @@ import {
 import { parshaForLine, type ChumashBook, type ResolvedParsha } from '../../../shared/torahParshiot';
 import { useLibrary } from '../../db/LibraryContext';
 import { useChumashBook, useResolvedParshiot } from '../../services/parshiotNav';
+import { tocCache } from '../../services/readerCaches';
 import { useLearning } from '../../state/learningStore';
 import { LEFT_CHEVRON, alignRight, inputAlignRight, nativeDir, setWebDir } from '../../lib/direction';
 import { radius, spacing, useAppTheme, useThemedStyles, type Palette } from '../../theme';
@@ -83,6 +84,9 @@ interface Props {
   /** Wide screens: render as a panel beside the text (stays open after a jump). */
   docked?: boolean;
 }
+
+type TocData = { bookId: number; tree: TocTree<TocNode>; grouped: TocTree<TocNode> | null; total: number };
+const tocKey = (bookId: number) => String(bookId);
 
 const ROW_H = 44;
 /** Narrowest drawer / panel: keeps the title, filter box and close button usable. */
@@ -138,30 +142,37 @@ function TocPanel({ bookId, bookTitle, currentLine, onClose, onSelect, cap, onFi
     onSelect(line);
     if (!docked) onClose();
   };
-  const [data, setData] = useState<{ bookId: number; tree: TocTree<TocNode>; grouped: TocTree<TocNode> | null; total: number } | null>(null);
+  // Cached per library generation (src/services/readerCaches.ts): re-opening the drawer renders the tree at once.
+  const [loaded, setLoaded] = useState<TocData | null>(null);
+  const data = (tocCache.peek(adapter, tocKey(bookId)) as TocData | undefined) ?? loaded;
 
   useEffect(() => {
-    if (data?.bookId === bookId) return;
+    if (tocCache.peek(adapter, tocKey(bookId))) return;
     let alive = true;
-    const a = adapter.forBook(bookId);
-    Promise.all([
-      a.all<TocNode>('SELECT id, parent_id, level, title, ref_key, start_line FROM toc_nodes WHERE book_id = ? ORDER BY start_line, level', [bookId]),
-      a.all<{ total_lines: number }>('SELECT total_lines FROM books WHERE id = ?', [bookId]),
-    ]).then(([list, b]) => {
-      if (!alive) return;
-      const tree = buildTocTree(list);
-      // Shulchan Aruch / Tur with topic data: a second, grouped view (הלכות topics -> simanim); null = plain TOC only.
-      const grouped = groupTocTree(tree, { title: bookTitle, categoryPath: bookIndex.books.get(bookId)?.categoryPath });
-      setData({ bookId, tree, grouped: grouped !== tree ? grouped : null, total: b[0]?.total_lines ?? 0 });
-    }).catch(() => {
-      // A failed read shows the empty state instead of an endless spinner.
-      if (alive) setData({ bookId, tree: buildTocTree<TocNode>([]), grouped: null, total: 0 });
-    });
+    const known = bookIndex.books.get(bookId);
+    tocCache
+      .get(adapter, tocKey(bookId), async (): Promise<TocData> => {
+        const a = adapter.forBook(bookId);
+        const [list, b] = await Promise.all([
+          a.all<TocNode>('SELECT id, parent_id, level, title, ref_key, start_line FROM toc_nodes WHERE book_id = ? ORDER BY start_line, level', [bookId]),
+          // The line count is in the in-memory book index; the query is only a fallback.
+          known ? Promise.resolve([{ total_lines: known.totalLines }]) : a.all<{ total_lines: number }>('SELECT total_lines FROM books WHERE id = ?', [bookId]),
+        ]);
+        const tree = buildTocTree(list);
+        // Shulchan Aruch / Tur with topic data: a second, grouped view (הלכות topics -> simanim); null = plain TOC only.
+        const grouped = groupTocTree(tree, { title: bookTitle, categoryPath: known?.categoryPath });
+        return { bookId, tree, grouped: grouped !== tree ? grouped : null, total: b[0]?.total_lines ?? 0 };
+      })
+      .then(
+        (next) => alive && setLoaded(next as TocData),
+        // A failed read shows the empty state instead of an endless spinner (and is retried on the next open).
+        () => alive && setLoaded({ bookId, tree: buildTocTree<TocNode>([]), grouped: null, total: 0 }),
+      );
     return () => {
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bookId, adapter, data]);
+  }, [bookId, adapter]);
 
   const ready = data?.bookId === bookId ? data : null;
   // One segmented switch for both kinds of book: Chumash (פרקים | פרשות) and Shulchan Aruch / Tur with topic data (סימנים | קבצי הלכות).

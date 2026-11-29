@@ -10,7 +10,7 @@
  * The result is a `books` scope (shared/search.js): one `book_id IN (...)` query for all of them.
  */
 import { FlashList } from '@shopify/flash-list';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 
 import { filterTree, titleMatches, treeBookIds, type CatalogNode, type LibraryCatalog } from '../../../shared/libraryCatalog';
@@ -104,7 +104,8 @@ export function ScopeSheet({ visible, scope, onSelect, onClose }: Props) {
   }, []);
   const addMany = useCallback((list: Pick[]) => setPicks((prev) => new Map([...prev, ...list])), []);
 
-  const query = filter.trim();
+  // The input echoes every keystroke at once; the whole-catalog filter below runs on the deferred value.
+  const query = useDeferredValue(filter).trim();
   const rows = useMemo<Row[]>(() => {
     if (!catalog) return [];
     const out: Row[] = [];

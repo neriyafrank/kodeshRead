@@ -6,9 +6,11 @@
  * plus a short recent-queries list shared by both.
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { AppState } from 'react-native';
 import { create } from 'zustand';
-import { createJSONStorage, persist } from 'zustand/middleware';
+import { persist } from 'zustand/middleware';
 
+import { createDeferredStorage } from '../../shared/deferredStorage';
 import { ADVANCED_DEFAULTS, type ProximityMode } from '../../shared/hebrewSearch';
 import type { SearchScope } from '../../shared/search';
 
@@ -69,6 +71,12 @@ interface SearchState {
   clearRecent: () => void;
 }
 
+/** Coalesced writes (shared/deferredStorage.js): one stringify + write per pause in typing, not per key press. */
+const searchStorage = createDeferredStorage<Pick<SearchState, 'query' | 'scope' | 'recent' | 'advanced'>>(AsyncStorage, { delayMs: 300, onError: (e) => console.warn('search state not saved', e) });
+AppState.addEventListener('change', (st) => {
+  if (st !== 'active') void searchStorage.flush();
+});
+
 export const useSearch = create<SearchState>()(
   persist(
     (set) => ({
@@ -90,7 +98,8 @@ export const useSearch = create<SearchState>()(
     }),
     {
       name: 'kodeshread.search',
-      storage: createJSONStorage(() => AsyncStorage),
+      // The query changes per keystroke: written once typing pauses (and when the app leaves the foreground).
+      storage: searchStorage,
       version: 2,
       // v1 had a "חיפוש מורחב" toggle on the main screen: Simple Search is now always literal.
       migrate: (persisted) => {

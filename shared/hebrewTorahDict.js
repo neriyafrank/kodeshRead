@@ -1074,19 +1074,44 @@ function bookKeys(title, categoryPath) {
  *   bookMatchScore('ב"ק', 'בבא קמא') > 0;  bookMatchScore('רמב"ם שבת', 'הלכות שבת', '.../משנה תורה/...') > 0
  */
 function bookMatchScore(query, title, categoryPath) {
-  const q = normKey(query).split(' ').filter(Boolean);
-  if (!q.length) return 0;
-  const qs = canonicalForms(String(query).split(/\s+/).filter(Boolean), 8, { typed: true });
-  if (!qs.length) return 0;
-  const keys = bookKeys(title, categoryPath);
-  let best = 0;
-  for (const k of keys) {
-    for (const x of qs) {
-      if (k === x) best = Math.max(best, 2);
-      else if ((' ' + k + ' ').includes(' ' + x + ' ') || k.startsWith(x) || (' ' + k).includes(' ' + x)) best = Math.max(best, 1);
-    }
+  return bookMatcher(query)(title, categoryPath);
+}
+
+const NO_MATCH = () => 0;
+let lastMatcher = { query: null, fn: NO_MATCH };
+
+/**
+ * `bookMatchScore` with the query side computed ONCE: `bookMatcher(q)(title, categoryPath)`.
+ * A live filter scores thousands of titles per keystroke; expanding the typed abbreviations
+ * (`canonicalForms`) for every title made each keystroke cost O(books x expansion). The book side
+ * (`bookKeys`) is memoized per title. The last query's matcher is reused (typing calls this per title).
+ */
+function bookMatcher(query) {
+  const raw = String(query == null ? '' : query);
+  if (lastMatcher.query === raw) return lastMatcher.fn;
+  let fn = NO_MATCH;
+  const q = normKey(raw).split(' ').filter(Boolean);
+  const qs = q.length ? canonicalForms(raw.split(/\s+/).filter(Boolean), 8, { typed: true }) : [];
+  if (qs.length) {
+    // Precomputed probes per query form (the same three tests as before, without per-title string building).
+    const probes = qs.map((x) => ({ x, word: ' ' + x + ' ', start: ' ' + x }));
+    fn = (title, categoryPath) => {
+      const keys = bookKeys(title, categoryPath);
+      let best = 0;
+      for (const k of keys) {
+        let lead = null;
+        for (const p of probes) {
+          if (k === p.x) return 2;
+          if (best) continue;
+          if (lead === null) lead = ' ' + k;
+          if ((lead + ' ').includes(p.word) || k.startsWith(p.x) || lead.includes(p.start)) best = 1;
+        }
+      }
+      return best;
+    };
   }
-  return best;
+  lastMatcher = { query: raw, fn };
+  return fn;
 }
 
 /** Dictionary statistics (for tests / diagnostics). */
@@ -1117,6 +1142,8 @@ module.exports = {
   expandWordVariants,
   canonicalForms,
   bookMatchScore,
+  bookMatcher,
+  bookKeys,
   intToHebrewNumeral,
   isHebrewNumeral,
   parseHebrewNumber,

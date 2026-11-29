@@ -7,10 +7,10 @@
  * Counts grow in place while results stream in; groups are only ever appended (results arrive in library
  * order), the row has a fixed height and the counts use tabular digits, so nothing jumps under the finger.
  */
-import { memo, useMemo, useRef } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text } from 'react-native';
 
-import { createGroupTracker, groupModeFor, type ResultGroup } from '../../../shared/resultGroups';
+import { createGroupTracker, groupModeFor, type GroupMode, type GroupTracker, type ResultGroup } from '../../../shared/resultGroups';
 import type { SearchRow, SearchScope } from '../../../shared/search';
 import { useLibrary } from '../../db/LibraryContext';
 import { alignRight } from '../../lib/direction';
@@ -24,18 +24,31 @@ import { spacing, useThemedStyles, type Palette } from '../../theme';
 export function useResultGroups(rows: SearchRow[], scope: SearchScope, resultKey: string) {
   const { bookIndex } = useLibrary();
   const mode = groupModeFor(scope);
-  const state = useRef<{ tracker: ReturnType<typeof createGroupTracker>; rows: SearchRow[]; n: number; mode: string; bookIndex: unknown; resultKey: string; scope: SearchScope } | null>(null);
-  const { tracker, groups } = useMemo(() => {
-    const prev = state.current;
-    const extends_ =
-      !!prev && prev.mode === mode && prev.bookIndex === bookIndex && prev.resultKey === resultKey && prev.scope === scope && rows.length >= prev.n && (prev.n === 0 || (rows[0] === prev.rows[0] && rows[prev.n - 1] === prev.rows[prev.n - 1]));
-    const t = extends_ && prev ? prev.tracker.add(prev.n ? rows.slice(prev.n) : rows) : createGroupTracker(mode, { scope, bookInfo: (id: number) => bookIndex.books.get(id) }).add(rows);
-    state.current = { tracker: t, rows, n: rows.length, mode, bookIndex, resultKey, scope };
-    return { tracker: t, groups: t.groups() };
-    // `resultKey` identifies the search the rows belong to.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, mode, bookIndex, resultKey, scope]);
+  // One incremental tracker per mounted list (an instance, not a ref: it is read while rendering).
+  const [groupCache] = useState(createGroupCache);
+  const { tracker, groups } = useMemo(() => groupCache.update(rows, mode, bookIndex, resultKey, scope), [groupCache, rows, mode, bookIndex, resultKey, scope]);
   return { groups, tracker, mode };
+}
+
+type Tracker = GroupTracker;
+type BookIndexLike = { books: Map<number, { title?: string; categoryPath?: string }> };
+
+/** Keeps the last tracker; `update` extends it with just the new rows when the list only grew at the end. */
+function createGroupCache() {
+  let prev: { tracker: Tracker; rows: SearchRow[]; n: number; mode: GroupMode; bookIndex: unknown; resultKey: string; scope: SearchScope } | null = null;
+  return {
+    update(rows: SearchRow[], mode: GroupMode, bookIndex: BookIndexLike, resultKey: string, scope: SearchScope): { tracker: Tracker; groups: ResultGroup[] } {
+      const p = prev;
+      const extends_ =
+        !!p && p.mode === mode && p.bookIndex === bookIndex && p.resultKey === resultKey && p.scope === scope && rows.length >= p.n && (p.n === 0 || (rows[0] === p.rows[0] && rows[p.n - 1] === p.rows[p.n - 1]));
+      const t =
+        extends_ && p
+          ? p.tracker.add(p.n ? rows.slice(p.n) : rows)
+          : createGroupTracker(mode, { scope, bookInfo: (id: number) => bookIndex.books.get(id) }).add(rows);
+      prev = { tracker: t, rows, n: rows.length, mode, bookIndex, resultKey, scope };
+      return { tracker: t, groups: t.groups() };
+    },
+  };
 }
 
 interface Props {

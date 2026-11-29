@@ -24,7 +24,18 @@ function setTopicData(d) {
   return prev;
 }
 
-const N = (s) => normalizeHebrew(String(s || ''), { keepPunctuation: false });
+/** Normalized key (memoized, bounded): the same constants and folder names are normalized for every book of the library. */
+const nCache = new Map();
+const N = (s) => {
+  const raw = String(s || '');
+  let v = nCache.get(raw);
+  if (v === undefined) {
+    v = normalizeHebrew(raw, { keepPunctuation: false });
+    if (nCache.size >= 20000) nCache.clear();
+    nCache.set(raw, v);
+  }
+  return v;
+};
 const SECTION_KEYS = ['oc', 'yd', 'eh', 'cm'];
 /** Section name as it appears in a book title (normalized). */
 const SECTION_NAME = { oc: N('אורח חיים'), yd: N('יורה דעה'), eh: N('אבן העזר'), cm: N('חושן משפט') };

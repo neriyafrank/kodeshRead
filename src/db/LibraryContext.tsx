@@ -6,7 +6,7 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
-import { loadBookIndex, type BookIndex, type QueryAdapter } from '../../shared/quickJump';
+import { loadBookIndex, warmQuickJump, type BookIndex, type QueryAdapter } from '../../shared/quickJump';
 import { booksScope, hasFts5 } from '../../shared/search';
 import { createRouter, EXTENDED_ID_BASE, USER_ID_BASE, USER_ROOT_NAME, type LibraryRouter, type LibrarySource } from '../../shared/sources';
 import { openTimings, perfLog, runAfterRender } from '../lib/perf';
@@ -208,11 +208,16 @@ export function LibraryProvider({ fallback, children }: ProviderProps) {
     current.current = lib;
     pruneStaleReferences(lib.bookIndex);
     setState({ status: 'ready', library: lib });
-    // Non-critical, after the first render: the Quick Jump alias index (cooperative, a few hundred books per slice).
+    // Non-critical, after the first render: the Quick Jump alias + abbreviation indexes (cooperative, a few hundred
+    // entries per slice), so the first keystroke in Quick Jump never builds them on the JS thread at once.
     runAfterRender(() => {
       const t = Date.now();
-      lib.bookIndex.ensureAliases(() => new Promise<void>((r) => setTimeout(r, 0))).then(
-        () => perfLog('quickjump-aliases', { build: Date.now() - t }),
+      const pause = () => new Promise<void>((r) => setTimeout(r, 0));
+      lib.bookIndex.ensureAliases(pause).then(
+        () => {
+          perfLog('quickjump-aliases', { build: Date.now() - t });
+          return warmQuickJump(lib.bookIndex, pause).then(() => perfLog('quickjump-warm', { build: Date.now() - t }));
+        },
         (e) => console.warn('quick jump aliases failed (built on first use)', e),
       );
     });

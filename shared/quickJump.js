@@ -121,21 +121,52 @@ function rawTokens(input) {
 // --- Abbreviation / spelling-insensitive book keys ---------------------------
 
 const canonCache = new WeakMap();
+const canonBuilding = new WeakMap();
+
+function addCanonical(m, alias, list) {
+  for (const key of dict.canonicalForms(alias.split(' '))) {
+    const cur = m.get(key) || [];
+    for (const c of list) if (!cur.some((x) => x.book.id === c.book.id)) cur.push({ book: c.book, exactTitle: false });
+    m.set(key, cur);
+  }
+}
 
 /** canonical key -> candidates, built lazily once per book index (see dict.canonicalForms). */
 function canonicalIndex(index) {
   let m = canonCache.get(index);
   if (m) return m;
   m = new Map();
-  for (const [alias, list] of index.byAlias) {
-    for (const key of dict.canonicalForms(alias.split(' '))) {
-      const cur = m.get(key) || [];
-      for (const c of list) if (!cur.some((x) => x.book.id === c.book.id)) cur.push({ book: c.book, exactTitle: false });
-      m.set(key, cur);
-    }
-  }
+  for (const [alias, list] of index.byAlias) addCanonical(m, alias, list);
   canonCache.set(index, m);
   return m;
+}
+
+/**
+ * The same index built cooperatively (`await pause()` every few hundred aliases): tens of thousands of aliases expanded
+ * through the abbreviation dictionary would otherwise freeze the JS thread on the FIRST Quick Jump keystroke (~0.4 s
+ * on desktop V8, seconds on Hermes). Shared while in progress; `resolveReference` awaits it instead of rebuilding.
+ */
+function canonicalIndexAsync(index, pause) {
+  if (canonCache.has(index)) return Promise.resolve(canonCache.get(index));
+  let p = canonBuilding.get(index);
+  if (!p) {
+    p = (async () => {
+      const m = new Map();
+      let n = 0;
+      for (const [alias, list] of index.byAlias) {
+        addCanonical(m, alias, list);
+        if (pause && ++n % 300 === 0) await pause();
+      }
+      if (!canonCache.has(index)) canonCache.set(index, m);
+      return canonCache.get(index);
+    })();
+    canonBuilding.set(index, p);
+    p.then(
+      () => canonBuilding.delete(index),
+      () => canonBuilding.delete(index),
+    );
+  }
+  return p;
 }
 
 /**
@@ -373,6 +404,8 @@ async function resolveParsha(db, index, hit) {
 async function resolveReference(db, index, input, opts) {
   // The alias index is built lazily after the first render (loadBookIndex { lazyAliases }): wait for it on first use.
   if (index.ensureAliases && !index.aliasesReady) await index.ensureAliases();
+  // The abbreviation index is being built cooperatively (warmQuickJump): wait for it rather than rebuild it at once.
+  if (!canonCache.has(index) && canonBuilding.has(index)) await canonBuilding.get(index);
   const hit = torah.parseParshaQuery(rawTokens(input).map((w) => w.tok));
   const [parsha, books] = await Promise.all([hit ? resolveParsha(db, index, hit) : null, resolveBookReference(db, index, input, opts)]);
   if (!parsha) return books;
@@ -405,10 +438,25 @@ function rambamBooks(index) {
   let list = rambamCache.get(index);
   if (list) return list;
   list = [];
-  const T = (x) => normalizeHebrew(x, { keepPunctuation: false });
+  // Folder names repeat across thousands of books: normalize each distinct one once.
+  const memo = new Map();
+  const T = (x) => {
+    let v = memo.get(x);
+    if (v === undefined) {
+      v = normalizeHebrew(x, { keepPunctuation: false });
+      memo.set(x, v);
+    }
+    return v;
+  };
+  const segCache = new Map();
   for (const b of index.books.values()) {
-    const segs = String(b.categoryPath || '').split('/').map(T);
-    const title = T(b.title).replace(/^[\u200E\u200F]+/, '');
+    const path = String(b.categoryPath || '');
+    let segs = segCache.get(path);
+    if (!segs) {
+      segs = path.split('/').map(T);
+      segCache.set(path, segs);
+    }
+    const title = normalizeHebrew(b.title, { keepPunctuation: false }).replace(/^[\u200E\u200F]+/, '');
     const commentaryFolder = segs.includes(T('מפרשים')) || segs.includes(T('אחרונים'));
     let kind = null;
     let rest = '';
@@ -710,4 +758,18 @@ async function resolveBookReference(db, index, input, opts) {
   return results;
 }
 
-module.exports = { rambamBooks, loadBookIndex, resolveReference, resolveInBook, tokenize, parseLocation, lookupBook, rawTokens };
+/**
+ * Builds every lazy per-index structure Quick Jump uses (alias index, abbreviation index, Chumash / Rambam / Shulchan
+ * Aruch book lists) cooperatively, after the first paint, so the first keystroke resolves as fast as the next ones.
+ * Idempotent per index.
+ */
+async function warmQuickJump(index, pause) {
+  if (index.ensureAliases && !index.aliasesReady) await index.ensureAliases(pause);
+  await canonicalIndexAsync(index, pause);
+  for (const build of [chumashBooks, rambamBooks, topicBooks]) {
+    build(index);
+    if (pause) await pause();
+  }
+}
+
+module.exports = { warmQuickJump, rambamBooks, loadBookIndex, resolveReference, resolveInBook, tokenize, parseLocation, lookupBook, rawTokens };

@@ -66,7 +66,8 @@ export function loadDailyLearning(db: LibraryDb, generation: number, date: Date,
   let hit = cache.get(key);
   if (!hit) {
     if (cache.size > 8) cache.clear();
-    hit = resolveDailyLearning(db, computeDailyLearning(date, { il }));
+    // Inside the promise: a calendar error becomes the card's error state, never an exception thrown into an effect.
+    hit = Promise.resolve().then(() => resolveDailyLearning(db, computeDailyLearning(date, { il })));
     cache.set(key, hit);
     hit.catch(() => cache.delete(key));
   }

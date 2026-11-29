@@ -27,7 +27,7 @@
 'use strict';
 
 const { aliasKey } = require('./hebrew');
-const { bookMatchScore } = require('./hebrewTorahDict');
+const { bookKeys, bookMatcher } = require('./hebrewTorahDict');
 const pairing = require('./pairing');
 const commentaryRank = require('./commentaryRank');
 const bookRoles = require('./bookRoles');
@@ -592,12 +592,45 @@ function catalogFromSnapshot(snap) {
 
 const norm = (s) => aliasKey(s);
 
+/** Normalized book / section names, memoized (bounded): a live filter normalizes the same ~8k names on every keystroke. */
+const nameKeys = new Map();
+const NAME_KEY_CAP = 40000;
+function nameKey(s) {
+  const raw = s == null ? '' : String(s);
+  let k = nameKeys.get(raw);
+  if (k === undefined) {
+    k = norm(raw);
+    if (nameKeys.size >= NAME_KEY_CAP) nameKeys.clear();
+    nameKeys.set(raw, k);
+  }
+  return k;
+}
+
+const MATCH_ALL = () => true;
+let lastTitleMatcher = { query: null, fn: MATCH_ALL };
+
+/**
+ * `titleMatches` bound to one query: the query is normalized and its abbreviation forms expanded once
+ * (hebrewTorahDict.bookMatcher), titles are normalized through a memo. The last query's matcher is reused,
+ * so per-title `titleMatches(query, ...)` calls of one keystroke share it.
+ * @returns {(title: string, categoryPath?: string) => boolean}
+ */
+function titleMatcher(query) {
+  const raw = String(query == null ? '' : query);
+  if (lastTitleMatcher.query === raw) return lastTitleMatcher.fn;
+  const q = norm(raw);
+  let fn = MATCH_ALL;
+  if (q) {
+    const abbr = bookMatcher(raw);
+    fn = (title, categoryPath) => nameKey(title).includes(q) || abbr(title, categoryPath) > 0;
+  }
+  lastTitleMatcher = { query: raw, fn };
+  return fn;
+}
+
 /** Does a book title match the typed filter (substring, or abbreviation-aware: שו"ע או"ח, ב"ק)? */
 function titleMatches(query, title, categoryPath) {
-  const q = norm(query);
-  if (!q) return true;
-  if (norm(title).includes(q)) return true;
-  return bookMatchScore(query, title, categoryPath) > 0;
+  return titleMatcher(query)(title, categoryPath);
 }
 
 /**
@@ -606,19 +639,62 @@ function titleMatches(query, title, categoryPath) {
  * `extra(node)` may add a match (e.g. a commentator name).
  */
 function filterTree(nodes, query, extra) {
-  if (!norm(query)) return nodes;
+  const q = norm(query);
+  if (!q) return nodes;
+  const matches = titleMatcher(query);
   const walk = (list, ancestorMatch) => {
     const out = [];
     for (const n of list) {
       if (n.kind === 'section') {
-        const selfMatch = ancestorMatch || norm(n.name).includes(norm(query));
+        const selfMatch = ancestorMatch || nameKey(n.name).includes(q);
         const kids = walk(n.children, selfMatch);
         if (kids.length) out.push({ ...n, children: kids, count: kids.reduce((s, c) => s + c.count, 0) });
-      } else if (ancestorMatch || titleMatches(query, n.title, n.categoryPath) || (extra && extra(n))) out.push(n);
+      } else if (ancestorMatch || matches(n.title, n.categoryPath) || (extra && extra(n))) out.push(n);
     }
     return out;
   };
   return walk(nodes, false);
+}
+
+const warmed = new WeakSet();
+
+/**
+ * Pre-computes the filter keys (normalized names + abbreviation keys) of every name the live filters test, in slices
+ * of `slice` names with `await pause()` in between, so the FIRST keystroke in the library / scope filter does not pay
+ * for normalizing the whole library at once. Runs once per catalog; `signal.aborted` stops it.
+ * @returns {Promise<number>} names warmed
+ */
+async function warmFilterKeys(catalog, pause, opts) {
+  if (!catalog || warmed.has(catalog)) return 0;
+  warmed.add(catalog);
+  const slice = (opts && opts.slice) || 250;
+  const signal = opts && opts.signal;
+  const items = [];
+  const seenBase = new Set();
+  const walk = (list) => {
+    for (const n of list || []) {
+      if (n.kind === 'section') {
+        items.push([n.name, null, false]);
+        walk(n.children);
+      } else {
+        items.push([n.title || n.name, n.categoryPath, true]);
+        if (n.bookId != null && !seenBase.has(n.bookId) && typeof catalog.commentariesOf === 'function') {
+          seenBase.add(n.bookId);
+          for (const c of catalog.commentariesOf(n.bookId)) items.push([c.name, c.categoryPath, true]);
+        }
+      }
+    }
+  };
+  walk(catalog.sections);
+  walk(catalog.commentarySections);
+  for (let i = 0; i < items.length; i++) {
+    if (signal && signal.aborted) return i;
+    const [name, cat, book] = items[i];
+    nameKey(name);
+    if (book && name) bookKeys(name, cat);
+    if (pause && i % slice === slice - 1) await pause();
+  }
+  return items.length;
 }
 
 /** All base-book ids below tree nodes. */
@@ -641,6 +717,8 @@ module.exports = {
   CATALOG_VERSION,
   filterTree,
   titleMatches,
+  titleMatcher,
+  warmFilterKeys,
   treeBookIds,
   canon,
   GENERAL_COMMENTARIES,
