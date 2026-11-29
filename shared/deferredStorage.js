@@ -41,9 +41,13 @@ function createDeferredStorage(backend, opts) {
       onError(e);
       return Promise.resolve();
     }
-    return Promise.resolve()
-      .then(() => backend.setItem(name, text))
-      .catch(onError);
+    // Started synchronously: a flush from a background / unload handler reaches the backend before the handler returns.
+    try {
+      return Promise.resolve(backend.setItem(name, text)).catch(onError);
+    } catch (e) {
+      onError(e);
+      return Promise.resolve();
+    }
   };
 
   return {
