@@ -200,7 +200,7 @@ export async function validateStagedCore(expectedVersion: string | null): Promis
   try {
     await db.execAsync('PRAGMA query_only = ON;');
     const info = coreInfoFromMeta(await readMeta(toAdapter(db)), null);
-    if (!info) throw new Error('הקובץ אינו ספריית kodeshRead (חסרה טבלת meta)');
+    if (!info) throw new Error('הקובץ אינו ספריית קרן זוית (חסרה טבלת meta)');
     if (info.scriptVersion > SCHEMA_VERSION) throw new Error('הספרייה דורשת גרסה חדשה יותר של האפליקציה');
     if (expectedVersion && info.version !== expectedVersion) throw new Error(`גרסת הספרייה (${info.version}) אינה תואמת ל-manifest (${expectedVersion})`);
     const row = await db.getFirstAsync<{ n: number }>("SELECT COUNT(*) AS n FROM sqlite_master WHERE name IN ('books', 'paragraphs', 'toc_nodes', 'paragraphs_fts', 'links')");

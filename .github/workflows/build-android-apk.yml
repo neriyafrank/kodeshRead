@@ -2,7 +2,7 @@ name: Build Android APK
 
 # Builds an installable arm64-v8a APK directly on a GitHub runner (no Expo EAS queue).
 #
-#   npm ci -> db:ensure -> expo prebuild -> gradlew assembleRelease -> kodeshRead-<sha>.apk
+#   npm ci -> db:ensure -> expo prebuild -> gradlew assembleRelease -> keren-zavit-<sha>.apk
 #
 # Signing: with the four ANDROID_KEYSTORE_* / ANDROID_KEY_* secrets set, the release is signed with
 # that keystore (plugins/withAndroidReleaseSigning.js, same key every run = in-place upgrades on the
@@ -96,11 +96,11 @@ jobs:
             echo "::error::$src not found (found: $(ls "$dir"/*.apk 2>/dev/null | tr '\n' ' '))"
             exit 1
           fi
-          name="kodeshRead-$(git rev-parse --short HEAD).apk"
+          name="keren-zavit-$(git rev-parse --short HEAD).apk"
           rm -rf dist-apk && mkdir -p dist-apk
           cp "$src" "dist-apk/$name"
           # The release asset is a byte-identical copy of the artifact file.
-          cp "dist-apk/$name" dist-apk/kodeshRead-latest.apk
+          cp "dist-apk/$name" dist-apk/keren-zavit-latest.apk
           echo "name=$name" >> "$GITHUB_OUTPUT"
           ls -l dist-apk
 
@@ -120,7 +120,7 @@ jobs:
               || { echo "::error::$f has no valid v2/v3 signature"; exit 1; }
             echo "::endgroup::"
           done
-          test "$(sha256sum < dist-apk/${{ steps.apk.outputs.name }})" = "$(sha256sum < dist-apk/kodeshRead-latest.apk)"
+          test "$(sha256sum < dist-apk/${{ steps.apk.outputs.name }})" = "$(sha256sum < dist-apk/keren-zavit-latest.apk)"
           sha256sum dist-apk/*.apk > dist-apk/SHA256SUMS.txt
           cat dist-apk/SHA256SUMS.txt
 
@@ -144,12 +144,12 @@ jobs:
           set -euo pipefail
           # Re-verify the exact files right before they are uploaded.
           bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n1)
-          for f in "dist-apk/$APK" dist-apk/kodeshRead-latest.apk; do
+          for f in "dist-apk/$APK" dist-apk/keren-zavit-latest.apk; do
             "$bt/apksigner" verify --verbose "$f"
             echo "$f: $(stat -c %s "$f") bytes, sha256 $(sha256sum "$f" | cut -d' ' -f1)"
           done
           if [ "$SIGNED" = "true" ]; then sign="signed with the release keystore"; else sign="signed with the debug keystore"; fi
-          notes="Android APK (arm64-v8a) built from $GITHUB_SHA, $sign. Install: download \`kodeshRead-latest.apk\` on the phone and open it."
+          notes="Android APK (arm64-v8a) built from $GITHUB_SHA, $sign. Install: download \`keren-zavit-latest.apk\` on the phone and open it."
           # Move the tag to this commit (create it if missing), then create / update the release in place.
           if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/app-latest" >/dev/null 2>&1; then
             gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/app-latest" -f sha="$GITHUB_SHA" -F force=true >/dev/null
@@ -157,15 +157,15 @@ jobs:
             gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref=refs/tags/app-latest -f sha="$GITHUB_SHA" >/dev/null
           fi
           if gh release view app-latest >/dev/null 2>&1; then
-            gh release edit app-latest --title "kodeshRead app (latest build)" --notes "$notes" --latest=false
+            gh release edit app-latest --title "קרן זוית app (latest build)" --notes "$notes" --latest=false
             # Drop stale assets (e.g. APKs of older commits) so only this build remains.
             gh release view app-latest --json assets -q '.assets[].name' | while read -r n; do
               gh release delete-asset app-latest "$n" --yes
             done
           else
-            gh release create app-latest --target "$GITHUB_SHA" --title "kodeshRead app (latest build)" --notes "$notes" --latest=false
+            gh release create app-latest --target "$GITHUB_SHA" --title "קרן זוית app (latest build)" --notes "$notes" --latest=false
           fi
-          gh release upload app-latest "dist-apk/$APK" dist-apk/kodeshRead-latest.apk dist-apk/SHA256SUMS.txt --clobber
+          gh release upload app-latest "dist-apk/$APK" dist-apk/keren-zavit-latest.apk dist-apk/SHA256SUMS.txt --clobber
           # Download what was published and compare with the verified file.
           rm -rf release-check && mkdir release-check
           gh release download app-latest --pattern '*.apk' --dir release-check

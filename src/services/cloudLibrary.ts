@@ -365,7 +365,7 @@ export async function validateStagedCloud(expectedVersion: string, dbName: strin
     const verdict = check.map((r) => Object.values(r)[0]);
     if (verdict.length !== 1 || verdict[0] !== 'ok') throw new Error(`בדיקת שלמות SQLite נכשלה: ${verdict.slice(0, 3).join('; ')}`);
     const info = coreInfoFromMeta(await readMeta(toAdapter(db)), null);
-    if (!info) throw new Error('הקובץ אינו ספריית kodeshRead (חסרה טבלת meta)');
+    if (!info) throw new Error('הקובץ אינו ספריית קרן זוית (חסרה טבלת meta)');
     if (info.scriptVersion > SCHEMA_VERSION) throw new Error('הספרייה דורשת גרסה חדשה יותר של האפליקציה');
     if (info.version !== expectedVersion) throw new Error(`גרסת הספרייה (${info.version}) אינה תואמת ל-manifest (${expectedVersion})`);
     if (part && info.part !== part) throw new Error(`סוג הספרייה (${info.part ?? 'ללא'}) אינו תואם למצופה (${part})`);

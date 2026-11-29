@@ -29,7 +29,7 @@ export default function AboutScreen() {
       <Stack.Screen options={{ title: 'אודות', headerBackVisible: false, headerLeft: () => <HomeBackButton onPress={nav.back} /> }} />
 
       <Section title="על האפליקציה" testID="about-app">
-        <P>{`${ltr('kodeshRead')} היא אפליקציה לקריאה ולחיפוש בספרי קודש. ספרים שכבר נמצאים במכשיר זמינים גם ללא חיבור לאינטרנט.`}</P>
+        <P>{`${ABOUT.appName} היא אפליקציה לקריאה ולחיפוש בספרי קודש. ספרים שכבר נמצאים במכשיר זמינים גם ללא חיבור לאינטרנט.`}</P>
         <Text style={s.muted} testID="about-version">{`גרסה ${ltr(version)}`}</Text>
       </Section>
 

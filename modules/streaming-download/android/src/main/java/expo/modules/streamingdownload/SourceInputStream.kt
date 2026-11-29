@@ -299,7 +299,7 @@ class SourceInputStream(
     private const val CONNECT_TIMEOUT_MS = 30_000
     private const val READ_TIMEOUT_MS = 60_000
     const val BUFFER_BYTES = 64 * 1024
-    private const val USER_AGENT = "kodeshRead-streaming-download/1.0 (Android)"
+    private const val USER_AGENT = "KerenZavit-streaming-download/1.0 (Android)"
 
     /** 2 s, 4 s, 8 s, 16 s, 30 s, 30 s, ... (shared/cloudDownload.js backoffDelayMs). */
     fun backoffMs(attempt: Int, baseMs: Long = 2_000L): Long = minOf(30_000L, baseMs shl attempt.coerceIn(0, 10))

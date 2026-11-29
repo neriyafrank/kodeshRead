@@ -100,7 +100,7 @@ function describeFailure(code, i) {
     case 'disk':
       return `שמירת ${file} נכשלה: ${i.reason || 'אין מספיק מקום פנוי'}.`;
     case 'format':
-      return `הקובץ שהורד פגום או אינו ספריית kodeshRead${i.reason ? `: ${i.reason}` : ''}. נסו שוב.`;
+      return `הקובץ שהורד פגום או אינו ספריית קרן זוית${i.reason ? `: ${i.reason}` : ''}. נסו שוב.`;
     default:
       return `הורדת ${file} נכשלה${i.reason ? `: ${i.reason}` : ''}.`;
   }

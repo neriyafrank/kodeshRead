@@ -382,7 +382,7 @@ class CloudDownloadWorker(context: Context, params: WorkerParameters) : Worker(c
     private const val SYNC_BYTES = 16L * 1024 * 1024
     private const val PROGRESS_MS = 400L
     private const val NOTIFY_MS = 1000L
-    private const val USER_AGENT = "kodeshRead-cloud-download/1.0 (Android)"
+    private const val USER_AGENT = "KerenZavit-cloud-download/1.0 (Android)"
 
     private val LOCK = Semaphore(1)
 

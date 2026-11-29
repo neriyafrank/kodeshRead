@@ -195,7 +195,7 @@ async function writeRelease(args, dbFile, meta) {
   fs.renameSync(tmp, gzPath);
   const manifest = {
     format: MANIFEST_FORMAT,
-    name: 'kodeshRead core library',
+    name: 'קרן זוית core library',
     version: meta.version,
     schemaVersion: SCHEMA_VERSION,
     builtAt: meta.builtAt,

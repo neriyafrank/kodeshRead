@@ -187,7 +187,7 @@ try {
     await tid('manager-open-about').click();
     await tid('about-screen').waitFor();
     const aboutText = (await tid('about-screen').innerText()).replace(/[\u2066-\u2069]/g, '');
-    for (const needle of ['על האפליקציה', `גרסה ${require('../app.json').expo.version}`, 'פירוט שינויים', 'CC BY-NC-SA 4.0', 'https://github.com/Sivan22/otzaria-library', 'ללא אחריות']) assert.ok(aboutText.includes(needle), `about screen lacks: ${needle}`);
+    for (const needle of ['על האפליקציה', 'קרן זוית היא אפליקציה', `גרסה ${require('../app.json').expo.version}`, 'פירוט שינויים', 'CC BY-NC-SA 4.0', 'https://github.com/Sivan22/otzaria-library', 'ללא אחריות']) assert.ok(aboutText.includes(needle), `about screen lacks: ${needle}`);
     for (const [id, url] of [['about-source-link', 'https://github.com/Sivan22/otzaria-library'], ['about-license-link', 'https://creativecommons.org/licenses/by-nc-sa/4.0/'], ['about-deed-link', 'https://creativecommons.org/licenses/by-nc-sa/4.0/deed.he']]) {
       await page.evaluate(() => { globalThis.__opened = []; window.open = (u) => { globalThis.__opened.push(String(u)); return null; }; });
       await tid(id).click();
@@ -481,7 +481,7 @@ try {
     const copied = (await tid('job-error-details-copy').innerText()).trim();
     if (copied.startsWith('הועתק')) {
       const clip = await page.evaluate(() => navigator.clipboard.readText()).catch(() => null);
-      if (clip != null) assert.ok(clip.startsWith(`kodeshRead error: ${diag}\n`) && /context: job buildCore/.test(clip), clip);
+      if (clip != null) assert.ok(clip.startsWith(`קרן זוית error: ${diag}\n`) && /context: job buildCore/.test(clip), clip);
     }
     await shot('failure-diagnostic');
     await page.evaluate(() => globalThis.__kodeshreadJobs.getState().clearResult());

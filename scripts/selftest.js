@@ -1300,7 +1300,7 @@ async function streamingDownloadTests() {
     assert.ok(/פגום/.test(e.message));
     const h = sd.streamErrorFrom({ ok: false, code: 'http', httpStatus: 404, source: 'x.gz' });
     assert.ok(/HTTP 404/.test(h.message) && /CLOUD_DOWNLOAD_HTTP · x\.gz · HTTP 404/.test(h.diagnostic));
-    assert.ok(/אינו ספריית kodeshRead/.test(sd.streamErrorFrom({ ok: false, code: 'format', message: 'not sqlite' }).message));
+    assert.ok(/אינו ספריית קרן זוית/.test(sd.streamErrorFrom({ ok: false, code: 'format', message: 'not sqlite' }).message));
   });
 
   // --- a local "GitHub release": /releases/... answers 302 -> /cdn/<file>?sig=…; the CDN honours Range ----------
@@ -7165,6 +7165,55 @@ async function navHistoryTests() {
     assert.ok(!home.includes('/about') && !home.includes('open-about'), 'Home has no אודות entry');
     assert.ok(home.includes('<Text style={s.tabsBtnText}>הגדרות</Text>') && home.includes('accessibilityLabel="הגדרות"') && home.includes("nav.open('/library-manager')"), 'Home settings button: label + a11y הגדרות, same route');
     assert.ok(!src('src/app/reader.tsx').includes('/about'), 'the reader stays distraction free');
+  });
+  await check('app identity: קרן זוית name, Play package / bundle id / scheme / slug, icon set wired in app.json', () => {
+    const src = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+    const { ABOUT } = require('../shared/about');
+    const { expo } = JSON.parse(src('app.json'));
+    assert.strictEqual(expo.name, 'קרן זוית');
+    assert.strictEqual(ABOUT.appName, expo.name, 'About shows the app.json name');
+    assert.ok(src('src/app/about.tsx').includes('${ABOUT.appName} היא אפליקציה'), 'About copy names the app');
+    assert.strictEqual(expo.web.name, expo.name);
+    assert.strictEqual(expo.web.shortName, expo.name);
+    assert.strictEqual(expo.android.package, 'com.kerenzavit.app');
+    assert.strictEqual(expo.ios.bundleIdentifier, 'com.kerenzavit.app');
+    assert.strictEqual(expo.scheme, 'kerenzavit');
+    assert.strictEqual(expo.slug, 'keren-zavit');
+    assert.strictEqual(expo.extra.eas.projectId, 'a999e9f2-82e3-41af-a11b-d09d6e85c2eb', 'EAS project id preserved');
+    // Icons: one navy background everywhere; every referenced file exists and has the expected size / alpha.
+    const pngInfo = (p) => {
+      const b = fs.readFileSync(path.join(ROOT, p));
+      assert.strictEqual(b.toString('latin1', 1, 4), 'PNG', `${p} is a PNG`);
+      return { w: b.readUInt32BE(16), h: b.readUInt32BE(20), alpha: b[25] === 6 || b[25] === 4 };
+    };
+    const BG = '#16263B';
+    const ai = expo.android.adaptiveIcon;
+    assert.strictEqual(ai.backgroundColor, BG);
+    assert.ok(!ai.backgroundImage, 'solid background colour, no background image');
+    const splash = expo.plugins.find((p) => Array.isArray(p) && p[0] === 'expo-splash-screen');
+    assert.ok(splash && splash[1].backgroundColor === BG && splash[1].dark.backgroundColor === BG, 'splash on the icon navy');
+    const expect = [
+      [expo.icon, 1024, false],
+      [ai.foregroundImage, 1024, true],
+      [ai.monochromeImage, 1024, true],
+      [splash[1].image, 1024, true],
+      [expo.web.favicon, 64, false],
+      ['./assets/play-store-icon-512.png', 512, false],
+    ];
+    for (const [file, size, alpha] of expect) {
+      const i = pngInfo(file);
+      assert.deepStrictEqual([i.w, i.h, i.alpha], [size, size, alpha], `${file}: ${size}x${size}, ${alpha ? 'transparent' : 'opaque'}`);
+    }
+    for (const f of ['icon.svg', 'adaptive-icon.svg', 'adaptive-icon-monochrome.svg']) {
+      assert.ok(/<svg [^>]*viewBox="0 0 1024 1024"/.test(src(`assets/icon-src/${f}`)), `SVG source ${f}`);
+    }
+    assert.ok(!/#(?!FFFFFF)[0-9A-F]{6}"(?![^<]*<rect)/.test(src('assets/icon-src/adaptive-icon-monochrome.svg').replace(/fill="#(000|fff)"|stroke="#000"/g, '')), 'monochrome = white only');
+    // No old identifiers in the native side (the modules read context.packageName at run time).
+    for (const f of ['plugins/withImportForegroundService.js', 'plugins/withCloudDownload.js', 'plugins/withStreamingDownload.js',
+      'modules/cloud-download/android/build.gradle', 'modules/import-foreground-service/android/build.gradle', 'modules/streaming-download/android/build.gradle',
+      '.github/workflows/build-android-apk.yml']) {
+      assert.ok(!/com\.kodeshread/.test(src(f)), `${f} has no old package id`);
+    }
   });
 }
 

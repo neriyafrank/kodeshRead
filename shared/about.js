@@ -11,7 +11,11 @@
 
 const LIBRARY_SOURCE_REPO = 'Sivan22/otzaria-library';
 
+/** Display name of the app: must equal app.json `expo.name` (self-tested). */
+const APP_NAME = 'קרן זוית';
+
 const ABOUT = {
+  appName: APP_NAME,
   sourceRepo: LIBRARY_SOURCE_REPO,
   sourceUrl: `https://github.com/${LIBRARY_SOURCE_REPO}`,
   licenseName: 'Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (CC BY-NC-SA 4.0)',
