@@ -391,7 +391,7 @@ try {
     await watchProgress();
     await tid('cloud-download-expand').click();
     await tid('job-status').waitFor();
-    assert.ok((await tid('job-download-hint').innerText()).includes('ברקע'), 'the job card says the download continues in the background');
+    assert.ok((await tid('job-download-hint').innerText()).includes('אפשר לצאת מהאפליקציה במהלך ההורדה') && !(await tid('job-download-hint').innerText()).includes('להשהות'), 'the job card says you can leave the app during the download (no pause wording)');
     await page.waitForFunction(() => /חלק 2 מתוך 2/.test((document.querySelector('[data-testid="job-status"]')?.innerText || '').replace(/[\u2066-\u2069]/g, '')), null, { timeout: 20000 });
     assert.deepStrictEqual(cloudRanges.slice(0, 2), [[E1, null], [E1, `bytes=${E1_HALF}-`]], 'after the drop, part 1 continued at the exact byte (HTTP Range), not from 0');
     await tid('job-pause').click();
