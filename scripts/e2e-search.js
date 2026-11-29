@@ -40,6 +40,11 @@ try {
   page.on('pageerror', (e) => errors.push(String(e)));
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
   const tid = (id) => page.locator(`[data-testid="${id}"]`);
+  /** The Reader header has no Back button any more: browser back = Android system Back (Reader > Home). */
+  const readerHome = async () => {
+    await page.goBack();
+    await page.waitForFunction(() => !/\/reader/.test(location.pathname), null, { timeout: 20000 });
+  };
   const shot = (name) => (SHOTS ? page.screenshot({ path: `${SHOTS}/${name}.png` }) : null);
   const firstLine = async () => (await tid('search-result').first().innerText()).split('\n')[0];
   const step = (name) => console.log(`✓ ${name}`);
@@ -671,7 +676,7 @@ try {
       await tid('header-back').click();
       await tid('reader-search').waitFor({ timeout: 20000 });
       assert.ok(/\/reader/.test(new URL(page.url()).pathname), 'Search ← returns to the Reader');
-      await tid('reader-back').click();
+      await readerHome();
       await tid('open-search').waitFor({ timeout: 20000 });
       step('Reader > Search > ← returns to the Reader; the Reader ← goes Home');
     }

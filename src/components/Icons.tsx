@@ -76,3 +76,16 @@ export function SlidersIcon({ color: colorProp, size = 20 }: { color?: string; s
 const styles = StyleSheet.create({
   folderTab: { borderWidth: 1.6, borderBottomWidth: 0, borderTopStartRadius: 2, borderTopEndRadius: 2 },
 });
+
+/** Clock face: "history / recent sources". */
+export function HistoryIcon({ color: colorProp, size = 20 }: { color?: string; size?: number }) {
+  const colors = useAppTheme();
+  const color = colorProp ?? colors.accent;
+  return (
+    <View style={{ width: size, height: size }} accessibilityElementsHidden importantForAccessibility="no">
+      <View style={{ width: size, height: size, borderRadius: size / 2, borderWidth: 2, borderColor: color }} />
+      <View style={{ position: 'absolute', top: size * 0.2, start: size / 2 - 1, width: 2, height: size * 0.32, borderRadius: 1, backgroundColor: color }} />
+      <View style={{ position: 'absolute', top: size / 2 - 1, start: size / 2 - 1, width: size * 0.26, height: 2, borderRadius: 1, backgroundColor: color }} />
+    </View>
+  );
+}
