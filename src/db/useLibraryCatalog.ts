@@ -11,7 +11,7 @@
 import { useEffect, useState } from 'react';
 
 import { loadCatalogCached } from '../../shared/catalogCache';
-import type { LibraryCatalog } from '../../shared/libraryCatalog';
+import { warmFilterKeys, type LibraryCatalog } from '../../shared/libraryCatalog';
 import { openTimings, perfLog, runAfterRender, sinceStart } from '../lib/perf';
 import { catalogStore } from '../services/catalogCache';
 import { useLibrary, type Library } from './LibraryContext';
@@ -44,6 +44,12 @@ export function loadLibraryCatalog(adapter: Parameters<typeof loadCatalogCached>
       }),
   });
   last = { generation, adapter, promise };
+  // After the first paint: pre-compute the live-filter keys in small slices, so the first keystroke in the library /
+  // scope filter is as fast as the next ones (once per catalog).
+  promise.then(
+    (catalog) => runAfterRender(() => void warmFilterKeys(catalog, pause).catch(() => undefined)),
+    () => undefined,
+  );
   // A failed build must not stick: the next caller retries.
   promise.catch(() => {
     if (last?.promise === promise) last = null;

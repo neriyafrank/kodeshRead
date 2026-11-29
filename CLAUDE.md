@@ -299,6 +299,23 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > is no previous screen): Reader > Search > Back = Reader, Search > Advanced > Back = Search, Home > Search > Back = Home.
 > Self-tested (`nav history:` checks, `shared/navHistory.appBackOne`), `e2e:search` / `e2e:reader` / `e2e:library`.
 
+> **Responsiveness layer (no frozen taps, no typing lag):** `shared/queryCache.js` = bounded per-library async cache
+> (`createQueryCache`: owner = the router of one library generation, concurrent loads shared, LRU, failures never cached)
+> + `createLatest` (latest-request-wins) + `createTapGuard`; `src/services/readerCaches.ts` caches the built TOC tree
+> (`TocDrawer`, 24 books) and the commentary drawer's entries (`CommentaryPane`, 48 paragraphs), rendered from `peek()`
+> on the first frame. `BookReader` is memoized on tab id / book (the tab object changes on every saved position) and
+> reads `total_lines` from `bookIndex`. Live filters: `hebrewTorahDict.bookMatcher(q)` / `libraryCatalog.titleMatcher(q)`
+> compute the query's abbreviation forms ONCE per keystroke (was once per title: 60-260 ms per key on desktop V8),
+> memoized name keys, `warmFilterKeys` pre-warms them after the first paint; `LibraryColumns` / `ScopeSheet` filter on
+> `useDeferredValue`. Quick Jump: `quickJump.warmQuickJump` builds the abbreviation index + Chumash / Rambam / SA book
+> lists cooperatively after the first paint (`LibraryContext.publish`); a keystroke during the build awaits it (first
+> keystroke ~360 ms -> ~35 ms desktop). Navigation: `navHistory.createNavGuard` in `appNav` drops a repeat of the same
+> open / back while the navigation state is unchanged (react-navigation's `getRootState()` is stale until re-render, so a
+> double tap used to push a screen twice). `shared/deferredStorage.js` coalesces the search store's persistence (one
+> write per typing pause, flushed on background). One system picker at a time (`libraryActions.onePicker`); starter
+> books open only for the latest tap while Home is focused. Self-tested (section 20 `query cache:` / `nav guard:` /
+> `live filter:` / `Quick Jump warm-up`).
+
 > **About screen & library license:** `src/app/about.tsx` (`אודות`, entries: Home footer `open-about`, library manager
 > `manager-open-about`; header Back = `nav.back`) shows version + attribution from `shared/about.js` (`Sivan22/otzaria-library`,
 > CC BY-NC-SA 4.0; external texts keep their own licenses). Keep it equal to the workflow's default `source_repo` and update the

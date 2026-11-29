@@ -8,10 +8,12 @@
  *     בראשית   תורה · עם רש"י, אונקלוס                    ☁ · 165 KB
  *     במדבר    תורה                                         ✓ זמין לא מקוון
  */
-import type { ReactElement } from 'react';
+import { useIsFocused } from 'expo-router';
+import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { formatBytes } from '../../../shared/multipart';
+import { createLatest } from '../../../shared/queryCache';
 import type { StarterCatalogEntry } from '../../../shared/starterPacks';
 import { alignRight, isolateLtr } from '../../lib/direction';
 import { useLoadedStarterPaths, useOpenStarterBook, useStarterCatalog } from '../../services/starterLibrary';
@@ -58,10 +60,20 @@ export function StarterBooks({ onOpenBook, footer, compact }: Props) {
   const expanded = useLibrarySettings((x) => x.starterOpen);
   const setExpanded = useLibrarySettings((x) => x.setStarterOpen);
 
+  // Only the LATEST tap opens its book, and only while this screen is on top: a slow download that finishes after the
+  // user tapped another book (or left the screen) is kept for later, it never yanks them into the reader.
+  const [latest] = useState(createLatest);
+  const focused = useIsFocused();
+  const focusedRef = useRef(focused);
+  useEffect(() => {
+    focusedRef.current = focused;
+  }, [focused]);
+  useEffect(() => () => latest.cancel(), [latest]);
   const tap = (entry: StarterCatalogEntry) => {
     if (busy[entry.slug]) return;
+    const id = latest.next();
     open(entry).then(
-      (r) => onOpenBook(r.bookId, r.title),
+      (r) => latest.is(id) && focusedRef.current && onOpenBook(r.bookId, r.title),
       () => undefined, // the row shows the error and a retry
     );
   };

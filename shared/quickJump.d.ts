@@ -95,3 +95,6 @@ export function resolveInBook(
   book: { id: number; totalLines: number },
   locTokens: LocationToken[],
 ): Promise<{ path: string[]; targetLine: number; marker: string | null; unmatched: string[] }>;
+
+/** Builds Quick Jump's lazy indexes cooperatively (after the first paint) so the first keystroke is fast. */
+export function warmQuickJump(index: BookIndex, pause?: () => Promise<void>): Promise<void>;

@@ -2,6 +2,7 @@
  * `היסטוריה`: the recently opened sources (book + exact location), newest first. Tapping one closes the
  * sheet and jumps to that book and spot. Model / ordering / cap: shared/readingHistory.js.
  */
+import { useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { relativeTimeHe } from '../../../shared/readingHistory';
@@ -30,7 +31,8 @@ function HistoryBody({ onClose }: { onClose: () => void }) {
   const entries = useHistory((x) => x.entries);
   const active = useTabs(selectActiveTab);
   const openBook = useTabs((x) => x.openBook);
-  const now = Date.now();
+  // "Relative time" labels are computed against the moment the sheet opened (the body mounts per open).
+  const [now] = useState(() => Date.now());
 
   const pick = (e: HistoryEntry) => {
     onClose();

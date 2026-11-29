@@ -78,4 +78,36 @@ function appBackOne(stack) {
   return backPlan(stack).stack;
 }
 
-module.exports = { HOME, screenOf, createHistory, collapse, openAction, open, backPlan, systemBack, appBack, appBackOne };
+/** Stable identity of an href (screen + sorted params) for duplicate detection. */
+function hrefKey(href) {
+  if (typeof href === 'string') return href;
+  if (!href) return '';
+  const params = href.params || {};
+  return `${href.pathname}?${Object.keys(params).sort().map((k) => `${k}=${String(params[k])}`).join('&')}`;
+}
+
+/**
+ * Double-tap guard for `open` / `back`: a repeat of the SAME action within `windowMs` while the navigation state is still
+ * the one the first call saw (`stateToken`: the root state object, replaced by the navigator on every change) is a
+ * duplicate tap whose first push has not been applied yet - pushing again would stack the screen twice. Once the
+ * state changed (the push landed, the user went back) the same action is allowed again at once.
+ */
+function createNavGuard(opts) {
+  const windowMs = (opts && opts.windowMs) || 500;
+  const now = (opts && opts.now) || (() => Date.now());
+  let last = null;
+  return {
+    /** true = perform the action; false = a duplicate tap (ignore it). */
+    allow(action, stateToken) {
+      const t = now();
+      if (last && last.action === action && last.token === stateToken && stateToken != null && t - last.at >= 0 && t - last.at < windowMs) return false;
+      last = { action, token: stateToken, at: t };
+      return true;
+    },
+    reset() {
+      last = null;
+    },
+  };
+}
+
+module.exports = { HOME, screenOf, createHistory, collapse, openAction, open, backPlan, systemBack, appBack, appBackOne, hrefKey, createNavGuard };

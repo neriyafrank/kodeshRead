@@ -49,6 +49,9 @@
  *    לבוש / שו"ע הרב סימן יב (never קיצור שו"ע); בבלי שבת פרק א <-> משנה / ירושלמי / תוספתא / רא"ש
  *    (Bavli perakim from "הדרן עלך", Megillah's perek-order divergence by name); בראשית פרשת נח <->
  *    בראשית רבה / זוהר / ספר החינוך; commentaries + parallels together in the drawer.
+ * 20. Responsiveness: the bounded per-library query cache (TOC / commentary: dedupe, LRU, owner switch, no cached
+ *    failures), latest-request and nav double-tap guards, the coalescing persist storage, the one-pass live-filter
+ *    matcher (identical results to the per-title matcher, query work done once) and the Quick Jump warm-up.
  */
 'use strict';
 
@@ -1162,6 +1165,8 @@ async function main() {
   await searchUpgradeTests();
   // 19. Streaming download: spec / progress / fallback choice + the JS reference of the Android module's contract.
   await streamingDownloadTests();
+  // 20. Responsiveness: query cache, race / double-tap guards, coalesced persistence, one-pass filters, Quick Jump warm-up.
+  await responsivenessTests();
 
   console.log(`\n${passes} passed, ${failures} failed`);
   process.exit(failures ? 1 : 0);
@@ -9215,4 +9220,267 @@ async function searchUpgradeTests() {
   } finally {
     db.close();
   }
+}
+
+
+/**
+ * Section 20: responsiveness. Every check here guards a fix for a measured UI stall or race:
+ *  - shared/queryCache.js: the TOC / commentary caches behind instant re-opens (dedupe of concurrent loads, LRU bound,
+ *    a new library generation never serves an old value, failures are retried instead of cached).
+ *  - createLatest / navHistory.createNavGuard: an older async result or a second tap never overrides the newer action.
+ *  - shared/deferredStorage.js: the search query is persisted once typing pauses, not per key press.
+ *  - libraryCatalog.titleMatcher / hebrewTorahDict.bookMatcher: the live filter computes the query side once per
+ *    keystroke (it used to expand the typed abbreviations for every one of ~7,700 titles) with identical results.
+ *  - quickJump.warmQuickJump: the abbreviation index is built cooperatively after the first paint, so the first
+ *    keystroke in Quick Jump no longer builds it on the JS thread; results are unchanged.
+ */
+async function responsivenessTests() {
+  const qc = require('../shared/queryCache');
+  const ds = require('../shared/deferredStorage');
+  const nav = require('../shared/navHistory');
+  const lc = require('../shared/libraryCatalog');
+
+  await check('query cache: concurrent gets of one key share ONE load; a settled value is served from peek()', async () => {
+    const cache = qc.createQueryCache({ maxEntries: 4 });
+    const owner = {};
+    let loads = 0;
+    const load = () => new Promise((r) => setTimeout(() => r(++loads), 5));
+    const [a, b, c] = await Promise.all([cache.get(owner, 'k', load), cache.get(owner, 'k', load), cache.get(owner, 'k', load)]);
+    assert.deepStrictEqual([a, b, c, loads], [1, 1, 1, 1]);
+    assert.strictEqual(cache.peek(owner, 'k'), 1);
+    assert.strictEqual(await cache.get(owner, 'k', load), 1, 'cached');
+    assert.strictEqual(loads, 1);
+    assert.strictEqual(cache.stats.shared, 2);
+    assert.strictEqual(cache.peek(owner, 'missing'), undefined);
+  });
+
+  await check('query cache: LRU bound (least recently USED evicted), a new owner (library generation) drops every value', async () => {
+    const cache = qc.createQueryCache({ maxEntries: 2 });
+    const lib1 = {};
+    await cache.get(lib1, 'a', () => 'A');
+    await cache.get(lib1, 'b', () => 'B');
+    await cache.get(lib1, 'a', () => 'A2'); // touch a: b is now the oldest
+    await cache.get(lib1, 'c', () => 'C');
+    assert.strictEqual(cache.size, 2);
+    assert.strictEqual(cache.peek(lib1, 'a'), 'A', 'recently used entry kept, value unchanged');
+    assert.strictEqual(cache.peek(lib1, 'b'), undefined, 'least recently used entry evicted');
+    const lib2 = {};
+    assert.strictEqual(cache.peek(lib2, 'a'), undefined, 'another library never sees lib1 values');
+    assert.strictEqual(await cache.get(lib2, 'a', () => 'fresh'), 'fresh');
+    assert.strictEqual(cache.peek(lib1, 'a'), undefined, 'switching owner cleared the old library');
+  });
+
+  await check('query cache: a failed load is not cached (the next open retries instead of a stuck error / spinner)', async () => {
+    const cache = qc.createQueryCache();
+    const owner = {};
+    let n = 0;
+    await assert.rejects(cache.get(owner, 'x', () => Promise.reject(new Error('busy'))), /busy/);
+    assert.strictEqual(cache.has(owner, 'x'), false);
+    assert.strictEqual(await cache.get(owner, 'x', () => ++n), 1);
+    assert.strictEqual(cache.stats.failures, 1);
+    // A synchronous throw inside the loader is a rejection too, never an exception thrown at the caller.
+    const p = cache.get(owner, 'y', () => {
+      throw new Error('sync');
+    });
+    assert.ok(p instanceof Promise);
+    await assert.rejects(p, /sync/);
+  });
+
+  await check('latest guard: only the newest request may apply its result; cancel() makes all outstanding ones stale', async () => {
+    const latest = qc.createLatest();
+    const applied = [];
+    const run = (name, ms) => {
+      const id = latest.next();
+      return new Promise((r) => setTimeout(r, ms)).then(() => latest.is(id) && applied.push(name));
+    };
+    await Promise.all([run('slow-old', 20), run('fast-new', 2)]);
+    assert.deepStrictEqual(applied, ['fast-new'], 'the slow older result never overwrites the newer one');
+    const id = latest.next();
+    latest.cancel();
+    assert.strictEqual(latest.is(id), false, 'unmount / reset');
+  });
+
+  await check('tap guard: the same action within the window runs once, another key or a later tap runs', () => {
+    let t = 1000;
+    const g = qc.createTapGuard({ windowMs: 400, now: () => t });
+    let runs = 0;
+    assert.strictEqual(g.run('open:1', () => runs++), true);
+    t += 50;
+    assert.strictEqual(g.run('open:1', () => runs++), false, 'double tap swallowed');
+    assert.strictEqual(g.run('open:2', () => runs++), true, 'a different action is never swallowed');
+    t += 500;
+    assert.strictEqual(g.run('open:1', () => runs++), true, 'a deliberate later tap runs');
+    assert.strictEqual(runs, 3);
+  });
+
+  await check('nav guard: a double tap on an UNCHANGED navigation state is dropped; once the state changed (push landed / back) it is allowed', () => {
+    let t = 0;
+    const g = nav.createNavGuard({ windowMs: 500, now: () => t });
+    const s1 = { routes: ['home'] };
+    assert.strictEqual(g.allow('open:/reader', s1), true);
+    t = 40;
+    assert.strictEqual(g.allow('open:/reader', s1), false, 'second tap before the first push was applied');
+    const s2 = { routes: ['home', 'reader'] };
+    assert.strictEqual(g.allow('open:/reader', s2), true, 'state changed: allowed (openAction then replaces in place)');
+    t = 60;
+    const back = { routes: ['home'] };
+    assert.strictEqual(g.allow('back', back), true);
+    assert.strictEqual(g.allow('open:/reader', back), true, 'open -> back -> open again at once is a real action');
+    t = 2000;
+    assert.strictEqual(g.allow('open:/reader', back), true, 'outside the window');
+    assert.strictEqual(g.allow('open:/x', null), true);
+    assert.strictEqual(g.allow('open:/x', null), true, 'no navigation state yet: never blocked');
+    assert.strictEqual(nav.hrefKey({ pathname: '/search', params: { title: 'ב', bookId: '3' } }), nav.hrefKey({ pathname: '/search', params: { bookId: '3', title: 'ב' } }));
+    assert.notStrictEqual(nav.hrefKey({ pathname: '/search', params: { bookId: '3' } }), nav.hrefKey({ pathname: '/search', params: { bookId: '4' } }));
+  });
+
+  await check('deferred storage: a burst of setItem writes ONCE (latest value), getItem sees the pending value, removeItem drops it, flush writes now', async () => {
+    const backend = new Map();
+    const writes = [];
+    const api = { getItem: (k) => (backend.has(k) ? backend.get(k) : null), setItem: (k, v) => (writes.push(k), backend.set(k, v)), removeItem: (k) => backend.delete(k) };
+    const timers = [];
+    const st = ds.createDeferredStorage(api, { delayMs: 300, setTimeout: (fn) => (timers.push(fn), timers.length), clearTimeout: (i) => (timers[i - 1] = null) });
+    for (const q of ['ש', 'שב', 'שבת']) st.setItem('kodeshread.search', { state: { query: q }, version: 2 });
+    assert.deepStrictEqual(writes, [], 'nothing written while typing');
+    assert.deepStrictEqual(await st.getItem('kodeshread.search'), { state: { query: 'שבת' }, version: 2 }, 'pending value, not a stale stored copy');
+    for (const fn of timers) if (fn) fn();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.deepStrictEqual(writes, ['kodeshread.search'], 'one write per pause');
+    assert.deepStrictEqual(JSON.parse(backend.get('kodeshread.search')), { state: { query: 'שבת' }, version: 2 });
+    st.setItem('kodeshread.search', { state: { query: 'late' }, version: 2 });
+    await st.removeItem('kodeshread.search');
+    for (const fn of timers) if (fn) fn();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.strictEqual(backend.has('kodeshread.search'), false, 'a cleared store is never re-written by a late timer');
+    st.setItem('a', { state: 1 });
+    assert.strictEqual(st.pendingCount, 1);
+    await st.flush();
+    assert.strictEqual(st.pendingCount, 0);
+    assert.strictEqual(backend.get('a'), '{"state":1}');
+    // A failing backend never throws into the store.
+    const errors = [];
+    const bad = ds.createDeferredStorage({ getItem: () => null, setItem: () => Promise.reject(new Error('disk full')), removeItem: () => undefined }, { delayMs: 1, onError: (e) => errors.push(e.message) });
+    bad.setItem('k', { state: 1 });
+    await bad.flush();
+    assert.deepStrictEqual(errors, ['disk full']);
+  });
+
+  await check('live filter: the one-pass matcher gives the same results as the per-title matcher (abbreviations, folders, commentators)', () => {
+    const titles = [
+      ['אורח חיים', 'הלכה/שולחן ערוך'], ['יורה דעה', 'הלכה/שולחן ערוך'], ['בבא קמא', 'תלמוד בבלי/סדר נזיקין'], ['ברכות', 'תלמוד בבלי/סדר זרעים'],
+      ['הלכות שבת', 'הלכה/משנה תורה/ספר זמנים'], ['בראשית', 'תנך/תורה'], ['רש"י על בראשית', 'תנך/מפרשים/רש"י'], ['משנה ברורה', 'הלכה/אחרונים'],
+      ['תוספות על ברכות', 'תלמוד בבלי/ראשונים/תוספות'], ['אבן עזרא על שמות', 'תנך/מפרשים'],
+    ];
+    const queries = ['שו"ע או"ח', 'ב"ק', 'רמב"ם שבת', 'בר', "בר'", 'רש"י', 'תוס', 'מ"ב', 'שבת', 'xyz', 'ברכות', 'אב"ע'];
+    for (const q of queries) {
+      const per = titles.map(([t, c]) => dict.bookMatchScore(q, t, c));
+      const fn = dict.bookMatcher(q);
+      assert.deepStrictEqual(titles.map(([t, c]) => fn(t, c)), per, `bookMatcher("${q}")`);
+      const m = lc.titleMatcher(q);
+      assert.deepStrictEqual(titles.map(([t, c]) => m(t, c)), titles.map(([t, c]) => lc.titleMatches(q, t, c)), `titleMatcher("${q}")`);
+    }
+    assert.ok(lc.titleMatches('שו"ע או"ח', 'אורח חיים', 'הלכה/שולחן ערוך'));
+    assert.ok(lc.titleMatches('ב"ק', 'בבא קמא', 'תלמוד בבלי/סדר נזיקין'));
+    assert.ok(!lc.titleMatches('xyz', 'בבא קמא', ''));
+    assert.ok(lc.titleMatches('', 'anything', ''), 'an empty query matches everything');
+    // Interleaved queries (two filters on screen) never mix their matchers up.
+    assert.ok(lc.titleMatches('ב"ק', 'בבא קמא', '') && !lc.titleMatches('xyz', 'בבא קמא', '') && lc.titleMatches('ב"ק', 'בבא קמא', ''));
+  });
+
+  const indexPath = path.join(ROOT, 'otzaria_index_only.txt');
+  if (!fs.existsSync(indexPath)) return console.warn('! otzaria_index_only.txt missing; skipping the full-library filter / Quick Jump checks.');
+  const lines = fs.readFileSync(indexPath, 'utf8').split('\n').map((l) => l.trim().replace(/^\.\//, '')).filter((l) => l.endsWith('.txt')).map((l) => l.replace(/\.txt$/, ''));
+  const categories = [];
+  const cid = new Map();
+  const cat = (p) => {
+    if (cid.has(p)) return cid.get(p);
+    const parts = p.split('/');
+    const parent = parts.length > 1 ? cat(parts.slice(0, -1).join('/')) : null;
+    categories.push({ id: categories.length + 1, parent_id: parent, name: parts[parts.length - 1], path: p });
+    cid.set(p, categories.length);
+    return categories.length;
+  };
+  const books = lines.map((p, i) => {
+    const parts = p.split('/');
+    const title = parts.pop();
+    return { id: i + 1, category_id: cat(parts.join('/')), title, aliases: generateBookAliases(parts, title).join('|'), total_lines: 100, category_path: parts.join('/') };
+  });
+
+  await check('live filter (real library, ~7,700 books): filterTree results are unchanged by the one-pass matcher, and the filter keys warm cooperatively', async () => {
+    const catalog = lc.buildLibraryCatalog({ categories, books: books.map(({ category_path, ...b }) => b) });
+    /** Reference: the old per-title path (bookMatchScore with the query re-expanded for every title). */
+    const slowFilter = (nodes, query, extra) => {
+      const q = normalizeHebrew(query, { keepPunctuation: false });
+      const slowTitle = (t, c) => normalizeHebrew(t, { keepPunctuation: false }).includes(q) || dict.bookMatchScore(query, t, c) > 0;
+      const walk = (list, anc) => {
+        const out = [];
+        for (const n of list) {
+          if (n.kind === 'section') {
+            const self = anc || normalizeHebrew(n.name, { keepPunctuation: false }).includes(q);
+            const kids = walk(n.children, self);
+            if (kids.length) out.push({ ...n, children: kids, count: kids.reduce((s, c) => s + c.count, 0) });
+          } else if (anc || slowTitle(n.title, n.categoryPath) || (extra && extra(n))) out.push(n);
+        }
+        return out;
+      };
+      return walk(nodes, false);
+    };
+    const ids = (nodes) => {
+      const out = [];
+      const walk = (l) => l.forEach((n) => (n.kind === 'section' ? (out.push('s:' + n.id + ':' + n.count), walk(n.children)) : out.push(n.id)));
+      walk(nodes);
+      return out;
+    };
+    let pauses = 0;
+    const warmed = await lc.warmFilterKeys(catalog, async () => void pauses++, { slice: 500 });
+    assert.ok(warmed > 7000 && pauses > 10, `warmed ${warmed} names in ${pauses} slices`);
+    assert.strictEqual(await lc.warmFilterKeys(catalog, async () => undefined), 0, 'once per catalog');
+    for (const q of ['שו"ע או"ח', 'ב"ק', 'רש"י על', 'בר', 'משנה ברורה', 'תוס']) {
+      for (const [tree, extra] of [
+        [catalog.sections, undefined],
+        [catalog.commentarySections, (n) => n.kind === 'book' && n.bookId != null && catalog.commentariesOf(n.bookId).some((c) => lc.titleMatches(q, c.name, c.categoryPath ?? undefined))],
+      ]) {
+        const slowExtra = extra && ((n) => n.kind === 'book' && n.bookId != null && catalog.commentariesOf(n.bookId).some((c) => normalizeHebrew(c.name, { keepPunctuation: false }).includes(normalizeHebrew(q, { keepPunctuation: false })) || dict.bookMatchScore(q, c.name, c.categoryPath) > 0));
+        assert.deepStrictEqual(ids(lc.filterTree(tree, q, extra)), ids(slowFilter(tree, q, slowExtra)), `filter "${q}"`);
+      }
+    }
+    // Speed: a keystroke after warm-up is cheap (generous bound: CI machines vary).
+    const t0 = Date.now();
+    for (const q of ['ב', 'בר', 'ברכ', 'ברכות']) lc.filterTree(catalog.commentarySections, q, (n) => n.kind === 'book' && n.bookId != null && catalog.commentariesOf(n.bookId).some((c) => lc.titleMatches(q, c.name, c.categoryPath ?? undefined)));
+    assert.ok(Date.now() - t0 < 1500, `4 keystrokes took ${Date.now() - t0} ms`);
+  });
+
+  await check('Quick Jump warm-up (real library): built cooperatively in slices, the first keystroke then reuses it, results identical to a cold index', async () => {
+    const db = { all: async (sql) => (/FROM books/.test(sql) ? books : []) };
+    const cold = await loadBookIndex(db, { lazyAliases: true });
+    const warm = await loadBookIndex(db, { lazyAliases: true });
+    let pauses = 0;
+    await quickJump.warmQuickJump(warm, async () => void pauses++);
+    assert.ok(warm.aliasesReady && pauses > 50, `warm-up yielded ${pauses} times`);
+    for (const q of ['ב', 'ברכות', 'ב"ק', 'שו"ע או"ח', 'רמבם שבת', 'בר\'', 'שוע ציצית']) {
+      const a = (await resolveReference(db, cold, q)).map((r) => `${r.bookId}:${r.targetLine}:${r.suggestion}`);
+      const b = (await resolveReference(db, warm, q)).map((r) => `${r.bookId}:${r.targetLine}:${r.suggestion}`);
+      assert.deepStrictEqual(b, a, `"${q}"`);
+    }
+    // A keystroke DURING the warm-up waits for it (shared) instead of building a second index synchronously.
+    const mid = await loadBookIndex(db, { lazyAliases: true });
+    let release;
+    const gate = new Promise((r) => (release = r));
+    let slices = 0;
+    const warming = quickJump.warmQuickJump(mid, async () => {
+      if (++slices === 30) await gate;
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    const pending = resolveReference(db, mid, 'ב"ק');
+    let settled = false;
+    void pending.then(() => (settled = true));
+    await new Promise((r) => setTimeout(r, 5));
+    assert.strictEqual(settled, false, 'the keystroke waits for the cooperative build');
+    release();
+    const res = await pending;
+    await warming;
+    const expected = (await resolveReference(db, cold, 'ב"ק')).map((r) => r.bookId);
+    assert.ok(expected.length > 0);
+    assert.deepStrictEqual(res.map((r) => r.bookId), expected, 'same answer as a cold index');
+  });
 }

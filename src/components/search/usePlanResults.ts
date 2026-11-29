@@ -90,6 +90,7 @@ export function usePlanResults(plan: SearchPlan | null, scope: SearchScope, debo
 
   useEffect(() => {
     if (!focused) return; // covered screen: the previous run was stopped by the cleanup, nothing new starts
+    const sess = session.current; // created once per mounted screen
     const c = completed.current;
     if (c && c.key === key && c.runToken === runToken && c.retry === retry && c.adapter === adapter && c.fts === fts) return;
     const { searchId: id, signal } = session.current.begin(); // aborts the previous run
@@ -137,7 +138,7 @@ export function usePlanResults(plan: SearchPlan | null, scope: SearchScope, debo
     }, debounceMs);
     return () => {
       clearTimeout(timer);
-      session.current.cancel();
+      sess.cancel();
     };
     // `key` captures everything about plan + scope that changes the results.
     // eslint-disable-next-line react-hooks/exhaustive-deps

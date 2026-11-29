@@ -2,7 +2,11 @@ import { useNavigationContainerRef, useRouter, type Href } from 'expo-router';
 import { useEffect, useMemo } from 'react';
 import { BackHandler } from 'react-native';
 
-import { HOME, backPlan, openAction, screenOf, type NavHref } from '../../shared/navHistory';
+import { HOME, backPlan, createNavGuard, hrefKey, openAction, screenOf, type NavHref } from '../../shared/navHistory';
+
+/** One guard for the whole app: a double tap on any button that navigates acts once (shared/navHistory.createNavGuard). */
+const navGuard = createNavGuard();
+const stateToken = (container: { isReady(): boolean; getRootState(): unknown }) => (container.isReady() ? container.getRootState() : null);
 
 /**
  * The only way screens navigate (model + rules: shared/navHistory.js).
@@ -20,11 +24,14 @@ export function useAppNav() {
   return useMemo(
     () => ({
       open: (href: NavHref) => {
+        // A second tap before the first push was applied would push the screen twice.
+        if (!navGuard.allow(`open:${hrefKey(href)}`, stateToken(container))) return;
         const action = openAction(currentStack(container), href);
         if (action === 'replace') return router.replace(href as Href);
         return action === 'dismissTo' ? router.dismissTo(href as Href) : router.push(href as Href);
       },
       back: () => {
+        if (!navGuard.allow('back', stateToken(container))) return;
         const stack = currentStack(container);
         if (stack.length === 1 && stack[0] === HOME) return;
         const plan = backPlan(stack);
@@ -33,6 +40,7 @@ export function useAppNav() {
         else router.back();
       },
       goHome: () => {
+        if (!navGuard.allow('home', stateToken(container))) return;
         const stack = currentStack(container);
         if (stack.length === 1 && stack[0] === HOME) return;
         if (stack.includes(HOME)) return router.dismissTo('/');

@@ -81,6 +81,10 @@ export const CATALOG_VERSION: number;
 export function catalogFromSnapshot(snapshot: unknown): LibraryCatalog;
 export function filterTree(nodes: CatalogNode[], query: string, extra?: (node: CatalogNode) => boolean): CatalogNode[];
 export function titleMatches(query: string, title: string, categoryPath?: string): boolean;
+/** `titleMatches` bound to one query (query work done once; for loops over many titles). */
+/** Pre-computes the live-filter keys of every name of a catalog cooperatively (once per catalog). */
+export function warmFilterKeys(catalog: LibraryCatalog, pause?: () => Promise<void>, opts?: { slice?: number; signal?: { aborted: boolean } }): Promise<number>;
+export function titleMatcher(query: string): (title: string, categoryPath?: string | null) => boolean;
 export function treeBookIds(nodes: CatalogNode[]): number[];
 export function canon(s: string): string;
 export const GENERAL_COMMENTARIES: string;

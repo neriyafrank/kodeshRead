@@ -49,7 +49,7 @@ import {
 } from 'react-native';
 
 import { formatCopy } from '../../../shared/copyFormat';
-import { fetchLinkedEntries, groupLinkedEntries, mergeParallelGroups, parallelGroups, type CommentaryGroup, type LinkedEntry } from '../../../shared/commentary';
+import { fetchLinkedEntries, groupLinkedEntries, mergeParallelGroups, parallelGroups, type CommentaryGroup } from '../../../shared/commentary';
 import { defaultExpandedKeys, filterCommentaries, kindCounts, rankCommentaries, selectCommentaries, type Ranked } from '../../../shared/commentaryRank';
 import { findParallels, type ParallelResult } from '../../../shared/parallelWorks';
 import { prepareDisplayText } from '../../../shared/reader';
@@ -57,6 +57,7 @@ import { lineHeightPx } from '../../../shared/typography';
 import { useLibrary } from '../../db/LibraryContext';
 import { readerFont } from '../../fonts';
 import { alignRight, inputAlignRight, nativeDir, setWebDir } from '../../lib/direction';
+import { commentaryCache } from '../../services/readerCaches';
 import { useCommentaryPrefs } from '../../state/commentaryStore';
 import { COMMENTARY_RATIO, useSettings } from '../../state/settingsStore';
 import { radius, spacing, useAppTheme, type Palette } from '../../theme';
@@ -66,6 +67,7 @@ import { SlidersIcon } from '../Icons';
 import { RichText } from '../RichText';
 
 type RankedGroup = Ranked<CommentaryGroup>;
+type CommentaryData = { key: string; groups: CommentaryGroup[]; coordinate: string | null };
 
 const GRABBER_HEIGHT = 12;
 
@@ -120,23 +122,32 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
   const clearSelection = useCommentaryPrefs((x) => x.clearSelection);
 
   // --- data --------------------------------------------------------------------
-  const [data, setData] = useState<{ key: string; groups: CommentaryGroup[]; coordinate: string | null } | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // Cached per library generation (src/services/readerCaches.ts): stepping back to a paragraph, or reopening the
+  // drawer on it, renders at once; a paragraph being loaded twice (rapid taps / follow mode) shares one read.
   const key = `${bookId}:${line}`;
+  const [loaded, setLoaded] = useState<CommentaryData | null>(null);
+  const [failure, setFailure] = useState<{ key: string; message: string } | null>(null);
+  // A cached paragraph renders straight from the cache (no effect round trip); otherwise the last loaded one stays
+  // on screen, dimmed, until the new one arrives.
+  const data = (commentaryCache.peek(adapter, key) as CommentaryData | undefined) ?? loaded;
+  const error = failure?.key === key ? failure.message : null;
   useEffect(() => {
+    if (commentaryCache.peek(adapter, key)) return;
     let alive = true;
-    Promise.all([
-      fetchLinkedEntries(adapter, bookId, line),
-      // Parallel works (shared/parallelWorks.js): resolved from the TOCs; never blocks the commentaries.
-      findParallels(adapter, bookId, line).catch((): ParallelResult | null => null),
-    ]).then(
-      ([entries, par]: [LinkedEntry[], ParallelResult | null]) => {
-        if (!alive) return;
-        setError(null);
-        setData({ key, groups: mergeParallelGroups(groupLinkedEntries(entries), parallelGroups(par)), coordinate: par?.coordinate?.label ?? null });
-      },
-      (e: unknown) => alive && setError(e instanceof Error ? e.message : String(e)),
-    );
+    commentaryCache
+      .get(adapter, key, async (): Promise<CommentaryData> => {
+        const [entries, par] = await Promise.all([
+          fetchLinkedEntries(adapter, bookId, line),
+          // Parallel works (shared/parallelWorks.js): resolved from the TOCs; never blocks the commentaries.
+          findParallels(adapter, bookId, line).catch((): ParallelResult | null => null),
+        ]);
+        return { key, groups: mergeParallelGroups(groupLinkedEntries(entries), parallelGroups(par)), coordinate: par?.coordinate?.label ?? null };
+      })
+      .then(
+        // Only the paragraph still shown: a slower read of an earlier paragraph never replaces it.
+        (next) => alive && setLoaded(next as CommentaryData),
+        (e: unknown) => alive && setFailure({ key, message: e instanceof Error ? e.message : String(e) }),
+      );
     return () => {
       alive = false;
     };

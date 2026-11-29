@@ -127,8 +127,15 @@ interface Props {
   tab: ReaderTab;
 }
 
-export function BookReader({ tab }: Props) {
-  const { adapter, generation } = useLibrary();
+/**
+ * The reader re-renders only when its book changes: the tab object is replaced on every saved scroll position
+ * (tabsStore.updatePosition, a few times a second while reading), but the reader keeps that position in a ref and
+ * reads the saved one only on mount (it is keyed by tab id).
+ */
+export const BookReader = memo(BookReaderImpl, (a, b) => a.tab.tabId === b.tab.tabId && a.tab.bookId === b.tab.bookId && a.tab.bookTitle === b.tab.bookTitle);
+
+function BookReaderImpl({ tab }: Props) {
+  const { adapter, generation, bookIndex } = useLibrary();
   // Only the reader on screen consumes jump requests (expo-router keeps covered screens mounted).
   const focused = useIsFocused();
   const focusedRef = useRef(focused);
@@ -325,7 +332,11 @@ export function BookReader({ tab }: Props) {
     }
     (async () => {
       try {
-        const [book] = await adapter.forBook(bookId).all<{ total_lines: number }>('SELECT total_lines FROM books WHERE id = ?', [bookId]);
+        // The line count is in the in-memory book index (no round trip before the first window); the query is a fallback.
+        const known = bookIndex.books.get(bookId);
+        const [book] = known
+          ? [{ total_lines: known.totalLines }]
+          : await adapter.forBook(bookId).all<{ total_lines: number }>('SELECT total_lines FROM books WHERE id = ?', [bookId]);
         if (!alive) return;
         if (!book) throw new Error('הספר לא נמצא');
         setTotalLines(book.total_lines);

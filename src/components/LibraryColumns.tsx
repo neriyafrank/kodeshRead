@@ -20,7 +20,7 @@
  * differ between browsers and Android); the column contents are RTL. Mode and path persist
  * (useLibraryUi.catalogMode / catalogPath).
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { ActivityIndicator, FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type LayoutChangeEvent, type ScrollViewInstance } from 'react-native';
 
 import { filterTree, titleMatches, type CatalogNode, type LibraryCatalog } from '../../shared/libraryCatalog';
@@ -117,8 +117,11 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
   const { columns, path } = useMemo(() => (catalog ? buildColumns(catalog, mode, savedPath) : { columns: [] as Column[], path: [] as string[] }), [catalog, mode, savedPath]);
   const commPaths = useMemo(() => (catalog ? indexPaths(catalog.commentarySections) : new Map<string, string[]>()), [catalog]);
 
+  // Typing stays instant: the input shows every keystroke, the (whole-library) filter runs on the deferred value.
+  const deferredFilter = useDeferredValue(filter);
   /** Filtered results: a flat list of matching books (with their section), in canonical order. */
   const results = useMemo(() => {
+    const filter = deferredFilter;
     if (!catalog || !filter.trim()) return null;
     const tree = mode === 'base' ? catalog.sections : catalog.commentarySections;
     const extra = mode === 'comm' ? (n: CatalogNode) => n.kind === 'book' && n.bookId != null && catalog.commentariesOf(n.bookId).some((c) => titleMatches(filter, c.name, c.categoryPath ?? undefined)) : undefined;
@@ -131,7 +134,7 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
     };
     walk(filterTree(tree, filter, extra), []);
     return out;
-  }, [catalog, filter, mode]);
+  }, [catalog, deferredFilter, mode]);
 
   const select = useCallback(
     (depth: number, id: string) => {

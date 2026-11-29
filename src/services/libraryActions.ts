@@ -48,23 +48,33 @@ const KEEP_AWAKE_TAG = 'kodeshread-library-job';
 
 const isPickerCancel = (e: unknown) => /cancel/i.test(e instanceof Error ? e.message : String(e));
 
-async function pickDirectory(): Promise<Directory | null> {
+/**
+ * One system picker at a time: a double tap on "ייבוא" / "בנה ספרייה" before the picker activity appears would
+ * otherwise open it twice (or make the second call fail). A tap while one is open resolves as "cancelled".
+ */
+let pickerOpen = false;
+async function onePicker<T>(open: () => Promise<T | null>): Promise<T | null> {
+  if (pickerOpen) return null;
+  pickerOpen = true;
   try {
-    return await Directory.pickDirectoryAsync();
+    return await open();
   } catch (e) {
     if (isPickerCancel(e)) return null;
     throw e;
+  } finally {
+    pickerOpen = false;
   }
 }
 
-async function pickTextFiles(): Promise<File[] | null> {
-  try {
+function pickDirectory(): Promise<Directory | null> {
+  return onePicker(() => Directory.pickDirectoryAsync());
+}
+
+function pickTextFiles(): Promise<File[] | null> {
+  return onePicker(async () => {
     const r = await File.pickFileAsync({ multipleFiles: true, mimeTypes: ['text/plain', 'application/octet-stream'] });
     return r.canceled ? null : r.result;
-  } catch (e) {
-    if (isPickerCancel(e)) return null;
-    throw e;
-  }
+  });
 }
 
 /** Shows a one-button notice and waits for it (web: window.alert). */
