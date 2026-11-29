@@ -160,6 +160,11 @@ try {
     return route.fulfill({ status: 200, contentType: 'application/gzip', headers: cors, body: fs.readFileSync(path.join(starterDir, name)) });
   });
   const tid = (id) => page.locator(`[data-testid="${id}"]`);
+  /** The Reader header has no Back button any more: browser back = Android system Back (Reader > Home). */
+  const readerHome = async () => {
+    await page.goBack();
+    await page.waitForFunction(() => !/\/reader/.test(location.pathname), null, { timeout: 20000 });
+  };
   const shot = (name) => (SHOTS ? page.screenshot({ path: `${SHOTS}/${name}.png` }) : null);
   const step = (name) => console.log(`✓ ${name}`);
   /** The manager's "מתקדם / ייבוא ידני" accordion is collapsed by default (its content is unmounted). */
@@ -1053,7 +1058,7 @@ try {
     await page.waitForFunction(() => /^במדבר/.test(document.querySelector('[data-testid^="tab-"][aria-selected="true"]')?.innerText || '') && document.querySelector('[data-testid^="tab-"][aria-selected="true"]').innerText.includes('פרק ד'), null, { timeout: 20000 });
     await page.waitForFunction(() => [...document.querySelectorAll('[data-testid^="aliyah-divider-"]')].some((e) => e.innerText.trim() === 'שני' && e.getBoundingClientRect().height > 0));
     await shot('daily-opened');
-    await last('reader-back').click();
+    await readerHome();
     await page.evaluate(() => sessionStorage.removeItem('e2e.tz'));
     await last('library-daily-toggle').click();
     step('לימוד יומי bar: no location switch; the device time zone picks the parsha (Asia/Jerusalem בהעלותך, elsewhere נשא; unknown -> Israel), missing books greyed, tap opens the aliyah');

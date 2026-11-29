@@ -289,7 +289,12 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > **Navigation history & Back:** `shared/navHistory.js` is the pure model; `src/lib/appNav.ts` (`useAppNav`) is the only way screens navigate.
 > `open` returns to an existing occurrence of a screen with `dismissTo` (else `push`), so each screen is in the back stack at most once
 > (no `Search <-> Reader` build-up). Android system Back = the stack's native pop (overlays' `Modal.onRequestClose` close first; Home -> OS exit).
-> In-app header Back: ONLY the Reader (`reader-back`) is `nav.goHome` (straight to Home, empty stack); Simple Search, Advanced Search,
+> **Reader header: no Back button, `היסטוריה` instead.** The Reader header has no in-app Back (Android system Back / gesture pops the stack); its
+> `reader-history` button opens `HistorySheet.tsx` (recent sources, newest first, tap = jump to that book + location, Hebrew empty state).
+> `shared/readingHistory.js` (cap 40, identical book+line opens collapse, scrolling only refines the newest entry) + `src/state/historyStore.ts`
+> (`kodeshread.history`), recorded by `tabsStore` `openBook` / `activate` / `updatePosition`. Self-tested (`reading history:`), `e2e:reader`.
+>
+> In-app header Back (legacy note, the Reader no longer has one): Simple Search, Advanced Search,
 > Library Manager and any other screen (`HomeBackButton` / adv-back) use `nav.back` = one normal deduplicated pop (`router.back()`, Home when there
 > is no previous screen): Reader > Search > Back = Reader, Search > Advanced > Back = Search, Home > Search > Back = Home.
 > Self-tested (`nav history:` checks, `shared/navHistory.appBackOne`), `e2e:search` / `e2e:reader` / `e2e:library`.

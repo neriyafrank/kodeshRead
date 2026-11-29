@@ -7084,7 +7084,42 @@ async function navHistoryTests() {
     assert.deepStrictEqual(nav.systemBack(['reader', 'reader']), { stack: ['home'], handled: true });
     assert.deepStrictEqual(nav.systemBack(['home']), { stack: ['home'], handled: false });
   });
-  await check('nav history: UI wiring (all navigation goes through useAppNav / dismissTo; Reader header Back = goHome, other screens = back; overlays close on Back)', () => {
+  await check('reading history: records opened sources newest first, dedupes identical opens, caps, refines the top location, sanitizes', () => {
+    const h = require('../shared/readingHistory');
+    let list = [];
+    list = h.recordSource(list, { bookId: 1, bookTitle: 'בראשית', line: 1, tocPath: null }, 1000);
+    list = h.recordSource(list, { bookId: 2, bookTitle: 'שבת', line: 40, tocPath: 'דף ב. > עמוד א' }, 2000);
+    assert.deepStrictEqual(list.map((e) => e.bookId), [2, 1], 'most recent first');
+    // identical consecutive open: one entry, time refreshed
+    const again = h.recordSource(list, { bookId: 2, bookTitle: 'שבת', line: 40, tocPath: 'דף ב. > עמוד א' }, 3000);
+    assert.strictEqual(again.length, 2); assert.strictEqual(again[0].ts, 3000);
+    // an older identical source moves back to the top instead of duplicating
+    const back = h.recordSource(list, { bookId: 1, bookTitle: 'בראשית', line: 1 }, 4000);
+    assert.deepStrictEqual(back.map((e) => e.bookId), [1, 2]);
+    // another place in the same book = a new entry
+    const other = h.recordSource(back, { bookId: 1, bookTitle: 'בראשית', line: 90, tocPath: 'פרק ג' }, 5000);
+    assert.deepStrictEqual(other.map((e) => `${e.bookId}:${e.line}`), ['1:90', '1:1', '2:40']);
+    assert.strictEqual(list.length, 2, 'input not mutated');
+    // reading on only refines the newest entry
+    const refined = h.refineTop(other, 1, 120, 'פרק ד');
+    assert.strictEqual(refined.length, 3); assert.deepStrictEqual([refined[0].line, refined[0].tocPath], [120, 'פרק ד']);
+    assert.strictEqual(h.refineTop(other, 2, 5, 'x'), other, 'a different book is ignored');
+    assert.strictEqual(h.refineTop(refined, 1, 120, 'פרק ד'), refined, 'no change keeps the same list');
+    assert.strictEqual(h.refineTop(refined, 1, 1, null).length, 2, 'refining onto an existing spot does not duplicate it');
+    // cap
+    let big = [];
+    for (let i = 1; i <= h.MAX_HISTORY + 15; i++) big = h.recordSource(big, { bookId: i, bookTitle: 'ס' + i, line: 1 }, i);
+    assert.strictEqual(big.length, h.MAX_HISTORY); assert.strictEqual(big[0].bookId, h.MAX_HISTORY + 15); assert.strictEqual(big[big.length - 1].bookId, 16);
+    assert.deepStrictEqual(h.sanitize([{ bookId: 1, bookTitle: 'x', line: 0 }, null, { bookId: 'a' }, { bookId: 3, bookTitle: 'y', line: 7.9, tocPath: 5 }]).map((e) => [e.bookId, e.line, e.tocPath]), [[1, 1, null], [3, 7, null]]);
+    assert.strictEqual(h.relativeTimeHe(1000, 1000), 'הרגע'); assert.strictEqual(h.relativeTimeHe(0, 5 * 60000), 'לפני 5 דק׳'); assert.strictEqual(h.relativeTimeHe(0, 86400000), 'אתמול');
+    // wiring: tabs record opens, the store persists, the sheet has the Hebrew empty state
+    const src = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+    assert.ok(src('src/state/tabsStore.ts').includes('useHistory.getState().record(') && src('src/state/tabsStore.ts').includes('useHistory.getState().refine('));
+    assert.ok(src('src/state/historyStore.ts').includes("name: 'kodeshread.history'"));
+    const sheet = src('src/components/reader/HistorySheet.tsx');
+    assert.ok(sheet.includes('אין עדיין מקורות אחרונים') && sheet.includes('testID="history-close"') && sheet.includes('openBook('));
+  });
+  await check('nav history: UI wiring (all navigation goes through useAppNav / dismissTo; the Reader header has no Back button but a היסטוריה button, other screens = back; overlays close on Back)', () => {
     const src = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
     const appNav = src('src/lib/appNav.ts');
     assert.ok(appNav.includes('router.dismissTo(href') && appNav.includes('router.push(href') && appNav.includes('router.replace(href') && appNav.includes('useBackGuard') && src('src/app/_layout.tsx').includes('useBackGuard()') && appNav.includes("router.dismissTo('/')") && appNav.includes("router.replace('/')"));
@@ -7092,7 +7127,9 @@ async function navHistoryTests() {
       const s = src(f);
       assert.ok(s.includes('useAppNav()') && !/router\.(navigate|push|back|replace)\(/.test(s), `${f}: navigates only through useAppNav`);
     }
-    assert.ok(src('src/app/reader.tsx').includes('const goLibrary = nav.goHome'));
+    const readerSrc = src('src/app/reader.tsx');
+    assert.ok(readerSrc.includes('const goLibrary = nav.goHome') && !readerSrc.includes('testID="reader-back"'), 'the reader header has no Back button (empty state still offers לספרייה)');
+    assert.ok(readerSrc.includes('accessibilityLabel="היסטוריה"') && readerSrc.includes('testID="reader-history"') && readerSrc.includes('<HistorySheet'));
     assert.ok(src('src/app/advanced-search.tsx').includes('nav.back()') && !src('src/app/advanced-search.tsx').includes('nav.goHome'), 'advanced search header back is a normal stack back');
     assert.ok(appNav.includes('back: () =>') && appNav.includes('router.back()'));
     for (const f of ['src/app/search.tsx', 'src/app/library-manager.tsx', 'src/app/about.tsx']) {

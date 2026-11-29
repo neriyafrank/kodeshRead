@@ -10,6 +10,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 
+import { useHistory } from './historyStore';
+
 export interface ReaderTab {
   tabId: string;
   bookId: number;
@@ -92,10 +94,16 @@ export const useTabs = create<TabsState>()(
             ? null
             : { tabId, line, highlight: !!opts.highlight, highlightEnd: opts.highlightEnd, terms: opts.terms?.length ? opts.terms : undefined, nonce: ++nonce },
         });
+        const at = existing ?? { currentLineIndex: line, tocPath: null };
+        useHistory.getState().record({ bookId, bookTitle, line: keepPosition ? at.currentLineIndex : line, tocPath: keepPosition ? at.tocPath : null });
         return tabId;
       },
 
-      activate: (tabId) => set((s) => ({ activeTabId: tabId, tabs: s.tabs.map((t) => (t.tabId === tabId ? { ...t, lastUsed: Date.now() } : t)) })),
+      activate: (tabId) => {
+        set((s) => ({ activeTabId: tabId, tabs: s.tabs.map((t) => (t.tabId === tabId ? { ...t, lastUsed: Date.now() } : t)) }));
+        const t = get().tabs.find((x) => x.tabId === tabId);
+        if (t) useHistory.getState().record({ bookId: t.bookId, bookTitle: t.bookTitle, line: t.currentLineIndex, tocPath: t.tocPath });
+      },
 
       closeOthers: (tabId) =>
         set((s) => {
@@ -142,6 +150,7 @@ export const useTabs = create<TabsState>()(
         set((s) => {
           const t = s.tabs.find((x) => x.tabId === tabId);
           if (!t || (t.currentLineIndex === pos.currentLineIndex && t.tocPath === pos.tocPath && t.lineOffset === pos.lineOffset)) return s;
+          if (s.activeTabId === tabId) useHistory.getState().refine(t.bookId, pos.currentLineIndex, pos.tocPath);
           return { tabs: s.tabs.map((x) => (x.tabId === tabId ? { ...x, ...pos } : x)) };
         }),
     }),

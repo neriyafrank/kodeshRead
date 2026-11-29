@@ -56,6 +56,11 @@ try {
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
   // The top-most instance (expo-router web can keep a hidden copy of a screen underneath).
   const tid = (id) => page.locator(`[data-testid="${id}"]`).last();
+  /** The Reader header has no Back button any more: browser back = Android system Back (Reader > Home). */
+  const readerHome = async () => {
+    await page.goBack();
+    await page.waitForFunction(() => !/\/reader/.test(location.pathname), null, { timeout: 20000 });
+  };
   const all = (prefix) => page.locator(`[data-testid^="${prefix}"]`);
   const shot = (name) => (SHOTS ? page.screenshot({ path: `${SHOTS}/${name}.png` }) : null);
   const step = (name) => console.log(`✓ ${name}`);
@@ -133,7 +138,7 @@ try {
       await page.locator('[data-testid="quick-jump-result"]', { hasText: title }).first().click();
       await page.waitForFunction((t) => (document.querySelector('[data-testid^="tab-"][aria-selected="true"]')?.innerText || '').startsWith(t), title, { timeout: 20000 });
       if (title !== 'בראשית') {
-        await tid('reader-back').click();
+        await readerHome();
         await tid('quick-jump-input').waitFor();
       }
     }
@@ -143,7 +148,7 @@ try {
       await tid('reader-search').click();
       await page.waitForURL(/\/search/);
       await tid('header-back').click();
-      await tid('reader-back').waitFor({ timeout: 20000 });
+      await tid('reader-history').waitFor({ timeout: 20000 });
       assert.ok(/\/reader/.test(new URL(page.url()).pathname), 'Search ← pops back to the Reader');
       step('header Back: Reader > Search > ← returns to the Reader (the Reader ← still goes Home, see below)');
     }
@@ -209,12 +214,38 @@ try {
 
     // Re-open a few for the switcher.
     for (const [q, title] of [['במדבר כז טו', 'במדבר'], ['בראשית א', 'בראשית'], ['תענית ב.', 'תענית']]) {
-      await tid('reader-back').click();
+      await readerHome();
       await tid('quick-jump-input').fill(q);
       await page.waitForFunction((t) => [...document.querySelectorAll('[data-testid="quick-jump-result"]')].some((e) => e.innerText.startsWith(t)), title, { timeout: 20000 });
       await page.locator('[data-testid="quick-jump-result"]', { hasText: title }).first().click();
       await page.waitForFunction((t) => (document.querySelector('[data-testid^="tab-"][aria-selected="true"]')?.innerText || '').startsWith(t), title, { timeout: 20000 });
     }
+
+    // --- היסטוריה: no Back button, recent sources sheet ---------------------------------------
+    assert.strictEqual(await all('reader-back').count(), 0, 'the Reader header has no Back button');
+    assert.strictEqual(await tid('reader-history').getAttribute('aria-label'), 'היסטוריה');
+    await tid('reader-history').click();
+    await tid('history-sheet').waitFor();
+    const histTitles = () => page.evaluate(() => [...document.querySelectorAll('[data-testid^="history-item-title-"]')].map((e) => e.innerText.trim()));
+    let ht = await histTitles();
+    assert.strictEqual(ht[0], 'תענית', 'history: most recent source first');
+    assert.ok(ht.includes('במדבר') && ht.includes('שבת'), `history lists earlier sources: ${ht}`);
+    await tid('history-close').click();
+    await page.waitForFunction(() => !document.querySelector('[data-testid="history-sheet"]'));
+    await tid('reader-history').click();
+    await tid('history-sheet').waitFor();
+    await page.locator('[data-testid^="history-item-title-"]', { hasText: 'שבת' }).first().click();
+    await page.waitForFunction(() => !document.querySelector('[data-testid="history-sheet"]'));
+    await page.waitForFunction(() => (document.querySelector('[data-testid^="tab-"][aria-selected="true"]')?.innerText || '').startsWith('שבת'), null, { timeout: 20000 });
+    step('היסטוריה: no header Back; the sheet lists recent sources newest first, tapping one jumps back to it');
+    await tid('reader-history').click();
+    await tid('history-sheet').waitFor();
+    assert.strictEqual((await histTitles())[0], 'שבת', 'history: the re-opened source moves to the top');
+    await page.keyboard.press('Escape');
+    await tid('history-close').click().catch(() => {});
+    await page.waitForFunction(() => !document.querySelector('[data-testid="history-sheet"]'));
+    // Re-activate the last book so the switcher expectations below are unchanged.
+    await page.locator('[data-testid^="tab-"][aria-selected]', { hasText: 'תענית' }).last().click();
 
     // --- switcher -----------------------------------------------------------------------------
     await tid('tabs-counter').click();
@@ -273,7 +304,7 @@ try {
     await page.waitForFunction(() => !document.querySelector('[data-testid="toc-col-0"]'));
     step(`TOC 1 level: ${Math.round(w1)}px drawer, labels flush right`);
 
-    await tid('reader-back').click();
+    await readerHome();
     await tid('quick-jump-input').fill('במדבר כז טו');
     await page.locator('[data-testid="quick-jump-result"]', { hasText: 'במדבר' }).first().click();
     await page.waitForFunction(() => (document.querySelector('[data-testid^="tab-"][aria-selected="true"]')?.innerText || '').includes('פרק כז'));
@@ -442,7 +473,7 @@ try {
     step('switcher: close all (with confirmation)');
 
     // --- Quick Source Opener: parsha / aliyah -------------------------------------------------
-    await tid('reader-back').click();
+    await readerHome();
     await tid('quick-jump-input').waitFor();
     const directText = () => tid('quick-jump-direct-text').innerText().then((t) => t.trim());
     const waitDirect = (text) => page.waitForFunction((t) => ([...document.querySelectorAll('[data-testid="quick-jump-direct-text"]')].pop()?.innerText || '').trim() === t, text, { timeout: 20000 });
@@ -472,7 +503,7 @@ try {
     assert.ok(hl > 0, 'the target verse is highlighted');
     await shot('r5f-quick-jump-landed');
     // Digits + another book: "בלק 3" -> במדבר כב כא (שלישי).
-    await tid('reader-back').click();
+    await readerHome();
     await tid('quick-jump-input').fill('בלק 3');
     await waitDirect('פתח: פרשת בלק · שלישי (במדבר כ״ב:כ״א)');
     await tid('quick-jump-direct').click();
@@ -481,7 +512,7 @@ try {
     dv = (await dividerInfo('aliyah')).find((d) => d.text === 'שלישי');
     assert.ok(dv && dv.verse === 'כא' && dv.above, 'בלק 3 -> במדבר כב כא');
     // A book name stays a book lookup; with "מפטיר" it is the parsha.
-    await tid('reader-back').click();
+    await readerHome();
     await tid('quick-jump-input').fill('בראשית א');
     await page.waitForFunction(() => ([...document.querySelectorAll('[data-testid="quick-jump-direct-text"]')].pop()?.innerText || '').includes('פרק א'), null, { timeout: 20000 });
     assert.strictEqual(await all('quick-jump-parsha').count(), 0, '"בראשית א" is chapter א, no parsha card');
@@ -518,7 +549,7 @@ try {
     // Another book (Bavli, its own Otzaria title "רש"י על שבת"): the ⭐ on רש"י follows the commentator.
     await pinOf('רש"י').click();
     await page.waitForFunction(() => [...document.querySelectorAll('[data-testid="commentary-group-name"]')].map((e) => e.innerText).slice(0, 2).join('|') === 'רמב"ן|רש"י');
-    await tid('reader-back').click();
+    await readerHome();
     await tid('quick-jump-input').fill('שבת ב.');
     await page.locator('[data-testid="quick-jump-result"]', { hasText: 'שבת' }).first().click();
     await page.waitForFunction(() => (document.querySelector('[data-testid^="tab-"][aria-selected="true"]')?.innerText || '').startsWith('שבת'));
@@ -609,7 +640,7 @@ try {
         };
       });
     await page.locator('[data-testid^="tab-"][aria-selected]', { hasText: 'בראשית' }).last().click();
-    await tid('reader-back').click();
+    await readerHome();
     await tid('quick-jump-input').fill('בראשית א');
     await page.locator('[data-testid="quick-jump-result"]', { hasText: 'בראשית' }).first().click();
     await tid('verse-num-3').waitFor({ timeout: 20000 });
@@ -780,7 +811,7 @@ try {
     const tocBg = await paintedBg('toc-col-0');
     assert.ok(['rgb(33, 33, 33)', 'rgb(42, 42, 42)', 'rgb(48, 48, 48)'].includes(tocBg), `TOC ${tocBg}`);
     await tid('toc-close').click();
-    await tid('reader-back').click();
+    await readerHome();
     await tid('quick-jump-input').waitFor();
     const libBg = await paintedBg([100, 600]);
     assert.ok(['rgb(33, 33, 33)', 'rgb(42, 42, 42)'].includes(libBg), `library ${libBg}`);
