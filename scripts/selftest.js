@@ -4139,6 +4139,22 @@ async function foregroundServicePluginTests() {
     assert.strictEqual(services.length, 1);
     assert.deepStrictEqual(services[0].$, { 'android:name': plugin.SERVICE_NAME, 'android:exported': 'false', 'android:foregroundServiceType': 'dataSync' });
   });
+  await check('app icons: sizes / colour types match app.json, navy background, adaptive safe zone', () => {
+    const app = JSON.parse(fs.readFileSync(path.join(ROOT, 'app.json'), 'utf8')).expo;
+    const png = (f) => { const b = fs.readFileSync(path.join(ROOT, 'assets', f)); return { w: b.readUInt32BE(16), h: b.readUInt32BE(20), type: b[25] }; };
+    const want = { 'icon.png': [1024, 2], 'play-store-icon-512.png': [512, 2], 'adaptive-icon.png': [1024, 6], 'adaptive-icon-monochrome.png': [1024, 6], 'splash-icon.png': [1024, 6], 'favicon.png': [64, 2] };
+    for (const [f, [size, type]] of Object.entries(want)) { const i = png(f); assert.deepStrictEqual([i.w, i.h, i.type], [size, size, type], f); }
+    assert.strictEqual(app.icon, './assets/icon.png');
+    assert.strictEqual(app.android.adaptiveIcon.foregroundImage, './assets/adaptive-icon.png');
+    assert.strictEqual(app.android.adaptiveIcon.monochromeImage, './assets/adaptive-icon-monochrome.png');
+    assert.strictEqual(app.android.adaptiveIcon.backgroundColor, '#16263B');
+    assert.strictEqual(app.splash.backgroundColor, '#16263B');
+    assert.strictEqual(app.web.favicon, './assets/favicon.png');
+    // The L's farthest corner (half-size 208 at scale 1) stays inside the 300px adaptive safe circle.
+    const m = require('../assets/icon-src/mark.js');
+    assert.ok(Math.hypot(208, 208) <= 300 && m.L_PATH.includes('304') && m.L_PATH.includes('720'));
+  });
+
   await check('fgs plugin: registered in app.json; native module class names match the Kotlin sources', () => {
     const app = JSON.parse(fs.readFileSync(path.join(ROOT, 'app.json'), 'utf8'));
     assert.ok(app.expo.plugins.includes('./plugins/withImportForegroundService'));

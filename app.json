@@ -15,10 +15,9 @@
       "package": "com.kodeshread.app",
       "versionCode": 1,
       "adaptiveIcon": {
-        "backgroundColor": "#F6F0E1",
-        "foregroundImage": "./assets/android-icon-foreground.png",
-        "backgroundImage": "./assets/android-icon-background.png",
-        "monochromeImage": "./assets/android-icon-monochrome.png"
+        "backgroundColor": "#16263B",
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "monochromeImage": "./assets/adaptive-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false
     },
@@ -80,6 +79,11 @@
         }
       ],
       "expo-status-bar"
-    ]
+    ],
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#16263B"
+    }
   }
 }
