@@ -281,7 +281,7 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > accordion (`advanced-toggle`: technical stats, `CloudPackageDetails`, custom URL + `הורד והתקן`, build from Otzaria folder, destructive remove).
 
 > **APK on GitHub Actions:** `.github/workflows/build-android-apk.yml` (workflow_dispatch, `publish_release` input) builds the
-> arm64 APK on `ubuntu-latest` without EAS (`db:ensure` -> `expo prebuild` -> `assembleRelease` -> `kodeshRead-<short-sha>.apk`,
+> arm64 APK on `ubuntu-latest` without EAS (`db:ensure` -> `expo prebuild` -> `assembleRelease` -> `keren-zavit-<short-sha>.apk`,
 > uploaded as an artifact; with `publish_release` also attached to the non-"latest" `app-latest` release). Optional secrets
 > `ANDROID_KEYSTORE_BASE64` / `_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` switch release signing from the debug
 > keystore to a real one via `plugins/withAndroidReleaseSigning.js` (env-driven, no-op without them). See README "GitHub Actions build".
@@ -320,6 +320,14 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > `manager-open-about`; header Back = `nav.back`) shows version + attribution from `shared/about.js` (`Sivan22/otzaria-library`,
 > CC BY-NC-SA 4.0; external texts keep their own licenses). Keep it equal to the workflow's default `source_repo` and update the
 > "פירוט שינויים" list when the ingestion pipeline changes what it keeps. Self-tested (`about:` check), `e2e:library`.
+
+> **App identity (קרן זוית):** display name `קרן זוית` (`app.json` `name` / `web.name`, `shared/about.js` `ABOUT.appName`, About
+> screen), Play package + iOS bundle id `com.kerenzavit.app`, scheme `kerenzavit`, slug `keren-zavit` (EAS `projectId` kept).
+> The repo / release URLs stay `neriyafrank/kodeshRead`; AsyncStorage keys (`kodeshread.*`), `__KODESHREAD_*` e2e hooks,
+> `KODESHREAD_*` build env vars, notification channel / WorkManager ids and the starter-pack format id are internal and unchanged.
+> Native modules use `context.packageName` (no hard-coded package). Icon set: `scripts/render-icons.js` -> `assets/icon-src/*.svg` +
+> `icon.png`, `play-store-icon-512.png`, `adaptive-icon(-monochrome).png` (66% safe circle), `splash-icon.png`
+> (`expo-splash-screen`, navy `#16263B` = adaptive background), `favicon.png`. Self-tested (`app identity:`).
 
 ### Key Architectural Decision: Pre-Built Bundled SQLite Database
 - The entire library is **bundled inside the APK** (zero runtime file importing needed on the device).

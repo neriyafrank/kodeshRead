@@ -1,29 +1,31 @@
 {
   "expo": {
-    "name": "kodeshRead",
-    "slug": "kodeshread-",
+    "name": "קרן זוית",
+    "slug": "keren-zavit",
     "owner": "shmuelks-team",
-    "scheme": "kodeshread",
+    "scheme": "kerenzavit",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "com.kerenzavit.app"
     },
     "android": {
-      "package": "com.kodeshread.app",
+      "package": "com.kerenzavit.app",
       "versionCode": 1,
       "adaptiveIcon": {
-        "backgroundColor": "#F6F0E1",
-        "foregroundImage": "./assets/android-icon-foreground.png",
-        "backgroundImage": "./assets/android-icon-background.png",
-        "monochromeImage": "./assets/android-icon-monochrome.png"
+        "backgroundColor": "#16263B",
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "monochromeImage": "./assets/adaptive-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false
     },
     "web": {
-      "favicon": "./assets/favicon.png"
+      "favicon": "./assets/favicon.png",
+      "name": "קרן זוית",
+      "shortName": "קרן זוית"
     },
     "extra": {
       "supportsRTL": true,
@@ -80,6 +82,19 @@
             "./assets/fonts/TaameyFrankCLM-Medium.ttf",
             "./assets/fonts/TaameyFrankCLM-Bold.ttf"
           ]
+        }
+      ],
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#16263B",
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 200,
+          "resizeMode": "contain",
+          "dark": {
+            "backgroundColor": "#16263B",
+            "image": "./assets/splash-icon.png"
+          }
         }
       ],
       "expo-status-bar"

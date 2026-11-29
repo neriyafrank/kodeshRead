@@ -13,7 +13,7 @@ import { radius, spacing, useThemedStyles, type Palette } from '../../theme';
 /** The text the button copies: the diagnostic plus where / when it happened. */
 export function errorReport(diagnostic: string, context?: string | null): string {
   return [
-    `kodeshRead error: ${diagnostic}`,
+    `קרן זוית error: ${diagnostic}`,
     context ? `context: ${context}` : null,
     `platform: ${Platform.OS} ${String(Platform.Version ?? '')}`.trim(),
     `time: ${new Date().toISOString()}`,
