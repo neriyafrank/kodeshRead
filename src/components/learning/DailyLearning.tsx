@@ -4,7 +4,7 @@
  * it navigates the current book only.
  *
  *   DailyLearningList     one single-line row per study cycle in one container, hairline dividers (muted
- *                         label at the start, gold reference at the end, ellipsized): פרשת השבוע + today's
+ *                         label and gold reference flush together from the start, ellipsized): פרשת השבוע + today's
  *                         aliyah, דף היומי, משנה יומית, רמב"ם · פרק / 3 פרקים; a tap opens the exact place in
  *                         a tab. Books missing from the library are greyed ("לא נמצא בספרייה" in the label).
  *   DailyLearningCard     the collapsible bar on the Library screen: "לימוד יומי · <Hebrew date>" on one
@@ -135,8 +135,7 @@ const createStyles = (c: Palette) =>
     item: {
       flexDirection: 'row',
       alignItems: 'center',
-      justifyContent: 'space-between',
-      gap: spacing.sm,
+      gap: 8,
       minHeight: 42,
       paddingHorizontal: spacing.md,
       paddingVertical: spacing.xs,
@@ -149,9 +148,9 @@ const createStyles = (c: Palette) =>
     pressed: { backgroundColor: c.accentSoft },
     itemLabel: {
       flexShrink: 0,
-      fontSize: 13,
+      fontSize: 12,
       color: c.textMuted,
-      fontWeight: '600',
+      fontWeight: '400',
       ...alignRight,
     },
     itemTitle: {
@@ -159,7 +158,7 @@ const createStyles = (c: Palette) =>
       fontSize: 15,
       fontWeight: '700',
       color: c.accent,
-      ...alignEnd,
+      ...alignRight,
     },
     chips: {
       flexDirection: 'row',
