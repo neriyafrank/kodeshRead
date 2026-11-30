@@ -1,8 +1,9 @@
-import { Stack } from 'expo-router';
+import { Redirect, Stack } from 'expo-router';
 import { useCallback } from 'react';
 import { Alert, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { homeLayout } from '../../shared/homeLayout';
+import { shouldShowOnboarding } from '../../shared/onboarding';
 import type { JumpResult } from '../../shared/quickJump';
 import { SearchIcon } from '../components/Icons';
 import { DailyLearningCard } from '../components/learning/DailyLearning';
@@ -13,6 +14,7 @@ import { StarterBooks } from '../components/library/StarterBooks';
 import { LibraryColumns } from '../components/LibraryColumns';
 import { QuickJumpBar } from '../components/QuickJumpBar';
 import { useLibrary } from '../db/LibraryContext';
+import { useLibraryJobs } from '../state/libraryJobs';
 import { useLibrarySettings } from '../state/libraryStore';
 import { useOpenLearningTarget } from '../services/dailyLearningNav';
 import { useTabs } from '../state/tabsStore';
@@ -33,6 +35,17 @@ export default function LibraryScreen() {
   const starterOpen = useLibrarySettings((x) => x.starterOpen);
   const layout = homeLayout({ core: !!core, starter: !!starter, userBookCount, starterOpen });
   const starterMode = layout.starter;
+  // 3-screen first-launch onboarding: once, and never on a device that already has a library (e2e: __KODESHREAD_SKIP_ONBOARDING__).
+  const onboardingSeen = useLibrarySettings((x) => x.onboardingSeen);
+  const jobRunning = useLibraryJobs((x) => !!x.job);
+  const goOnboarding = shouldShowOnboarding({
+    seen: onboardingSeen,
+    core,
+    starter,
+    userBookCount,
+    jobRunning,
+    skip: !!(globalThis as { __KODESHREAD_SKIP_ONBOARDING__?: boolean }).__KODESHREAD_SKIP_ONBOARDING__,
+  });
 
   const openBook = useCallback(
     (bookId: number, bookTitle: string, line?: number, highlight = false) => {
@@ -60,6 +73,8 @@ export default function LibraryScreen() {
     },
     [nav],
   );
+
+  if (goOnboarding) return <Redirect href="/onboarding" />;
 
   return (
     <View style={s.screen}>

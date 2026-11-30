@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Platform } from 'react-native';
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import { normalizeInstalledCloud } from '../../shared/libraryRelease';
@@ -57,6 +58,9 @@ interface LibrarySettingsState {
   manifestUrl: string | null;
   /** The first-launch onboarding card was dismissed. */
   onboardingDismissed: boolean;
+  /** The 3-screen first-launch onboarding (src/app/onboarding.tsx) was completed or skipped. */
+  onboardingSeen: boolean;
+  setOnboardingSeen: (seen?: boolean) => void;
   /** Library screen: the ספרי התחלה section is expanded (persisted; collapsed = just its header). */
   starterOpen: boolean;
   setStarterOpen: (open: boolean) => void;
@@ -73,6 +77,8 @@ export const useLibrarySettings = create<LibrarySettingsState>()(
     (set) => ({
       manifestUrl: null,
       onboardingDismissed: false,
+      onboardingSeen: false,
+      setOnboardingSeen: (seen = true) => set({ onboardingSeen: seen }),
       starterOpen: true,
       setStarterOpen: (starterOpen) => set({ starterOpen }),
       installedCloud: null,
@@ -92,3 +98,8 @@ export const useLibrarySettings = create<LibrarySettingsState>()(
     },
   ),
 );
+
+// Web preview in development only: lets scripts/e2e-library.js flip `onboardingSeen`.
+if (typeof __DEV__ !== 'undefined' && __DEV__ && Platform.OS === 'web') {
+  (globalThis as { __kodeshreadLibrarySettings?: typeof useLibrarySettings }).__kodeshreadLibrarySettings = useLibrarySettings;
+}

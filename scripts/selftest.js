@@ -7163,6 +7163,59 @@ async function navHistoryTests() {
     const onOpenFn = sr.slice(sr.indexOf('const onOpen = '), sr.indexOf('nav.open(\'/reader\')'));
     assert.ok(onOpenFn.length > 20 && !/setQuery|setText|clear/.test(onOpenFn), 'search results do not clear the full-text query on open');
   });
+  await check('onboarding: 3 screens, first-launch gate, persistence flag, both download actions (Core + Full), honest copy, About re-open trigger', () => {
+    const src = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+    const ob = require('../shared/onboarding');
+    assert.strictEqual(ob.SCREEN_COUNT, 3);
+    // copy (exact)
+    assert.strictEqual(ob.COPY.welcome.title, 'ברוכים הבאים לקרן זוית');
+    assert.strictEqual(ob.COPY.welcome.subtitle, 'ספריית קודש שלמה בכיס — מהירה, נקייה ומותאמת ללימוד יומיומי.');
+    assert.deepStrictEqual(ob.COPY.welcome.badges, ['ללא פרסומות', 'עבודה מלאה באופליין', 'לימוד יומי']);
+    assert.strictEqual(ob.COPY.study.title, 'לומדים מהר ובנוחות');
+    assert.deepStrictEqual(ob.COPY.study.features.map((f) => f.title), ['קפיצה מהירה בקיצורים', 'מפרשים לצד הטקסט', 'לשוניות ולימוד יומי']);
+    assert.ok(ob.COPY.study.features[0].body.includes('"רמב"ם מלכים ז"') && ob.COPY.study.features[0].body.includes('"שבת ב:"'));
+    assert.strictEqual(ob.COPY.action.title, 'בוחרים ספרייה ומתחילים ללמוד');
+    assert.strictEqual(ob.COPY.action.coreLabel, 'הורד ספריית יסוד');
+    assert.strictEqual(ob.COPY.action.fullLabel, 'הורד ספרייה מלאה');
+    assert.strictEqual(ob.COPY.action.later, 'אוריד מאוחר יותר');
+    assert.strictEqual(ob.COPY.action.coreBody, 'תנ"ך, משנה, בבלי, משנה תורה ושולחן ערוך עם המפרשים העיקריים. אפשר להרחיב בכל שלב.');
+    assert.strictEqual(ob.COPY.action.fullBody, 'כל מאגר אוצריא בהורדה אחת.');
+    // accurate offline framing: no library on the device until downloaded, background download, no claim of installed sample books
+    assert.ok(ob.COPY.action.subtitle.startsWith('כרגע לא מותקנת ספרייה על המכשיר.') && ob.COPY.action.subtitle.includes('בלי אינטרנט') && ob.COPY.action.subtitle.includes('ההורדה ממשיכה ברקע גם אם תצאו מהאפליקציה או תכבו את המסך.'));
+    const allCopy = JSON.stringify(ob.COPY);
+    assert.ok(!/ספרי (ה)?דוגמה|דוגמאות|מותקנים כבר|כבר מותקנ(ים|ות) על/.test(allCopy.replace(ob.COPY.action.installedTitle, '')), 'no false claim of installed sample books');
+    // gate: only once, only without a library, never while a job runs; every kind of library counts
+    const empty = { seen: false, core: null, extended: null, starter: null, userBookCount: 0, jobRunning: false };
+    assert.strictEqual(ob.shouldShowOnboarding(empty), true, 'fresh install -> onboarding');
+    assert.strictEqual(ob.shouldShowOnboarding({ ...empty, seen: true }), false, 'completed once -> never again');
+    assert.strictEqual(ob.shouldShowOnboarding({ ...empty, core: {} }), false, 'a library on the device -> no download prompt');
+    assert.strictEqual(ob.shouldShowOnboarding({ ...empty, extended: {} }), false);
+    assert.strictEqual(ob.shouldShowOnboarding({ ...empty, starter: {} }), false);
+    assert.strictEqual(ob.shouldShowOnboarding({ ...empty, userBookCount: 3 }), false);
+    assert.strictEqual(ob.shouldShowOnboarding({ ...empty, jobRunning: true }), false);
+    assert.strictEqual(ob.shouldShowOnboarding({ ...empty, skip: true }), false, 'e2e skip hook');
+    assert.deepStrictEqual(ob.onboardingPlans({ extended: {} }), ['core', 'full']);
+    assert.deepStrictEqual(ob.onboardingPlans({}), ['core'], 'a release without an extended pack offers one download');
+    // wiring: persistence flag, redirect, route, both actions through the manager's downloadCloud flow, sizes from the manifest
+    const store = src('src/state/libraryStore.ts');
+    assert.ok(store.includes('onboardingSeen: false') && store.includes('setOnboardingSeen') && store.includes("name: 'kodeshread.librarySettings'"), 'completion flag persisted in the library settings store');
+    const index = src('src/app/index.tsx');
+    assert.ok(index.includes('shouldShowOnboarding(') && index.includes('<Redirect href="/onboarding" />') && index.includes('__KODESHREAD_SKIP_ONBOARDING__'));
+    assert.ok(src('src/app/_layout.tsx').includes('<Stack.Screen name="onboarding"'));
+    const screen = src('src/app/onboarding.tsx');
+    assert.ok(screen.includes('setSeen(true)') && screen.includes('nav.goHome()') && screen.includes('onFinish'), 'every exit marks onboarding complete and goes Home');
+    assert.ok(screen.includes("actions.downloadCloud(manifest, manifestUrl, plan)") && screen.includes('download(plan)') && screen.includes('onboardingPlans(manifest)'), 'both buttons run the existing downloadCloud flow for their plan');
+    assert.ok(screen.includes('storageVerdict(manifest, plan)') && screen.includes('planPackages(manifest, plan)') && screen.includes('formatBytes(p.totalZipBytes)') && screen.includes('p.bookCount'), 'size + book count come from the cloud manifest, with the free-space check');
+    assert.ok(screen.includes("'onboarding-download-core'") && screen.includes("'onboarding-download-full'") && screen.includes('testID="onboarding-later"') && screen.includes('testID="onboarding-skip"') && screen.includes('testID="onboarding-enter"'));
+    assert.ok(screen.includes('index < LAST') && screen.includes('pagingEnabled') && screen.includes('COPY.action.enter') && screen.includes('hasAnyLibrary('), 'דלג only on screens 1-2, swipeable pager, "כניסה לספרייה" when a library exists');
+    assert.ok(!/router\.(navigate|push|back|replace)\(/.test(screen) && screen.includes('useAppNav()'), 'navigates only through useAppNav');
+    assert.ok(!/(marginLeft|marginRight|paddingLeft|paddingRight|borderLeft|borderRight)/.test(screen), 'RTL guardrail: no Left/Right styles');
+    // re-open from About
+    const about = src('src/app/about.tsx');
+    assert.ok(about.includes("nav.open('/onboarding')") && about.includes('testID="about-open-onboarding"') && about.includes('מדריך פתיחה'), 'About re-opens the onboarding');
+    // e2e suites: the gate is switched off globally; the library suite covers the screens and both downloads
+    assert.ok(src('scripts/e2e-library.js').includes('__KODESHREAD_SKIP_ONBOARDING__ = true') && src('scripts/e2e-library.js').includes('onboarding-download-full'));
+  });
   await check('about: attribution points at the repository the cloud library is built from; entry points and required sections', () => {
     const src = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
     const { ABOUT } = require('../shared/about');

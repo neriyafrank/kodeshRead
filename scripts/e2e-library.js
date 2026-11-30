@@ -62,6 +62,8 @@ try {
   await page.addInitScript(() => {
     globalThis.__KODESHREAD_TODAY__ = '2026-05-25';
     globalThis.__KODESHREAD_E2E_CLOUD__ = true;
+    // The first-launch onboarding gate is off for every suite; the onboarding section re-enables it explicitly.
+    globalThis.__KODESHREAD_SKIP_ONBOARDING__ = true;
     const tz = sessionStorage.getItem('e2e.tz');
     if (tz) globalThis.__KODESHREAD_TZ__ = tz;
     const free = Number(sessionStorage.getItem('e2e.freeBytes'));
@@ -716,6 +718,119 @@ try {
     step(`הורד ספרייה מלאה: core -> extended in one flow, one bar over ${fmt2(CB + EB)}, core installed first`);
     await page.goBack();
     await tid('onboarding-card').waitFor();
+
+    // --- 3-screen first-launch onboarding (no library on the device here: the downloads above were mocked) ------------
+    {
+      const cleanOb = (t) => t.replace(/[⁦-⁩]/g, '');
+      const reopenOnboarding = async () => {
+        await tid('open-library-manager').last().click();
+        await tid('manager-open-about').click();
+        await tid('about-open-onboarding').click();
+        await tid('onboarding-screen').waitFor();
+      };
+      const pagerTo = (x) => page.evaluate((v) => { document.querySelector('[data-testid="onboarding-pager"]').scrollLeft = v; }, x);
+      const seenFlag = () => page.evaluate(() => JSON.parse(localStorage.getItem('kodeshread.librarySettings')).state.onboardingSeen);
+      const jobDone = (timeout) => page.waitForFunction(() => !!globalThis.__kodeshreadJobs.getState().result, null, { timeout });
+      const onHome = () => tid('open-library-manager').last().waitFor();
+
+      // Gate: a device that already has books (personal / starter books here) is never sent to the onboarding, even when
+      // it was not seen yet. (The redirect itself for a truly empty device is covered in `npm test`: shouldShowOnboarding.)
+      await page.evaluate(() => { globalThis.__KODESHREAD_SKIP_ONBOARDING__ = false; globalThis.__kodeshreadLibrarySettings.getState().setOnboardingSeen(true); globalThis.__kodeshreadLibrarySettings.getState().setOnboardingSeen(false); });
+      await new Promise((r) => setTimeout(r, 600));
+      assert.strictEqual(await tid('onboarding-screen').count(), 0, 'no onboarding redirect on a device with books');
+      await page.evaluate(() => { globalThis.__KODESHREAD_SKIP_ONBOARDING__ = true; });
+      step('the first-launch gate leaves a device that already has books on Home');
+      await reopenOnboarding();
+
+      // Screen 1
+      const welcome = cleanOb(await tid('onboarding-welcome').innerText());
+      for (const t of ['ברוכים הבאים לקרן זוית', 'ספריית קודש שלמה בכיס — מהירה, נקייה ומותאמת ללימוד יומיומי.', 'ללא פרסומות', 'עבודה מלאה באופליין', 'לימוד יומי']) assert.ok(welcome.includes(t), `welcome: ${t}`);
+      assert.strictEqual(cleanOb(await tid('onboarding-next').innerText()).trim(), 'המשך');
+      const skipBox = await tid('onboarding-skip').boundingBox();
+      assert.ok(skipBox.x < 120, `דלג sits at the top-end (left in RTL): x=${skipBox.x}`);
+      const dot1 = await tid('onboarding-dot-1').boundingBox();
+      const dot3 = await tid('onboarding-dot-3').boundingBox();
+      assert.ok(dot1.x > dot3.x, 'pagination dots run right-to-left');
+      await shot('onboarding-1');
+      // Screen 2 (button)
+      await tid('onboarding-next').click();
+      const study = cleanOb(await tid('onboarding-study').innerText());
+      for (const t of ['לומדים מהר ובנוחות', 'קפיצה מהירה בקיצורים', 'מקלידים "רמב"ם מלכים ז" או "שבת ב:" ונפתחים ישר במקור.', 'מפרשים לצד הטקסט', 'לחיצה על פסוק או קטע פותחת רש"י, תוספות ושאר המפרשים בלי לאבד מקום.', 'לשוניות ולימוד יומי', 'לומדים בכמה ספרים במקביל, חוזרים ללשוניות שנסגרו, ופותחים דף יומי ורמב"ם יומי בלחיצה.']) assert.ok(study.includes(t), `study: ${t}`);
+      assert.strictEqual(await tid('onboarding-skip').count(), 1, 'דלג on screen 2');
+      await new Promise((r) => setTimeout(r, 500));
+      await shot('onboarding-2');
+      // Screen 3 by swiping the pager (scroll to the left edge = last page)
+      await pagerTo(0);
+      await page.waitForFunction(() => !document.querySelector('[data-testid="onboarding-skip"]'), null, { timeout: 10000 });
+      assert.strictEqual(await tid('onboarding-next').count(), 0, 'no המשך / דלג on the action screen');
+      const action = cleanOb(await tid('onboarding-action').innerText());
+      assert.ok(action.includes('בוחרים ספרייה ומתחילים ללמוד') && action.includes('כרגע לא מותקנת ספרייה על המכשיר.') && action.includes('ההורדה ממשיכה ברקע'));
+      assert.ok(!/ספרי (ה)?דוגמה|מותקנים על המכשיר|כבר מותקנ/.test(action), 'no false claim of installed sample books');
+      await tid('onboarding-download-core').waitFor({ timeout: 30000 });
+      const CB2 = stages.core.pkg.totalZipBytes;
+      const EB2 = stages.extended.pkg.totalZipBytes;
+      const fmtOb = (n) => (n >= 1024 ** 2 ? `${Math.round(n / 1024 ** 2)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+      const obCore = cleanOb(await tid('onboarding-size-core').innerText());
+      const obFull = cleanOb(await tid('onboarding-size-full').innerText());
+      assert.ok(obCore.startsWith(fmtOb(CB2)) && obCore.includes('506 ספרים'), `core size from the manifest (${obCore})`);
+      assert.ok(obFull.startsWith(fmtOb(CB2 + EB2)) && obFull.includes('7,674 ספרים'), `full size from the manifest (${obFull})`);
+      const coreBtn = cleanOb(await tid('onboarding-download-core').innerText());
+      const fullBtn = cleanOb(await tid('onboarding-download-full').innerText());
+      assert.ok(coreBtn.includes('הורד ספריית יסוד') && fullBtn.includes('הורד ספרייה מלאה'));
+      assert.ok(action.includes('תנ"ך, משנה, בבלי, משנה תורה ושולחן ערוך עם המפרשים העיקריים. אפשר להרחיב בכל שלב.') && action.includes('כל מאגר אוצריא בהורדה אחת.') && action.includes('אוריד מאוחר יותר'));
+      await shot('onboarding-3');
+      step('onboarding screens 1-3: copy, RTL dots / דלג position, swipe + button, sizes and book counts from the cloud manifest');
+
+      // ספריית יסוד: the real download flow, onboarding completed, back on Home with the job visible
+      cloudRequests = [];
+      await page.evaluate(() => { globalThis.__kodeshreadCloudInstalled = []; globalThis.__kodeshreadLibrarySettings.getState().setOnboardingSeen(false); });
+      await tid('onboarding-download-core').click();
+      await onHome();
+      await tid('job-banner').waitFor({ timeout: 20000 }); // progress is visible on Home
+      await jobDone(40000);
+      assert.deepStrictEqual(cloudRequests, ['core_library.db.zip.part-01', 'core_library.db.zip.part-02'], 'onboarding core button = the manager core flow');
+      assert.strictEqual(await seenFlag(), true, 'completion persisted');
+      assert.strictEqual(await tid('onboarding-screen').count(), 0);
+      await page.evaluate(() => globalThis.__kodeshreadJobs.getState().clearResult());
+      step('onboarding "הורד ספריית יסוד": core download runs, onboarding marked complete, lands on Home');
+
+      // ספרייה מלאה
+      await reopenOnboarding();
+      await pagerTo(0);
+      await tid('onboarding-download-full').waitFor({ timeout: 30000 });
+      cloudRequests = [];
+      await page.evaluate(() => globalThis.__kodeshreadLibrarySettings.getState().setOnboardingSeen(false));
+      await tid('onboarding-download-full').click();
+      await onHome();
+      await tid('job-banner').waitFor({ timeout: 20000 });
+      await jobDone(60000);
+      assert.deepStrictEqual(cloudRequests, ['core_library.db.zip.part-01', 'core_library.db.zip.part-02', 'extended_library.db.zip.part-01', 'extended_library.db.zip.part-02'], 'onboarding full button = the manager full flow');
+      assert.strictEqual(await seenFlag(), true);
+      await page.evaluate(() => globalThis.__kodeshreadJobs.getState().clearResult());
+      step('onboarding "הורד ספרייה מלאה": core -> extended flow, onboarding complete, Home');
+
+      // אוריד מאוחר יותר: no download
+      await reopenOnboarding();
+      await pagerTo(0);
+      cloudRequests = [];
+      await page.evaluate(() => globalThis.__kodeshreadLibrarySettings.getState().setOnboardingSeen(false));
+      await tid('onboarding-later').click();
+      await onHome();
+      assert.strictEqual(await seenFlag(), true);
+      await new Promise((r) => setTimeout(r, 500));
+      assert.deepStrictEqual(cloudRequests, [], 'אוריד מאוחר יותר starts no download');
+      assert.strictEqual(await tid('job-status').count(), 0);
+      step('onboarding "אוריד מאוחר יותר": completes without downloading');
+
+      // דלג on screen 1
+      await reopenOnboarding();
+      await page.evaluate(() => globalThis.__kodeshreadLibrarySettings.getState().setOnboardingSeen(false));
+      await tid('onboarding-skip').click();
+      await onHome();
+      assert.strictEqual(await seenFlag(), true);
+      await page.evaluate(() => { globalThis.__KODESHREAD_SKIP_ONBOARDING__ = true; });
+      step('onboarding "דלג": completes and goes Home; re-openable from About ("מדריך פתיחה")');
+    }
 
     await tid('onboarding-import').click();
     await tid('library-manager').waitFor();

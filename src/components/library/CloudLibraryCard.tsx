@@ -37,7 +37,7 @@ const fmtDate = (iso: string | null) => {
 };
 
 /** Alert.alert is a no-op on react-native-web. */
-function confirmAnyway(title: string, message: string, ok: string, onOk: () => void) {
+export function confirmAnyway(title: string, message: string, ok: string, onOk: () => void) {
   if (Platform.OS === 'web') {
     if (typeof window !== 'undefined' && window.confirm(message)) onOk();
     return;

@@ -31,6 +31,9 @@ export default function AboutScreen() {
       <Section title="על האפליקציה" testID="about-app">
         <P>{`${ABOUT.appName} היא אפליקציה לקריאה ולחיפוש בספרי קודש. ספרים שכבר נמצאים במכשיר זמינים גם ללא חיבור לאינטרנט.`}</P>
         <Text style={s.muted} testID="about-version">{`גרסה ${ltr(version)}`}</Text>
+        <Pressable onPress={() => nav.open('/onboarding')} hitSlop={6} accessibilityRole="button" testID="about-open-onboarding">
+          <Text style={s.link}>מדריך פתיחה — הצג שוב את מסכי הפתיחה</Text>
+        </Pressable>
       </Section>
 
       <Section title="מקור הספרייה ורישיון" testID="about-license">

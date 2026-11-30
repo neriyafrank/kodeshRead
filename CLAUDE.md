@@ -321,6 +321,15 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > CC BY-NC-SA 4.0; external texts keep their own licenses). Keep it equal to the workflow's default `source_repo` and update the
 > "פירוט שינויים" list when the ingestion pipeline changes what it keeps. Self-tested (`about:` check), `e2e:library`.
 
+> **First-launch onboarding (3 screens):** `src/app/onboarding.tsx` (route `/onboarding`, no header, swipeable RTL pager: page 1 at the right,
+> pagination dots, `דלג` top-end on screens 1-2) with copy + the gate in `shared/onboarding.js`. `src/app/index.tsx` redirects to it while
+> `libraryStore.onboardingSeen` (persisted in `kodeshread.librarySettings`) is false AND the device has no library (no core / extended / starter /
+> personal books) and no job runs (`shouldShowOnboarding`; e2e: `globalThis.__KODESHREAD_SKIP_ONBOARDING__`). Screen 3 is honest (no library
+> on the device until downloaded), reads size + book count from the cloud manifest (`useCloudManifest`, `planPackages`) and its `הורד ספריית
+> יסוד` / `הורד ספרייה מלאה` buttons run the manager's `actions.downloadCloud(manifest, url, plan)` (after the free-space check), mark onboarding
+> seen and go Home (`JobStatus` banner shows progress); `אוריד מאוחר יותר` / `דלג` only mark it seen; with a library installed screen 3 offers
+> `כניסה לספרייה`. Re-open: About `מדריך פתיחה` (`about-open-onboarding`). Self-tested (`onboarding:`), `e2e:library`.
+
 > **App identity (קרן זוית):** display name `קרן זוית` (`app.json` `name` / `web.name`, `shared/about.js` `ABOUT.appName`, About
 > screen), Play package + iOS bundle id `com.kerenzavit.app`, scheme `kerenzavit`, slug `keren-zavit` (EAS `projectId` kept).
 > The repo / release URLs stay `neriyafrank/kodeshRead`; AsyncStorage keys (`kodeshread.*`), `__KODESHREAD_*` e2e hooks,
