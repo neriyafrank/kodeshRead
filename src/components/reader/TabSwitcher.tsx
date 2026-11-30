@@ -2,7 +2,7 @@
  * All-tabs switcher: every open tab as a card (book, exact location, folder badge, ✕), most
  * recently used first, with an instant filter that understands abbreviations and other spellings
  * (shared/tabs.js filterTabs -> hebrewTorahDict: "רמב\"ם שבת", "שו\"ע או\"ח", "ב\"ק").
- * The same sheet has a second segment, `היסטוריה` (recent sources, shared/readingHistory.js); the filter works on
+ * The same sheet has a second segment, `היסטוריה` (CLOSED tabs only, shared/readingHistory.js); the filter works on
  * whichever segment is shown. Ghost actions: `סגור הכל` (2+ tabs) / `נקה היסטוריה` (non-empty), both ask for a second tap.
  */
 import { useMemo, useState } from 'react';
@@ -13,7 +13,7 @@ import { filterTabs, tabLocation } from '../../../shared/tabs';
 import { useLibrary } from '../../db/LibraryContext';
 import { alignRight, inputAlignRight } from '../../lib/direction';
 import { useHistory, type HistoryEntry } from '../../state/historyStore';
-import { selectActiveTab, useTabs, type ReaderTab } from '../../state/tabsStore';
+import { useTabs, type ReaderTab } from '../../state/tabsStore';
 import { radius, spacing, useAppTheme, useThemedStyles, type Palette } from '../../theme';
 import { BottomSheet } from '../Overlay';
 
@@ -42,7 +42,6 @@ function SwitcherBody({ onClose }: { onClose: () => void }) {
   const closeTab = useTabs((x) => x.closeTab);
   const closeAll = useTabs((x) => x.closeAll);
   const openBook = useTabs((x) => x.openBook);
-  const activeBookId = useTabs(selectActiveTab)?.bookId;
   const entries = useHistory((x) => x.entries);
   const removeEntry = useHistory((x) => x.remove);
   const clearHistory = useHistory((x) => x.clear);
@@ -58,10 +57,12 @@ function SwitcherBody({ onClose }: { onClose: () => void }) {
     return filterTabs(recent, query, categoryOf);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tabs, query, bookIndex]);
+  // `היסטוריה` = closed tabs only: a book that is open right now is never listed.
+  const closedEntries = useMemo(() => entries.filter((e) => !tabs.some((t) => t.bookId === e.bookId)), [entries, tabs]);
   const shownHistory = useMemo(
-    () => filterTabs(entries, query, categoryOf),
+    () => filterTabs(closedEntries, query, categoryOf),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [entries, query, bookIndex],
+    [closedEntries, query, bookIndex],
   );
   const [now] = useState(() => Date.now());
 
@@ -97,7 +98,7 @@ function SwitcherBody({ onClose }: { onClose: () => void }) {
   );
 
   const showCloseAll = segment === 'tabs' && tabs.length >= 2;
-  const showClear = segment === 'history' && entries.length > 0;
+  const showClear = segment === 'history' && closedEntries.length > 0;
 
   return (
     <View style={s.body}>
@@ -183,20 +184,19 @@ function SwitcherBody({ onClose }: { onClose: () => void }) {
           style={s.list}
           ListEmptyComponent={
             <Text style={s.empty} testID="history-empty">
-              {entries.length ? 'אין תוצאות מתאימות' : 'אין עדיין מקורות אחרונים'}
+              {closedEntries.length ? 'אין תוצאות מתאימות' : 'אין עדיין לשוניות שנסגרו'}
             </Text>
           }
           renderItem={({ item, index }) => {
-            const current = item === entries[0] && activeBookId === item.bookId;
             return (
               <ItemCard
                 s={s}
                 accent={c.accent}
-                active={current}
+                active={false}
                 title={item.bookTitle}
                 category={categoryOf(item)}
                 where={tabLocation(item.tocPath, 3)}
-                time={current ? 'נוכחי' : relativeTimeHe(item.ts, now)}
+                time={relativeTimeHe(item.ts, now)}
                 onPress={() => pickEntry(item)}
                 onRemove={() => removeEntry(item.bookId, item.line)}
                 cardId={`history-item-${index}`}

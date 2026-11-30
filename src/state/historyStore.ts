@@ -18,6 +18,8 @@ interface HistoryState {
   record: (source: { bookId: number; bookTitle: string; line: number; tocPath?: string | null }) => void;
   refine: (bookId: number, line: number, tocPath: string | null) => void;
   remove: (bookId: number, line: number) => void;
+  /** Drops every entry of a book (it is open again). */
+  forget: (bookId: number) => void;
   clear: () => void;
 }
 
@@ -32,6 +34,8 @@ export const useHistory = create<HistoryState>()(
           return next === s.entries ? s : { entries: next };
         }),
       remove: (bookId, line) => set((s) => ({ entries: removeEntry(s.entries, bookId, line) })),
+      forget: (bookId) =>
+        set((s) => (s.entries.some((e) => e.bookId === bookId) ? { entries: s.entries.filter((e) => e.bookId !== bookId) } : s)),
       clear: () => set({ entries: [] }),
     }),
     {

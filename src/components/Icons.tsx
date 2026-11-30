@@ -90,35 +90,36 @@ export function HistoryIcon({ color: colorProp, size = 20 }: { color?: string; s
   );
 }
 
-/** Simple house outline: "Home / Library root". */
+/**
+ * Simple house outline: "Home / Library root". The roof is two mirrored bars (translate + rotate, no directional
+ * borders): a rotated square with `borderStart` / `borderTop` flips with the layout direction and drew a "<" back
+ * chevron under RTL (Android).
+ */
 export function HomeIcon({ color: colorProp, size = 20 }: { color?: string; size?: number }) {
   const colors = useAppTheme();
   const color = colorProp ?? colors.textMuted;
-  const roof = size * 0.5;
+  const bar = { position: 'absolute' as const, top: size * 0.28 - 1, width: size, alignItems: 'center' as const };
+  const stroke = { width: size * 0.58, height: 2, borderRadius: 1, backgroundColor: color };
   return (
-    <View style={{ width: size, height: size, alignItems: 'center' }} accessibilityElementsHidden importantForAccessibility="no">
-      <View
-        style={{
-          marginTop: size * 0.08,
-          width: roof,
-          height: roof,
-          borderTopWidth: 2,
-          borderStartWidth: 2,
-          borderColor: color,
-          transform: [{ rotate: '45deg' }],
-        }}
-      />
+    <View style={{ width: size, height: size }} accessibilityElementsHidden importantForAccessibility="no" testID="home-icon">
+      <View style={bar}>
+        <View style={[stroke, { transform: [{ translateX: -size * 0.23 }, { rotate: '-38deg' }] }]} />
+      </View>
+      <View style={bar}>
+        <View style={[stroke, { transform: [{ translateX: size * 0.23 }, { rotate: '38deg' }] }]} />
+      </View>
       <View
         style={{
           position: 'absolute',
           bottom: size * 0.06,
+          alignSelf: 'center',
           width: size * 0.62,
-          height: size * 0.42,
+          height: size * 0.56,
           borderWidth: 2,
           borderTopWidth: 0,
           borderColor: color,
-          borderBottomStartRadius: 2,
-          borderBottomEndRadius: 2,
+          borderBottomLeftRadius: 2,
+          borderBottomRightRadius: 2,
         }}
       />
     </View>

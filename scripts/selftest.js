@@ -7121,10 +7121,15 @@ async function navHistoryTests() {
     assert.strictEqual(h.relativeTimeHe(1000, 1000), 'הרגע'); assert.strictEqual(h.relativeTimeHe(0, 5 * 60000), 'לפני 5 דק׳'); assert.strictEqual(h.relativeTimeHe(0, 86400000), 'אתמול');
     // wiring: tabs record opens, the store persists, the sheet has the Hebrew empty state
     const src = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
-    assert.ok(src('src/state/tabsStore.ts').includes('useHistory.getState().record(') && src('src/state/tabsStore.ts').includes('useHistory.getState().refine('));
+    const tabsSrc = src('src/state/tabsStore.ts');
+    assert.ok(tabsSrc.includes('history.record(') && tabsSrc.includes('useHistory.getState().forget(') && !tabsSrc.includes('useHistory.getState().refine('), 'history = closed tabs: recorded on close, forgotten on open');
+    assert.strictEqual((tabsSrc.match(/archiveClosed\(/g) || []).length, 5, 'closeTab / closeAll / closeOthers / closeToLeft archive the closed tabs');
+    const icons = src('src/components/Icons.tsx');
+    const homeIcon = icons.slice(icons.indexOf('export function HomeIcon'));
+    assert.ok(homeIcon.includes("rotate: '-38deg'") && homeIcon.includes("rotate: '38deg'") && !/border(Start|End|Top|Left|Right)Width/.test(homeIcon.replace('borderTopWidth: 0', '')), 'HomeIcon = mirrored roof bars + body, no directional-border chevron (the RTL back-arrow bug)');
     assert.ok(src('src/state/historyStore.ts').includes("name: 'kodeshread.history'"));
     const sheet = src('src/components/reader/TabSwitcher.tsx');
-    assert.ok(sheet.includes('אין עדיין מקורות אחרונים') && sheet.includes('openBook(') && sheet.includes('לשוניות פתוחות (') && sheet.includes("'היסטוריה'") && sheet.includes('נקה היסטוריה') && sheet.includes('סגור הכל'));
+    assert.ok(sheet.includes('אין עדיין לשוניות שנסגרו') && !sheet.includes('נוכחי') && sheet.includes('openBook(') && sheet.includes('לשוניות פתוחות (') && sheet.includes("'היסטוריה'") && sheet.includes('נקה היסטוריה') && sheet.includes('סגור הכל'));
     assert.ok(!sheet.includes('טאבים') && !sheet.includes('tabs-close-others') && !fs.existsSync(path.join(ROOT, 'src/components/reader/HistorySheet.tsx')), 'one unified sheet, "לשוניות" only');
     assert.deepStrictEqual(h.removeEntry([{ bookId: 1, line: 2 }, { bookId: 1, line: 3 }, { bookId: 2, line: 2 }], 1, 2).map((e) => `${e.bookId}:${e.line}`), ['1:3', '2:2'], 'removeEntry drops one entry only');
   });

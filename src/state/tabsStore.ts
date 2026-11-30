@@ -58,6 +58,14 @@ interface TabsState {
   updatePosition: (tabId: string, pos: { currentLineIndex: number; tocPath: string | null; lineOffset: number }) => void;
 }
 
+/** Closed tabs go to the top of `היסטוריה` (book + final reading location); the most recently used ends up first. */
+function archiveClosed(closed: ReaderTab[]) {
+  const history = useHistory.getState();
+  [...closed]
+    .sort((a, b) => (a.lastUsed ?? 0) - (b.lastUsed ?? 0))
+    .forEach((t) => history.record({ bookId: t.bookId, bookTitle: t.bookTitle, line: t.currentLineIndex, tocPath: t.tocPath }));
+}
+
 let nonce = 0;
 const newTabId = () => `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
@@ -94,34 +102,39 @@ export const useTabs = create<TabsState>()(
             ? null
             : { tabId, line, highlight: !!opts.highlight, highlightEnd: opts.highlightEnd, terms: opts.terms?.length ? opts.terms : undefined, nonce: ++nonce },
         });
-        const at = existing ?? { currentLineIndex: line, tocPath: null };
-        useHistory.getState().record({ bookId, bookTitle, line: keepPosition ? at.currentLineIndex : line, tocPath: keepPosition ? at.tocPath : null });
+        // `היסטוריה` holds closed tabs only: a book that is open again leaves it.
+        useHistory.getState().forget(bookId);
         return tabId;
       },
 
       activate: (tabId) => {
         set((s) => ({ activeTabId: tabId, tabs: s.tabs.map((t) => (t.tabId === tabId ? { ...t, lastUsed: Date.now() } : t)) }));
-        const t = get().tabs.find((x) => x.tabId === tabId);
-        if (t) useHistory.getState().record({ bookId: t.bookId, bookTitle: t.bookTitle, line: t.currentLineIndex, tocPath: t.tocPath });
       },
 
-      closeOthers: (tabId) =>
+      closeOthers: (tabId) => {
+        archiveClosed(get().tabs.filter((t) => t.tabId !== tabId));
         set((s) => {
           const keep = s.tabs.filter((t) => t.tabId === tabId);
           if (!keep.length) return s;
           return { tabs: keep, activeTabId: tabId, pendingJump: s.pendingJump?.tabId === tabId ? s.pendingJump : null };
-        }),
+        });
+      },
 
-      closeToLeft: (tabId) =>
+      closeToLeft: (tabId) => {
+        const all = get().tabs;
+        const i = all.findIndex((t) => t.tabId === tabId);
+        if (i >= 0) archiveClosed(all.slice(i + 1));
         set((s) => {
           const idx = s.tabs.findIndex((t) => t.tabId === tabId);
           if (idx < 0) return s;
           const tabs = s.tabs.slice(0, idx + 1);
           const activeTabId = tabs.some((t) => t.tabId === s.activeTabId) ? s.activeTabId : tabId;
           return { tabs, activeTabId, pendingJump: s.pendingJump && tabs.some((t) => t.tabId === s.pendingJump?.tabId) ? s.pendingJump : null };
-        }),
+        });
+      },
 
-      closeTab: (tabId) =>
+      closeTab: (tabId) => {
+        archiveClosed(get().tabs.filter((t) => t.tabId === tabId));
         set((s) => {
           const idx = s.tabs.findIndex((t) => t.tabId === tabId);
           if (idx < 0) return s;
@@ -129,9 +142,13 @@ export const useTabs = create<TabsState>()(
           let activeTabId = s.activeTabId;
           if (activeTabId === tabId) activeTabId = (tabs[idx] ?? tabs[idx - 1] ?? null)?.tabId ?? null;
           return { tabs, activeTabId, pendingJump: s.pendingJump?.tabId === tabId ? null : s.pendingJump };
-        }),
+        });
+      },
 
-      closeAll: () => set({ tabs: [], activeTabId: null, pendingJump: null }),
+      closeAll: () => {
+        archiveClosed(get().tabs);
+        set({ tabs: [], activeTabId: null, pendingJump: null });
+      },
 
       pruneTabs: (keep) =>
         set((s) => {
@@ -150,7 +167,6 @@ export const useTabs = create<TabsState>()(
         set((s) => {
           const t = s.tabs.find((x) => x.tabId === tabId);
           if (!t || (t.currentLineIndex === pos.currentLineIndex && t.tocPath === pos.tocPath && t.lineOffset === pos.lineOffset)) return s;
-          if (s.activeTabId === tabId) useHistory.getState().refine(t.bookId, pos.currentLineIndex, pos.tocPath);
           return { tabs: s.tabs.map((x) => (x.tabId === tabId ? { ...x, ...pos } : x)) };
         }),
     }),

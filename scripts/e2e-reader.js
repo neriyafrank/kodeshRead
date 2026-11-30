@@ -225,6 +225,8 @@ try {
     assert.strictEqual(await all('reader-back').count(), 0, 'the Reader header has no Back button');
     assert.strictEqual(await all('reader-history').count(), 0, 'no history button in the Reader header');
     assert.strictEqual(await tid('reader-home').getAttribute('aria-label'), 'דף הבית');
+    // The home icon is a clean house: two roof bars + a body, nothing chevron-like.
+    assert.strictEqual(await tid('home-icon').locator('xpath=./div').count(), 3, 'home icon = 2 roof bars + body (no back arrow)');
     const openHistory = async () => {
       await tid('tabs-counter').click();
       await tid('switcher-seg-history').click();
@@ -233,25 +235,53 @@ try {
       await page.keyboard.press('Escape');
       await page.waitForFunction(() => !document.querySelector('[data-testid="tabs-filter"]'));
     };
-    await openHistory();
     const histTitles = () => page.evaluate(() => [...document.querySelectorAll('[data-testid^="history-item-title-"]')].map((e) => e.innerText.trim()));
-    let ht = await histTitles();
-    assert.strictEqual(ht[0], 'תענית', 'history: most recent source first');
-    assert.ok(ht.includes('במדבר') && ht.includes('שבת'), `history lists earlier sources: ${ht}`);
+    const openTitles = () => tabsInStore();
+    // Open tabs are NOT history: with 5 open tabs and nothing closed yet it is empty (no `נוכחי` badge anywhere).
+    await openHistory();
+    assert.deepStrictEqual(await histTitles(), [], 'history lists closed tabs only: open tabs never appear');
+    assert.strictEqual(await tid('history-empty').innerText(), 'אין עדיין לשוניות שנסגרו');
+    assert.strictEqual(await page.getByText('נוכחי').count(), 0, 'no נוכחי badge');
+    // Close two tabs with ×: they move into history (last closed first).
+    await tid('switcher-seg-tabs').click();
+    for (const title of ['במדבר', 'בראשית']) {
+      await page.locator(`[data-testid^="tab-card-close-"][aria-label="סגור ${title}"]`).click();
+      await page.waitForFunction((n) => !JSON.parse(localStorage.getItem('kodeshread.tabs')).state.tabs.some((x) => x.bookTitle === n), title);
+    }
+    assert.ok(!(await openTitles()).includes('במדבר') && !(await openTitles()).includes('בראשית'));
+    await tid('switcher-seg-history').click();
+    assert.deepStrictEqual((await histTitles()).slice(0, 2), ['בראשית', 'במדבר'], 'closed tabs appear in history, last closed first');
+    assert.ok(!(await histTitles()).some((x) => ['תענית', 'שבת', 'ראש השנה'].includes(x)), 'still-open tabs stay out of history');
     await tid('tabs-filter').fill('במד');
     await page.waitForFunction(() => document.querySelectorAll('[data-testid^="history-item-title-"]').length === 1);
     assert.deepStrictEqual(await histTitles(), ['במדבר'], 'the filter works on history');
-    await tid('tabs-filter').fill('');
-    await page.locator('[data-testid^="history-item-title-"]', { hasText: 'שבת' }).first().click();
+    // Tap = reopen as an open tab and leave history.
+    await page.locator('[data-testid^="history-item-title-"]', { hasText: 'במדבר' }).first().click();
     await page.waitForFunction(() => !document.querySelector('[data-testid="tabs-filter"]'));
-    await page.waitForFunction(() => (document.querySelector('[data-testid^="tab-"][aria-selected="true"]')?.innerText || '').startsWith('שבת'), null, { timeout: 20000 });
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('kodeshread.tabs')).state.tabs.some((x) => x.bookTitle === 'במדבר'));
     await openHistory();
-    assert.strictEqual((await histTitles())[0], 'שבת', 'history: the re-opened source moves to the top');
-    const nHist = (await histTitles()).length;
-    await page.locator('[data-testid^="history-item-remove-"]').last().click();
-    await page.waitForFunction((n) => document.querySelectorAll('[data-testid^="history-item-title-"]').length === n - 1, nHist);
-    step('היסטוריה: unified sheet segment; filter, tap jumps back, × removes one entry');
+    assert.deepStrictEqual(await histTitles(), ['בראשית'], 'a reopened tab leaves history');
+    // × removes just that entry.
+    await page.locator('[data-testid^="history-item-remove-"]').first().click();
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid^="history-item-title-"]').length === 0);
+    step('היסטוריה: closed tabs only (× on a tab files it, tap reopens it as a tab, × on an entry deletes it); filter works; no נוכחי');
     await closeSheet();
+    // סגור הכל files every tab; reopen one from history, then restore the rest through Quick Jump.
+    await tid('tabs-counter').click();
+    await tid('tabs-close-all').click();
+    await tid('tabs-close-all-confirm').click();
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('kodeshread.tabs')).state.tabs.length === 0);
+    const hist = await page.evaluate(() => JSON.parse(localStorage.getItem('kodeshread.history')).state.entries.map((e) => e.bookTitle));
+    assert.ok(['תענית', 'שבת', 'ראש השנה', 'במדבר'].every((x) => hist.includes(x)) && !hist.includes('בראשית'), `סגור הכל files all closed tabs in history: ${hist}`);
+    step('היסטוריה: סגור הכל moves every open tab into history');
+    // Re-open the tabs the rest of the run expects.
+    for (const [q, title] of [['שבת', 'שבת'], ['ראש השנה', 'ראש השנה'], ['במדבר כז טו', 'במדבר'], ['בראשית א', 'בראשית'], ['תענית ב.', 'תענית']]) {
+      await readerHome();
+      await tid('quick-jump-input').fill(q);
+      await page.waitForFunction((x) => [...document.querySelectorAll('[data-testid="quick-jump-result"]')].some((e) => e.innerText.startsWith(x)), title, { timeout: 20000 });
+      await page.locator('[data-testid="quick-jump-result"]', { hasText: title }).first().click();
+      await page.waitForFunction((x) => (document.querySelector('[data-testid^="tab-"][aria-selected="true"]')?.innerText || '').startsWith(x), title, { timeout: 20000 });
+    }
     // Re-activate the last book so the switcher expectations below are unchanged.
     await page.locator('[data-testid^="tab-"][aria-selected]', { hasText: 'תענית' }).last().click();
 
