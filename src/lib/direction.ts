@@ -43,6 +43,12 @@ export const alignRight = (Platform.OS === 'web' ? { textAlign: 'right', writing
   writingDirection: 'rtl';
 };
 
+/** Text flush with the END edge (physical LEFT in RTL): the mirror of alignRight, same platform rules. */
+export const alignEnd = (Platform.OS === 'web' ? { textAlign: 'left', writingDirection: 'rtl' } : { textAlign: 'right', writingDirection: 'rtl' }) as {
+  textAlign: 'left' | 'right';
+  writingDirection: 'rtl';
+};
+
 /**
  * Hebrew <TextInput> text (and placeholder) flush right, on every platform.
  *

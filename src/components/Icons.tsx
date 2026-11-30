@@ -125,3 +125,22 @@ export function HomeIcon({ color: colorProp, size = 20 }: { color?: string; size
     </View>
   );
 }
+
+/**
+ * Fold / unfold chevron (down = collapsed, up = expanded), two strokes meeting at a point, mirrored
+ * with symmetric translations only so it looks the same in LTR and RTL (see HomeIcon).
+ */
+export function ChevronIcon({ up, color: colorProp, size = 18 }: { up?: boolean; color?: string; size?: number }) {
+  const colors = useAppTheme();
+  const color = colorProp ?? colors.textMuted;
+  const len = size * 0.5;
+  const stroke = { position: 'absolute' as const, top: size / 2 - 1, start: (size - len) / 2, width: len, height: 2, borderRadius: 1, backgroundColor: color };
+  const dy = size * 0.08;
+  const a = up ? 40 : -40;
+  return (
+    <View style={{ width: size, height: size }} accessibilityElementsHidden importantForAccessibility="no" testID={up ? 'chevron-up' : 'chevron-down'}>
+      <View style={[stroke, { transform: [{ translateX: -len * 0.36 }, { translateY: up ? dy : -dy }, { rotate: `${a}deg` }] }]} />
+      <View style={[stroke, { transform: [{ translateX: len * 0.36 }, { translateY: up ? dy : -dy }, { rotate: `${-a}deg` }] }]} />
+    </View>
+  );
+}

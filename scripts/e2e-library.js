@@ -1023,22 +1023,33 @@ try {
     for (const id of ['daily-loc-il', 'daily-loc-diaspora']) assert.strictEqual(await tid(id).count(), 0, `${id} is gone`);
     assert.ok(!(await last('library-daily').innerText()).includes('חו"ל') && !(await last('library-daily').innerText()).includes('ארץ ישראל'), 'no location chips in the bar');
     assert.strictEqual((await last('daily-title-parasha').innerText()).trim(), 'בהעלותך · שני');
-    // Two lines per card: the study label + the title. The old third reference line (במדבר ח' ט"ו) is gone.
-    const parashaCard = (await last('daily-item-parasha').innerText()).trim().split('\n').map((x) => x.trim()).filter(Boolean);
-    assert.strictEqual(parashaCard.length, 2, `parasha card has 2 lines: ${parashaCard.join(' | ')}`);
+    // One compact single-line row per study cycle (muted label + gold reference); header = "לימוד יומי · <date>" on one line.
+    const rowBoxes = await page.evaluate(() =>
+      ['parasha', 'dafYomi', 'mishna', 'rambam1', 'rambam3'].map((k) => {
+        const row = [...document.querySelectorAll(`[data-testid="daily-item-${k}"]`)].pop();
+        const t = [...document.querySelectorAll(`[data-testid="daily-title-${k}"]`)].pop();
+        const lh = parseFloat(getComputedStyle(t).lineHeight) || parseFloat(getComputedStyle(t).fontSize) * 1.3;
+        return { k, rowH: row.getBoundingClientRect().height, titleLines: Math.round(t.getBoundingClientRect().height / lh) };
+      }),
+    );
+    assert.ok(rowBoxes.every((r) => r.rowH <= 56 && r.titleLines <= 1), `single-line rows: ${JSON.stringify(rowBoxes)}`);
+    const headText = (await last('library-daily-toggle').innerText()).replace(/\s+/g, ' ');
+    assert.ok(/לימוד יומי · ט' בסיון תשפ"ו/.test(headText), `header on one line: ${headText}`);
     assert.ok(!(await last('daily-item-parasha').innerText()).includes('במדבר ח\' ט"ו'), 'no redundant reference line');
+    const labels = await page.evaluate(() => ['rambam1', 'rambam3'].map((k) => [...document.querySelectorAll(`[data-testid="daily-item-${k}"]`)].pop().innerText));
+    assert.ok(labels[0].includes('רמב"ם · פרק') && labels[1].includes('רמב"ם · 3 פרקים'), `short Rambam labels: ${labels.join(' | ')}`);
     for (const key of ['dafYomi', 'mishna', 'rambam1', 'rambam3']) {
       assert.ok((await last(`daily-item-${key}`).innerText()).includes('לא נמצא בספרייה'), `${key} greyed (not in the sample)`);
     }
     const align = await page.evaluate(() =>
-      ['daily-hebrew-date', 'daily-title-parasha', 'daily-title-dafYomi'].map((id) => {
+      ['daily-hebrew-date'].map((id) => {
         const el = [...document.querySelectorAll(`[data-testid="${id}"]`)].pop();
         const r = document.createRange();
         r.selectNodeContents(el);
         return { id, align: getComputedStyle(el).textAlign, gap: el.getBoundingClientRect().right - r.getBoundingClientRect().right };
       }),
     );
-    assert.ok(align.every((a) => a.align === 'right' && a.gap <= 2), `right-aligned: ${JSON.stringify(align)}`);
+    assert.ok(align.every((a) => a.gap <= 2), `date text box tight: ${JSON.stringify(align)}`);
     await shot('daily-library');
     // A device outside Israel is the Diaspora (it read Shavuot on Shabbat, so this week is still נשא); an unknown zone falls back to Israel.
     const withZone = async (tz) => {

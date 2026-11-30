@@ -7710,6 +7710,9 @@ async function torahStudyTests() {
     assert.strictEqual(s.dateKey, '2026-11-23');
     assert.strictEqual(s.hebrewDate, 'י"ג בכסלו תשפ"ז');
     assert.strictEqual(s.weekday, 1);
+    // Compact single-line rows: short Rambam labels so they never crowd a long book title.
+    assert.strictEqual(s.items.find((i) => i.key === 'rambam1').label, 'רמב"ם · פרק');
+    assert.strictEqual(s.items.find((i) => i.key === 'rambam3').label, 'רמב"ם · 3 פרקים');
     const by = Object.fromEntries(s.items.map((i) => [i.key, i]));
     assert.deepStrictEqual(Object.keys(by), ['parasha', 'dafYomi', 'mishna', 'rambam1', 'rambam3']);
     assert.strictEqual(by.parasha.title, 'וישלח · שני');

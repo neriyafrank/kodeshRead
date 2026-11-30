@@ -395,8 +395,8 @@ function computeDailyLearning(date, opts) {
   add(() => parashaItem(d, hd, il));
   add(() => dafYomiItem(d));
   add(() => mishnaItem(d));
-  add(() => rambamItem('rambam1', 'רמב"ם יומי – פרק אחד', [dailyRambam1(d)]));
-  add(() => rambamItem('rambam3', 'רמב"ם יומי – 3 פרקים', dailyRambam3(d)));
+  add(() => rambamItem('rambam1', 'רמב"ם · פרק', [dailyRambam1(d)]));
+  add(() => rambamItem('rambam3', 'רמב"ם · 3 פרקים', dailyRambam3(d)));
   return {
     date: d,
     dateKey: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`,
