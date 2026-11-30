@@ -7173,7 +7173,11 @@ async function navHistoryTests() {
     assert.deepStrictEqual(ob.COPY.welcome.badges, ['ללא פרסומות', 'עבודה מלאה באופליין', 'לימוד יומי']);
     assert.strictEqual(ob.COPY.study.title, 'לומדים מהר ובנוחות');
     assert.deepStrictEqual(ob.COPY.study.features.map((f) => f.title), ['קפיצה מהירה בקיצורים', 'מפרשים לצד הטקסט', 'לשוניות ולימוד יומי']);
-    assert.ok(ob.COPY.study.features[0].body.includes('"רמב"ם מלכים ז"') && ob.COPY.study.features[0].body.includes('"שבת ב:"'));
+    assert.deepStrictEqual(ob.COPY.study.features.map((f) => f.body), [
+      'מקלידים "רמב"ם מלכים ז" או "שבת ב:" ופותחים ישר את המקור המדויק.',
+      'לחיצה על פסוק או קטע פותחת את רש"י, תוספות ואת שאר המפרשים.',
+      'לומדים בכמה ספרים במקביל, חוזרים ללשוניות שנסגרו, ופותחים דף יומי ורמב"ם יומי ישר ממסך הבית.',
+    ]);
     assert.strictEqual(ob.COPY.action.title, 'בוחרים ספרייה ומתחילים ללמוד');
     assert.strictEqual(ob.COPY.action.coreLabel, 'הורד ספריית יסוד');
     assert.strictEqual(ob.COPY.action.fullLabel, 'הורד ספרייה מלאה');
@@ -7215,6 +7219,40 @@ async function navHistoryTests() {
     assert.ok(about.includes("nav.open('/onboarding')") && about.includes('testID="about-open-onboarding"') && about.includes('מדריך פתיחה'), 'About re-opens the onboarding');
     // e2e suites: the gate is switched off globally; the library suite covers the screens and both downloads
     assert.ok(src('scripts/e2e-library.js').includes('__KODESHREAD_SKIP_ONBOARDING__ = true') && src('scripts/e2e-library.js').includes('onboarding-download-full'));
+  });
+  await check('completion notification: dedicated HIGH channel + own id, tap intent + autoCancel, permission guard, fires only after a successful install', () => {
+    const src = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+    const dir = 'modules/streaming-download/android/src/main/java/expo/modules/streamingdownload/';
+    const kt = src(dir + 'CompletionNotification.kt');
+    const prog = src(dir + 'StreamingNotification.kt');
+    // dedicated channel, high importance, never the silent progress channel
+    const chan = /CHANNEL_ID = "([^"]+)"/.exec(kt)[1];
+    assert.strictEqual(chan, 'library_download_complete');
+    assert.notStrictEqual(chan, /CHANNEL_ID = "([^"]+)"/.exec(prog)[1], 'not the progress channel');
+    assert.ok(kt.includes('CHANNEL_NAME = "סיום הורדת ספרייה"') && kt.includes('NotificationManager.IMPORTANCE_HIGH') && !kt.includes('IMPORTANCE_LOW'));
+    // distinct ids (progress 0x4B53, import 0x4B52)
+    const ids = [kt, prog, src('modules/import-foreground-service/android/src/main/java/expo/modules/importforegroundservice/ImportNotification.kt')].map((t) => /NOTIFICATION_ID = (0x[0-9A-Fa-f]+)/.exec(t)[1]);
+    assert.strictEqual(new Set(ids).size, 3, `three distinct notification ids: ${ids}`);
+    assert.ok(!/stopForeground|cancel\(/.test(kt), 'completion never cancels notifications');
+    // copy per tier
+    assert.ok(kt.includes('TITLE = "הורדת הספרייה הושלמה"') && kt.includes('"core" -> "ספריית היסוד מוכנה ללימוד גם בלי אינטרנט."') && kt.includes('"full" -> "הספרייה המלאה מוכנה ללימוד גם בלי אינטרנט."') && kt.includes('else -> "הספרייה מוכנה ללימוד גם בלי אינטרנט."'));
+    // tap + autoCancel
+    assert.ok(kt.includes('.setAutoCancel(true)') && kt.includes('getLaunchIntentForPackage(context.packageName)') && kt.includes('PendingIntent.getActivity(') && kt.includes('PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE') && kt.includes('.setContentIntent('));
+    assert.ok(kt.includes('.setSmallIcon(android.R.drawable.'), 'small icon');
+    // Android 13+ permission guard, never throws
+    assert.ok(kt.includes('Manifest.permission.POST_NOTIFICATIONS') && kt.includes('checkSelfPermission') && kt.includes('catch (e: SecurityException)') && kt.includes('catch (e: Exception)'));
+    // native bridge + plugin conventions (permission already declared by withStreamingDownload)
+    assert.ok(src(dir + 'StreamingDownloadModule.kt').includes('Function("notifyLibraryComplete")') && src(dir + 'StreamingDownloadModule.kt').includes('CompletionNotification.show('));
+    assert.ok(require('../plugins/withStreamingDownload').PERMISSIONS.includes('android.permission.POST_NOTIFICATIONS'));
+    // fires on success only: after runCloudFlow (install + swap) returned; the cancel / failure paths throw before it
+    const act = src('src/services/libraryActions.ts');
+    const dl = act.slice(act.indexOf('downloadCloud: ('), act.indexOf('buildCoreFromDevice'));
+    assert.ok(dl.indexOf('await runCloudFlow(') > 0 && dl.indexOf('notifyLibraryDownloadComplete(') > dl.indexOf('await runCloudFlow('), 'notification after the install flow resolved');
+    assert.strictEqual((act.match(/notifyLibraryDownloadComplete\(/g) || []).length, 1, 'one call site');
+    assert.ok(dl.includes("plan === 'core' ? 'core' : 'full'"), 'tier-matched text');
+    const cl = src('src/services/cloudLibrary.ts');
+    assert.ok(!cl.includes('notifyLibraryDownloadComplete'), 'never from the cancel / failure paths');
+    assert.ok(src('src/services/streamingDownload.ts').includes('notifyLibraryComplete?(tier: string)'));
   });
   await check('about: attribution points at the repository the cloud library is built from; entry points and required sections', () => {
     const src = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');

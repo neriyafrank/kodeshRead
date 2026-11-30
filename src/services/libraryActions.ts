@@ -26,7 +26,7 @@ import { libraryState, STAGE_TITLES, type Plan } from '../../shared/libraryRelea
 import { formatBytes, type CloudManifest } from '../../shared/multipart';
 import { discardCloudDownload, isPreviewCloudDownload, runCloudFlow } from './cloudLibrary';
 import { defaultManifestUrl, downloadAndStageCore, fetchReleaseInfo, type ReleaseInfo } from './coreLibrary';
-import { hasStreamingDownloads } from './streamingDownload';
+import { hasStreamingDownloads, notifyLibraryDownloadComplete } from './streamingDownload';
 import { startJobService } from './jobService';
 import {
   buildCoreFromFolder,
@@ -286,6 +286,8 @@ export function useLibraryActions() {
                 useLibrarySettings.getState().setInstalledCloud(version, kind === 'core' && manifest.extended ? 'core' : 'full');
               },
             });
+            // Installed and reopened: only now tell the user (heads-up), so a tap opens a ready library. Not reached on cancel / failure.
+            notifyLibraryDownloadComplete(plan === 'core' ? 'core' : 'full');
             const title = STAGE_TITLES[plan === 'extended' ? 'extended' : plan === 'core' ? 'core' : 'full'];
             return `ספריית הליבה הותקנה מהענן — ${title} (גרסה ${manifest.version}): ${books.toLocaleString('he-IL')} ספרים`;
           },

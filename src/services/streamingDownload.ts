@@ -27,6 +27,7 @@ interface NativeStreamingDownload {
   start(specJson: string): Promise<string>;
   cancel(id: string): Promise<boolean>;
   isNetworkAvailable(): boolean;
+  notifyLibraryComplete?(tier: string): boolean;
   activeDownloads(): string;
   addListener(event: 'onStreamProgress', listener: (e: StreamProgressEvent) => void): { remove(): void };
 }
@@ -55,6 +56,18 @@ function activeStreamPaths(): string[] {
   if (!native) return [];
   const v = JSON.parse(native.activeDownloads()) as unknown;
   return Array.isArray(v) ? v.map(String) : [];
+}
+
+/**
+ * Heads-up "הורדת הספרייה הושלמה" (native, own HIGH-importance channel + id; modules/.../CompletionNotification.kt). Call it ONLY
+ * after the downloaded library was installed successfully; never on cancel / failure. No-op without the module; never throws.
+ */
+export function notifyLibraryDownloadComplete(tier: 'core' | 'full' | null): void {
+  try {
+    native?.notifyLibraryComplete?.(tier ?? '');
+  } catch (e) {
+    console.warn('completion notification failed', e);
+  }
 }
 
 let askedNotifications = false;

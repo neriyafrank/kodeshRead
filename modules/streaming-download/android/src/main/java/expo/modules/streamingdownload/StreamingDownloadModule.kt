@@ -21,6 +21,8 @@ import java.util.concurrent.Executors
  *   cancel(id) -> boolean               aborts the HTTP stream; the job deletes `<dest>.tmp` and resolves "cancelled"
  *   activeDownloads() -> JSON           absolute paths owned by running streams (dest + `<dest>.tmp`): the startup
  *                                       cleanup of orphaned temp files never touches them
+ *   notifyLibraryComplete(tier) -> boolean  heads-up completion notification (CompletionNotification.kt); JS calls it after the
+ *                                       library was installed, never on cancel / failure
  *   isNetworkAvailable()
  *   event onStreamProgress              { id, phase, bytesDownloaded, totalBytes, bytesWritten, expectedBytes,
  *                                         sourceIndex, sourceCount, attempt, delayMs, reason }, every ~200 ms
@@ -86,6 +88,12 @@ class StreamingDownloadModule : Module() {
 
     Function("activeDownloads") {
       JSONArray(StreamingJobs.activePaths()).toString()
+    }
+
+    // Success path only (after the DB swap): the heads-up "הורדת הספרייה הושלמה" notification. tier = "core" | "full" | "".
+    Function("notifyLibraryComplete") { tier: String ->
+      val ctx = context
+      ctx != null && CompletionNotification.show(ctx, tier.ifEmpty { null })
     }
 
     Function("isNetworkAvailable") {
