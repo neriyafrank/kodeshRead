@@ -44,6 +44,27 @@ export function BookIcon({ size = 16 }: { size?: number }) {
   );
 }
 
+/**
+ * Page with text lines over a divider and a shorter commentary block below ("commentary beside the text").
+ * 2px strokes like SearchIcon / HistoryIcon; symmetric, no directional borders (identical in LTR / RTL).
+ */
+export function CommentaryIcon({ color: colorProp, size = 20 }: { color?: string; size?: number }) {
+  const colors = useAppTheme();
+  const color = colorProp ?? colors.accent;
+  const w = Math.round(size * 0.86);
+  const line = (top: number, width: number) => ({ position: 'absolute' as const, top, start: Math.round((w - 4 - width) / 2), width, height: 2, borderRadius: 1, backgroundColor: color });
+  return (
+    <View style={{ width: size, height: size, alignItems: 'center' }} accessibilityElementsHidden importantForAccessibility="no" testID="commentary-icon">
+      <View style={{ width: w, height: size, borderRadius: 3, borderWidth: 2, borderColor: color }}>
+        <View style={line(size * 0.14, w * 0.62)} />
+        <View style={line(size * 0.3, w * 0.62)} />
+        <View style={[line(size * 0.46, w - 4), { height: 1.5 }]} />
+        <View style={line(size * 0.6, w * 0.4)} />
+      </View>
+    </View>
+  );
+}
+
 /** Three slider tracks with knobs: "tools / display options". */
 export function SlidersIcon({ color: colorProp, size = 20 }: { color?: string; size?: number }) {
   const colors = useAppTheme();

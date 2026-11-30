@@ -4,7 +4,10 @@
  * library exists); re-openable from About ("מדריך פתיחה"). Every way out marks it seen and goes Home (`nav.goHome`).
  *
  * The pager is a horizontal ScrollView laid out LTR with its pages reversed (see lib/direction.ts): page 1 sits at the
- * RIGHT, so swiping right-to-left advances, like every other RTL pager.
+ * RIGHT, so swiping right-to-left advances, like every other RTL pager. The pager's `direction: 'ltr'` cascades to every
+ * descendant (Yoga + text alignment resolve against the node's layout direction), so each page re-asserts `direction: 'rtl'`
+ * (`Page`): without it the feature rows put the icon on the LEFT and `alignRight` text (native `'left'`, END of an RTL
+ * paragraph) landed on the physical left.
  */
 import { Stack } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -14,7 +17,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { libraryAction, libraryState } from '../../shared/libraryRelease';
 import { formatBytes, planPackages } from '../../shared/multipart';
 import { COPY, hasAnyLibrary, onboardingPlans, SCREEN_COUNT } from '../../shared/onboarding';
-import { BookIcon, HistoryIcon, SearchIcon } from '../components/Icons';
+import { CommentaryIcon, HistoryIcon, SearchIcon } from '../components/Icons';
 import { confirmAnyway, useCloudManifest } from '../components/library/CloudLibraryCard';
 import { useLibrary } from '../db/LibraryContext';
 import { isWeb } from '../db/library';
@@ -121,7 +124,7 @@ export default function OnboardingScreen() {
 function Page({ width, children, testID }: { width: number; children: React.ReactNode; testID: string }) {
   const s = useThemedStyles(createStyles);
   return (
-    <ScrollView style={{ width }} contentContainerStyle={s.pageContent} showsVerticalScrollIndicator={false} testID={testID}>
+    <ScrollView style={[{ width }, nativeDir('rtl')]} contentContainerStyle={[s.pageContent, nativeDir('rtl')]} showsVerticalScrollIndicator={false} testID={testID}>
       {children}
     </ScrollView>
   );
@@ -152,7 +155,7 @@ function WelcomePage() {
 function FeatureIcon({ id }: { id: 'jump' | 'commentary' | 'tabs' }) {
   const c = useAppTheme();
   if (id === 'jump') return <SearchIcon color={c.accent} size={22} />;
-  if (id === 'commentary') return <BookIcon size={22} />;
+  if (id === 'commentary') return <CommentaryIcon color={c.accent} size={22} />;
   return <HistoryIcon color={c.accent} size={22} />;
 }
 
