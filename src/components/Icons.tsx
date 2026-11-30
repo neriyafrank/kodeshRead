@@ -89,3 +89,38 @@ export function HistoryIcon({ color: colorProp, size = 20 }: { color?: string; s
     </View>
   );
 }
+
+/** Simple house outline: "Home / Library root". */
+export function HomeIcon({ color: colorProp, size = 20 }: { color?: string; size?: number }) {
+  const colors = useAppTheme();
+  const color = colorProp ?? colors.textMuted;
+  const roof = size * 0.5;
+  return (
+    <View style={{ width: size, height: size, alignItems: 'center' }} accessibilityElementsHidden importantForAccessibility="no">
+      <View
+        style={{
+          marginTop: size * 0.08,
+          width: roof,
+          height: roof,
+          borderTopWidth: 2,
+          borderStartWidth: 2,
+          borderColor: color,
+          transform: [{ rotate: '45deg' }],
+        }}
+      />
+      <View
+        style={{
+          position: 'absolute',
+          bottom: size * 0.06,
+          width: size * 0.62,
+          height: size * 0.42,
+          borderWidth: 2,
+          borderTopWidth: 0,
+          borderColor: color,
+          borderBottomStartRadius: 2,
+          borderBottomEndRadius: 2,
+        }}
+      />
+    </View>
+  );
+}

@@ -3,7 +3,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 
-import { recordSource, refineTop, sanitize } from '../../shared/readingHistory';
+import { recordSource, refineTop, removeEntry, sanitize } from '../../shared/readingHistory';
 
 export interface HistoryEntry {
   bookId: number;
@@ -17,6 +17,7 @@ interface HistoryState {
   entries: HistoryEntry[];
   record: (source: { bookId: number; bookTitle: string; line: number; tocPath?: string | null }) => void;
   refine: (bookId: number, line: number, tocPath: string | null) => void;
+  remove: (bookId: number, line: number) => void;
   clear: () => void;
 }
 
@@ -30,6 +31,7 @@ export const useHistory = create<HistoryState>()(
           const next = refineTop(s.entries, bookId, line, tocPath);
           return next === s.entries ? s : { entries: next };
         }),
+      remove: (bookId, line) => set((s) => ({ entries: removeEntry(s.entries, bookId, line) })),
       clear: () => set({ entries: [] }),
     }),
     {

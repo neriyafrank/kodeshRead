@@ -2,15 +2,18 @@
  * All-tabs switcher: every open tab as a card (book, exact location, folder badge, ✕), most
  * recently used first, with an instant filter that understands abbreviations and other spellings
  * (shared/tabs.js filterTabs -> hebrewTorahDict: "רמב\"ם שבת", "שו\"ע או\"ח", "ב\"ק").
- * Header actions: close the other tabs, close all (asks for a second tap to confirm).
+ * The same sheet has a second segment, `היסטוריה` (recent sources, shared/readingHistory.js); the filter works on
+ * whichever segment is shown. Ghost actions: `סגור הכל` (2+ tabs) / `נקה היסטוריה` (non-empty), both ask for a second tap.
  */
 import { useMemo, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
+import { relativeTimeHe } from '../../../shared/readingHistory';
 import { filterTabs, tabLocation } from '../../../shared/tabs';
 import { useLibrary } from '../../db/LibraryContext';
 import { alignRight, inputAlignRight } from '../../lib/direction';
-import { useTabs, type ReaderTab } from '../../state/tabsStore';
+import { useHistory, type HistoryEntry } from '../../state/historyStore';
+import { selectActiveTab, useTabs, type ReaderTab } from '../../state/tabsStore';
 import { radius, spacing, useAppTheme, useThemedStyles, type Palette } from '../../theme';
 import { BottomSheet } from '../Overlay';
 
@@ -27,6 +30,8 @@ export function TabSwitcher({ visible, onClose }: Props) {
   );
 }
 
+type Segment = 'tabs' | 'history';
+
 function SwitcherBody({ onClose }: { onClose: () => void }) {
   const c = useAppTheme();
   const s = useThemedStyles(createStyles);
@@ -35,56 +40,76 @@ function SwitcherBody({ onClose }: { onClose: () => void }) {
   const activeTabId = useTabs((x) => x.activeTabId);
   const activate = useTabs((x) => x.activate);
   const closeTab = useTabs((x) => x.closeTab);
-  const closeOthers = useTabs((x) => x.closeOthers);
   const closeAll = useTabs((x) => x.closeAll);
+  const openBook = useTabs((x) => x.openBook);
+  const activeBookId = useTabs(selectActiveTab)?.bookId;
+  const entries = useHistory((x) => x.entries);
+  const removeEntry = useHistory((x) => x.remove);
+  const clearHistory = useHistory((x) => x.clear);
+  const [segment, setSegment] = useState<Segment>('tabs');
   const [query, setQuery] = useState('');
   const [confirmAll, setConfirmAll] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
 
-  const categoryOf = (t: ReaderTab) => bookIndex.books.get(t.bookId)?.categoryPath;
-  const shown = useMemo(() => {
+  const categoryOf = (t: { bookId: number }) => bookIndex.books.get(t.bookId)?.categoryPath;
+  const shownTabs = useMemo(() => {
     // Most recently used first (stable for tabs never activated since this feature).
     const recent = tabs.map((t, i) => ({ t, i })).sort((a, b) => (b.t.lastUsed ?? 0) - (a.t.lastUsed ?? 0) || b.i - a.i).map((x) => x.t);
     return filterTabs(recent, query, categoryOf);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tabs, query, bookIndex]);
+  const shownHistory = useMemo(
+    () => filterTabs(entries, query, categoryOf),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [entries, query, bookIndex],
+  );
+  const [now] = useState(() => Date.now());
 
-  const pick = (t: ReaderTab) => {
+  const resetConfirms = () => {
+    setConfirmAll(false);
+    setConfirmClear(false);
+  };
+  const switchTo = (next: Segment) => {
+    setSegment(next);
+    resetConfirms();
+  };
+  const pickTab = (t: ReaderTab) => {
     activate(t.tabId);
     onClose();
   };
+  const pickEntry = (e: HistoryEntry) => {
+    onClose();
+    openBook({ bookId: e.bookId, bookTitle: e.bookTitle }, { line: e.line, highlight: true });
+  };
+
+  const segBtn = (key: Segment, label: string, testID: string) => (
+    <Pressable
+      onPress={() => switchTo(key)}
+      style={[s.seg, segment === key && s.segActive]}
+      accessibilityRole="tab"
+      accessibilityState={{ selected: segment === key }}
+      testID={testID}
+    >
+      <Text style={[s.segText, segment === key && s.segTextActive]} numberOfLines={1}>
+        {label}
+      </Text>
+    </Pressable>
+  );
+
+  const showCloseAll = segment === 'tabs' && tabs.length >= 2;
+  const showClear = segment === 'history' && entries.length > 0;
 
   return (
     <View style={s.body}>
-      <View style={s.header}>
-        <Text style={s.title}>לשוניות פתוחות · {tabs.length}</Text>
-        <Pressable
-          onPress={() => activeTabId && closeOthers(activeTabId)}
-          disabled={tabs.length < 2 || !activeTabId}
-          style={({ pressed }) => [s.headerBtn, (tabs.length < 2 || !activeTabId) && s.disabled, pressed && s.pressed]}
-          accessibilityRole="button"
-          testID="tabs-close-others"
-        >
-          <Text style={s.headerBtnText}>סגור טאבים אחרים</Text>
-        </Pressable>
-        <Pressable
-          onPress={() => {
-            if (!confirmAll) return setConfirmAll(true);
-            closeAll();
-            onClose();
-          }}
-          disabled={!tabs.length}
-          style={({ pressed }) => [s.headerBtn, confirmAll && s.danger, !tabs.length && s.disabled, pressed && s.pressed]}
-          accessibilityRole="button"
-          testID={confirmAll ? 'tabs-close-all-confirm' : 'tabs-close-all'}
-        >
-          <Text style={[s.headerBtnText, confirmAll && s.dangerText]}>{confirmAll ? 'לאשר סגירת הכל?' : 'סגור הכל'}</Text>
-        </Pressable>
+      <View style={s.segments} accessibilityRole="tablist">
+        {segBtn('tabs', `לשוניות פתוחות (${tabs.length})`, 'switcher-seg-tabs')}
+        {segBtn('history', 'היסטוריה', 'switcher-seg-history')}
       </View>
       <TextInput
         value={query}
         onChangeText={(v) => {
           setQuery(v);
-          setConfirmAll(false);
+          resetConfirms();
         }}
         placeholder='סינון: שם ספר או קיצור (רמב"ם, שו"ע או"ח)…'
         placeholderTextColor={c.textMuted}
@@ -93,55 +118,156 @@ function SwitcherBody({ onClose }: { onClose: () => void }) {
         autoCapitalize="none"
         testID="tabs-filter"
       />
-      <FlatList
-        data={shown}
-        keyExtractor={(t) => t.tabId}
-        keyboardShouldPersistTaps="handled"
-        style={s.list}
-        ListEmptyComponent={<Text style={s.empty}>{tabs.length ? 'אין לשוניות מתאימות' : 'אין לשוניות פתוחות'}</Text>}
-        renderItem={({ item }) => {
-          const active = item.tabId === activeTabId;
-          const where = tabLocation(item.tocPath, 3);
-          const cat = categoryOf(item);
-          return (
-            <Pressable onPress={() => pick(item)} style={({ pressed }) => [s.card, active && s.cardActive, pressed && s.pressed]} accessibilityRole="button" testID={`tab-card-${item.bookId}`}>
-              <View style={{ flex: 1 }}>
-                <View style={s.cardTop}>
-                  <Text style={[s.cardTitle, active && { color: c.accent }]} numberOfLines={1}>
-                    {item.bookTitle}
-                  </Text>
-                  {cat ? (
-                    <Text style={s.badge} numberOfLines={1}>
-                      {cat.split('/')[0]}
-                    </Text>
-                  ) : null}
-                </View>
-                <Text style={s.where} numberOfLines={1}>
-                  {where || 'תחילת הספר'}
-                </Text>
-              </View>
-              <Pressable onPress={() => closeTab(item.tabId)} hitSlop={8} style={s.close} accessibilityLabel={`סגור ${item.bookTitle}`} testID={`tab-card-close-${item.bookId}`}>
-                <Text style={s.closeText}>×</Text>
-              </Pressable>
+      {showCloseAll || showClear ? (
+        <View style={s.actionRow}>
+          {showCloseAll ? (
+            <Pressable
+              onPress={() => {
+                if (!confirmAll) return setConfirmAll(true);
+                closeAll();
+                onClose();
+              }}
+              hitSlop={8}
+              accessibilityRole="button"
+              testID={confirmAll ? 'tabs-close-all-confirm' : 'tabs-close-all'}
+            >
+              <Text style={[s.ghost, confirmAll && s.ghostDanger]}>{confirmAll ? 'לאשר סגירת הכל?' : 'סגור הכל'}</Text>
             </Pressable>
-          );
-        }}
-      />
+          ) : (
+            <Pressable
+              onPress={() => {
+                if (!confirmClear) return setConfirmClear(true);
+                clearHistory();
+                setConfirmClear(false);
+              }}
+              hitSlop={8}
+              accessibilityRole="button"
+              testID={confirmClear ? 'history-clear-confirm' : 'history-clear'}
+            >
+              <Text style={[s.ghost, confirmClear && s.ghostDanger]}>{confirmClear ? 'לאשר ניקוי ההיסטוריה?' : 'נקה היסטוריה'}</Text>
+            </Pressable>
+          )}
+        </View>
+      ) : null}
+      {segment === 'tabs' ? (
+        <FlatList
+          data={shownTabs}
+          keyExtractor={(t) => t.tabId}
+          keyboardShouldPersistTaps="handled"
+          style={s.list}
+          ListEmptyComponent={<Text style={s.empty}>{tabs.length ? 'אין לשוניות מתאימות' : 'אין לשוניות פתוחות'}</Text>}
+          renderItem={({ item }) => {
+            const active = item.tabId === activeTabId;
+            return (
+              <ItemCard
+                s={s}
+                accent={c.accent}
+                active={active}
+                title={item.bookTitle}
+                category={categoryOf(item)}
+                where={tabLocation(item.tocPath, 3)}
+                onPress={() => pickTab(item)}
+                onRemove={() => closeTab(item.tabId)}
+                cardId={`tab-card-${item.bookId}`}
+                removeId={`tab-card-close-${item.bookId}`}
+                removeLabel={`סגור ${item.bookTitle}`}
+              />
+            );
+          }}
+        />
+      ) : (
+        <FlatList
+          data={shownHistory}
+          keyExtractor={(e) => `${e.bookId}:${e.line}`}
+          keyboardShouldPersistTaps="handled"
+          style={s.list}
+          ListEmptyComponent={
+            <Text style={s.empty} testID="history-empty">
+              {entries.length ? 'אין תוצאות מתאימות' : 'אין עדיין מקורות אחרונים'}
+            </Text>
+          }
+          renderItem={({ item, index }) => {
+            const current = item === entries[0] && activeBookId === item.bookId;
+            return (
+              <ItemCard
+                s={s}
+                accent={c.accent}
+                active={current}
+                title={item.bookTitle}
+                category={categoryOf(item)}
+                where={tabLocation(item.tocPath, 3)}
+                time={current ? 'נוכחי' : relativeTimeHe(item.ts, now)}
+                onPress={() => pickEntry(item)}
+                onRemove={() => removeEntry(item.bookId, item.line)}
+                cardId={`history-item-${index}`}
+                titleId={`history-item-title-${index}`}
+                whereId={`history-item-where-${index}`}
+                removeId={`history-item-remove-${index}`}
+                removeLabel={`הסר מההיסטוריה: ${item.bookTitle}`}
+              />
+            );
+          }}
+        />
+      )}
     </View>
+  );
+}
+
+function ItemCard(p: {
+  s: ReturnType<typeof createStyles>;
+  accent: string;
+  active: boolean;
+  title: string;
+  category?: string;
+  where: string;
+  time?: string;
+  onPress: () => void;
+  onRemove: () => void;
+  cardId: string;
+  titleId?: string;
+  whereId?: string;
+  removeId: string;
+  removeLabel: string;
+}) {
+  const { s } = p;
+  return (
+    <Pressable onPress={p.onPress} style={({ pressed }) => [s.card, p.active && s.cardActive, pressed && s.pressed]} accessibilityRole="button" testID={p.cardId}>
+      <View style={{ flex: 1 }}>
+        <View style={s.cardTop}>
+          <Text style={[s.cardTitle, p.active && { color: p.accent }]} numberOfLines={1} testID={p.titleId}>
+            {p.title}
+          </Text>
+          {p.category ? (
+            <Text style={s.badge} numberOfLines={1}>
+              {p.category.split('/')[0]}
+            </Text>
+          ) : null}
+          {p.time ? <Text style={s.time}>{p.time}</Text> : null}
+        </View>
+        <Text style={s.where} numberOfLines={1} testID={p.whereId}>
+          {p.where || 'תחילת הספר'}
+        </Text>
+      </View>
+      <Pressable onPress={p.onRemove} hitSlop={8} style={s.close} accessibilityLabel={p.removeLabel} testID={p.removeId}>
+        <Text style={s.closeText}>×</Text>
+      </Pressable>
+    </Pressable>
   );
 }
 
 const createStyles = (c: Palette) =>
   StyleSheet.create({
     body: { maxHeight: '100%' },
-    header: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingHorizontal: spacing.lg, paddingBottom: spacing.sm },
-    title: { flex: 1, fontSize: 17, fontWeight: '700', color: c.text, writingDirection: 'rtl' },
-    headerBtn: { paddingHorizontal: spacing.sm, paddingVertical: 6, borderRadius: radius.sm, borderWidth: 1, borderColor: c.accent },
-    headerBtnText: { fontSize: 13, fontWeight: '600', color: c.accent },
-    danger: { borderColor: c.danger, backgroundColor: c.danger },
-    dangerText: { color: c.surface },
-    disabled: { opacity: 0.35 },
+    segments: { flexDirection: 'row', marginHorizontal: spacing.lg, marginBottom: spacing.sm, padding: 3, gap: 3, borderRadius: radius.md, backgroundColor: c.background, borderWidth: 1, borderColor: c.border },
+    seg: { flex: 1, paddingVertical: 7, paddingHorizontal: spacing.xs, borderRadius: radius.sm, alignItems: 'center' },
+    segActive: { backgroundColor: c.accentSoft },
+    segText: { fontSize: 14, fontWeight: '600', color: c.textMuted },
+    segTextActive: { color: c.accent },
+    actionRow: { flexDirection: 'row', paddingHorizontal: spacing.lg, paddingBottom: spacing.xs },
+    ghost: { fontSize: 13, fontWeight: '600', color: c.textMuted, paddingVertical: 2 },
+    ghostDanger: { color: c.danger },
     pressed: { opacity: 0.7 },
+    time: { fontSize: 12, color: c.textMuted },
     input: {
       marginHorizontal: spacing.lg,
       marginBottom: spacing.sm,

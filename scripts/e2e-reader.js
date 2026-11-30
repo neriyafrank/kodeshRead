@@ -148,7 +148,7 @@ try {
       await tid('reader-search').click();
       await page.waitForURL(/\/search/);
       await tid('header-back').click();
-      await tid('reader-history').waitFor({ timeout: 20000 });
+      await tid('reader-home').waitFor({ timeout: 20000 });
       assert.ok(/\/reader/.test(new URL(page.url()).pathname), 'Search ← pops back to the Reader');
       step('header Back: Reader > Search > ← returns to the Reader (the Reader ← still goes Home, see below)');
     }
@@ -223,27 +223,35 @@ try {
 
     // --- היסטוריה: no Back button, recent sources sheet ---------------------------------------
     assert.strictEqual(await all('reader-back').count(), 0, 'the Reader header has no Back button');
-    assert.strictEqual(await tid('reader-history').getAttribute('aria-label'), 'היסטוריה');
-    await tid('reader-history').click();
-    await tid('history-sheet').waitFor();
+    assert.strictEqual(await all('reader-history').count(), 0, 'no history button in the Reader header');
+    assert.strictEqual(await tid('reader-home').getAttribute('aria-label'), 'דף הבית');
+    const openHistory = async () => {
+      await tid('tabs-counter').click();
+      await tid('switcher-seg-history').click();
+    };
+    const closeSheet = async () => {
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(() => !document.querySelector('[data-testid="tabs-filter"]'));
+    };
+    await openHistory();
     const histTitles = () => page.evaluate(() => [...document.querySelectorAll('[data-testid^="history-item-title-"]')].map((e) => e.innerText.trim()));
     let ht = await histTitles();
     assert.strictEqual(ht[0], 'תענית', 'history: most recent source first');
     assert.ok(ht.includes('במדבר') && ht.includes('שבת'), `history lists earlier sources: ${ht}`);
-    await tid('history-close').click();
-    await page.waitForFunction(() => !document.querySelector('[data-testid="history-sheet"]'));
-    await tid('reader-history').click();
-    await tid('history-sheet').waitFor();
+    await tid('tabs-filter').fill('במד');
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid^="history-item-title-"]').length === 1);
+    assert.deepStrictEqual(await histTitles(), ['במדבר'], 'the filter works on history');
+    await tid('tabs-filter').fill('');
     await page.locator('[data-testid^="history-item-title-"]', { hasText: 'שבת' }).first().click();
-    await page.waitForFunction(() => !document.querySelector('[data-testid="history-sheet"]'));
+    await page.waitForFunction(() => !document.querySelector('[data-testid="tabs-filter"]'));
     await page.waitForFunction(() => (document.querySelector('[data-testid^="tab-"][aria-selected="true"]')?.innerText || '').startsWith('שבת'), null, { timeout: 20000 });
-    step('היסטוריה: no header Back; the sheet lists recent sources newest first, tapping one jumps back to it');
-    await tid('reader-history').click();
-    await tid('history-sheet').waitFor();
+    await openHistory();
     assert.strictEqual((await histTitles())[0], 'שבת', 'history: the re-opened source moves to the top');
-    await page.keyboard.press('Escape');
-    await tid('history-close').click().catch(() => {});
-    await page.waitForFunction(() => !document.querySelector('[data-testid="history-sheet"]'));
+    const nHist = (await histTitles()).length;
+    await page.locator('[data-testid^="history-item-remove-"]').last().click();
+    await page.waitForFunction((n) => document.querySelectorAll('[data-testid^="history-item-title-"]').length === n - 1, nHist);
+    step('היסטוריה: unified sheet segment; filter, tap jumps back, × removes one entry');
+    await closeSheet();
     // Re-activate the last book so the switcher expectations below are unchanged.
     await page.locator('[data-testid^="tab-"][aria-selected]', { hasText: 'תענית' }).last().click();
 
@@ -280,10 +288,11 @@ try {
     step('switcher: recent first, abbreviation filter, tap to switch');
 
     await tid('tabs-counter').click();
-    await tid('tabs-close-others').click();
+    const others = page.locator('[data-testid^="tab-card-close-"]:not([aria-label="סגור שבת"])');
+    while ((await others.count()) > 0) await others.first().click();
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('kodeshread.tabs')).state.tabs.length === 1);
     assert.deepStrictEqual(await tabsInStore(), ['שבת']);
-    step('switcher: close other tabs');
+    step('switcher: close tabs one by one');
 
     // --- TOC cascading columns ----------------------------------------------------------------
     await page.keyboard.press('Escape');
@@ -463,11 +472,8 @@ try {
     assert.strictEqual(await page.locator('[data-testid^="tab-close-"]').count(), 0, 'no ✕ on the top-bar tab pills');
     await tid('tabs-counter').click();
     assert.strictEqual(await all('tab-card-close-').count(), 2);
-    await all('tab-card-close-').first().click();
-    await page.waitForFunction(() => JSON.parse(localStorage.getItem('kodeshread.tabs')).state.tabs.length === 1);
-    assert.strictEqual(await all('tab-card-close-').count(), 1, 'closing from the panel removes that tab');
     await tid('tabs-close-all').click();
-    assert.strictEqual(await all('tab-card-close-').count(), 1, 'first tap only asks for confirmation');
+    assert.strictEqual(await all('tab-card-close-').count(), 2, 'first tap only asks for confirmation');
     await tid('tabs-close-all-confirm').click();
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('kodeshread.tabs')).state.tabs.length === 0);
     step('switcher: close all (with confirmation)');

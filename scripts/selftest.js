@@ -7123,10 +7123,12 @@ async function navHistoryTests() {
     const src = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
     assert.ok(src('src/state/tabsStore.ts').includes('useHistory.getState().record(') && src('src/state/tabsStore.ts').includes('useHistory.getState().refine('));
     assert.ok(src('src/state/historyStore.ts').includes("name: 'kodeshread.history'"));
-    const sheet = src('src/components/reader/HistorySheet.tsx');
-    assert.ok(sheet.includes('אין עדיין מקורות אחרונים') && sheet.includes('testID="history-close"') && sheet.includes('openBook('));
+    const sheet = src('src/components/reader/TabSwitcher.tsx');
+    assert.ok(sheet.includes('אין עדיין מקורות אחרונים') && sheet.includes('openBook(') && sheet.includes('לשוניות פתוחות (') && sheet.includes("'היסטוריה'") && sheet.includes('נקה היסטוריה') && sheet.includes('סגור הכל'));
+    assert.ok(!sheet.includes('טאבים') && !sheet.includes('tabs-close-others') && !fs.existsSync(path.join(ROOT, 'src/components/reader/HistorySheet.tsx')), 'one unified sheet, "לשוניות" only');
+    assert.deepStrictEqual(h.removeEntry([{ bookId: 1, line: 2 }, { bookId: 1, line: 3 }, { bookId: 2, line: 2 }], 1, 2).map((e) => `${e.bookId}:${e.line}`), ['1:3', '2:2'], 'removeEntry drops one entry only');
   });
-  await check('nav history: UI wiring (all navigation goes through useAppNav / dismissTo; the Reader header has no Back button but a היסטוריה button, other screens = back; overlays close on Back)', () => {
+  await check('nav history: UI wiring (all navigation goes through useAppNav / dismissTo; the Reader header has no Back button but a Home button, other screens = back; overlays close on Back)', () => {
     const src = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
     const appNav = src('src/lib/appNav.ts');
     assert.ok(appNav.includes('router.dismissTo(href') && appNav.includes('router.push(href') && appNav.includes('router.replace(href') && appNav.includes('useBackGuard') && src('src/app/_layout.tsx').includes('useBackGuard()') && appNav.includes("router.dismissTo('/')") && appNav.includes("router.replace('/')"));
@@ -7136,7 +7138,7 @@ async function navHistoryTests() {
     }
     const readerSrc = src('src/app/reader.tsx');
     assert.ok(readerSrc.includes('const goLibrary = nav.goHome') && !readerSrc.includes('testID="reader-back"'), 'the reader header has no Back button (empty state still offers לספרייה)');
-    assert.ok(readerSrc.includes('accessibilityLabel="היסטוריה"') && readerSrc.includes('testID="reader-history"') && readerSrc.includes('<HistorySheet'));
+    assert.ok(readerSrc.includes('testID="reader-home"') && readerSrc.includes('onPress={goLibrary}') && !readerSrc.includes('reader-history') && !readerSrc.includes('<HistorySheet') && readerSrc.includes('<TabSwitcher'));
     assert.ok(src('src/app/advanced-search.tsx').includes('nav.back()') && !src('src/app/advanced-search.tsx').includes('nav.goHome'), 'advanced search header back is a normal stack back');
     assert.ok(appNav.includes('back: () =>') && appNav.includes('router.back()'));
     for (const f of ['src/app/search.tsx', 'src/app/library-manager.tsx', 'src/app/about.tsx']) {

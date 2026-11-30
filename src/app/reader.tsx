@@ -1,6 +1,6 @@
 /**
  * Reading workspace: a slim bar over the active tab's windowed reader.
- *   row 1: היסטוריה (recent sources) · tab strip (scrolls, long-press actions) · open-tabs counter (switcher)
+ *   row 1: Home · tab strip (scrolls, long-press actions) · open-tabs counter (לשוניות פתוחות | היסטוריה sheet)
  *   row 2 (always visible, no toggle): תוכן עניינים · search · טעמים / ניקוד · Aa
  * The active tab already shows the current book and location, so there is no breadcrumb bar over the text.
  * The TOC (RTL cascading columns) is a slide-over drawer on phones and a docked panel beside the
@@ -12,10 +12,9 @@ import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { HistoryIcon, SearchIcon } from '../components/Icons';
+import { HomeIcon, SearchIcon } from '../components/Icons';
 import { AppearanceSheet } from '../components/reader/AppearanceSheet';
 import { BookReader } from '../components/reader/BookReader';
-import { HistorySheet } from '../components/reader/HistorySheet';
 import { TabStrip } from '../components/reader/TabStrip';
 import { TabSwitcher } from '../components/reader/TabSwitcher';
 import { TocDrawer } from '../components/reader/TocDrawer';
@@ -33,20 +32,19 @@ export default function ReaderWorkspace() {
   const [tocOpen, setTocOpen] = useState(false);
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
-  const [historyOpen, setHistoryOpen] = useState(false);
   const { width } = useWindowDimensions();
   // Tablets / desktop: the TOC docks beside the text and stays open after a jump.
   const docked = width >= 900;
 
-  // No in-app Back button on the reader: Android system Back / gesture pops the stack as usual.
+  // No in-app Back button on the reader (the header has a Home button): Android system Back / gesture pops the stack as usual.
   const goLibrary = nav.goHome;
 
   return (
     <View style={s.screen}>
       <Stack.Screen options={{ headerShown: false, title: activeTab?.bookTitle ?? 'קורא' }} />
       <View style={[s.toolbar, { paddingTop: insets.top + 2 }]}>
-        <Pressable onPress={() => setHistoryOpen(true)} hitSlop={8} style={s.iconBtn} accessibilityRole="button" accessibilityLabel="היסטוריה" testID="reader-history">
-          <HistoryIcon size={19} />
+        <Pressable onPress={goLibrary} hitSlop={8} style={s.iconBtn} accessibilityRole="button" accessibilityLabel="דף הבית" testID="reader-home">
+          <HomeIcon size={19} />
         </Pressable>
         <TabStrip onOpenSwitcher={() => setSwitcherOpen(true)} />
       </View>
@@ -131,7 +129,6 @@ export default function ReaderWorkspace() {
         />
       ) : null}
       <AppearanceSheet visible={appearanceOpen} onClose={() => setAppearanceOpen(false)} bookId={activeTab?.bookId} />
-      <HistorySheet visible={historyOpen} onClose={() => setHistoryOpen(false)} />
       <TabSwitcher visible={switcherOpen} onClose={() => setSwitcherOpen(false)} />
     </View>
   );

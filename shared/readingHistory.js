@@ -48,6 +48,11 @@ function refineTop(list, bookId, line, tocPath) {
   return [{ ...top, line: ln, tocPath: tocPath ?? null }, ...rest];
 }
 
+/** Removes one entry (book + line). */
+function removeEntry(list, bookId, line) {
+  return (list || []).filter((e) => !(e.bookId === bookId && e.line === line));
+}
+
 /** "לפני 5 דק׳" style label. */
 function relativeTimeHe(ts, now = Date.now()) {
   const sec = Math.max(0, Math.round((now - ts) / 1000));
@@ -60,4 +65,4 @@ function relativeTimeHe(ts, now = Date.now()) {
   return d === 1 ? 'אתמול' : `לפני ${d} ימים`;
 }
 
-module.exports = { MAX_HISTORY, sanitize, recordSource, refineTop, relativeTimeHe };
+module.exports = { MAX_HISTORY, sanitize, recordSource, refineTop, removeEntry, relativeTimeHe };
