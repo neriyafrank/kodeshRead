@@ -108,6 +108,17 @@ jobs:
           node scripts/export-starter-packs.js --db="$WORK/full_library.db" --out="$WORK/starter" --min=5
           ls -l "$WORK/starter"
 
+      - name: Build book pack (books.pack + books-index.json, additive)
+        # Preparation for on-demand book loading via HTTP Range requests (v1.1). Packs every book of the FULL
+        # database (commentaries included) as independent gzip slices; must run before the split deletes it.
+        # Additive only: a failure here (e.g. the 1.9 GiB guardrail) never blocks the v1.0 library release.
+        id: book_pack
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          node scripts/build-book-pack.js --db="$WORK/full_library.db" --out="$WORK/book-pack" --route-split
+          ls -l "$WORK/book-pack"
+
       - name: Split into core + extended (disjoint databases)
         run: |
           set -euo pipefail
@@ -196,6 +207,23 @@ jobs:
           done
           # The manifest goes last: it is what makes the new version visible to the app.
           gh release upload "$RELEASE_TAG" library-manifest.json --repo "$GITHUB_REPOSITORY" --clobber
+          # Additive book pack (v1.1 on-demand loading). Never blocks the v1.0 release: failures only warn.
+          if [ -f book-pack/books.pack ] && [ -f book-pack/books-index.json ]; then
+            gh release delete-asset "$RELEASE_TAG" books-index.json --repo "$GITHUB_REPOSITORY" -y || true
+            packok=1
+            for attempt in 1 2 3; do
+              if gh release upload "$RELEASE_TAG" book-pack/books.pack --repo "$GITHUB_REPOSITORY" --clobber; then packok=0; break; fi
+              sleep $((attempt * 20))
+            done
+            # The index goes after the pack: it is what makes the pack visible.
+            if [ "$packok" = 0 ]; then
+              gh release upload "$RELEASE_TAG" book-pack/books-index.json --repo "$GITHUB_REPOSITORY" --clobber || echo "::warning::books-index.json upload failed"
+            else
+              echo "::warning::books.pack upload failed; v1.0 assets are unaffected"
+            fi
+          else
+            echo "::warning::no book pack was built; v1.0 assets are unaffected"
+          fi
 
       - name: Publish starter packs (release ${{ env.STARTER_TAG }})
         # Independent of the library releases: runs (when the packs were exported) even if the multi-GB

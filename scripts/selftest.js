@@ -1167,6 +1167,8 @@ async function main() {
   await streamingDownloadTests();
   // 20. Responsiveness: query cache, race / double-tap guards, coalesced persistence, one-pass filters, Quick Jump warm-up.
   await responsivenessTests();
+  // 21. Book pack (books.pack + books-index.json): contiguous offsets, Range-style slice reads, row parity with library.db.
+  await bookPackTests();
 
   console.log(`\n${passes} passed, ${failures} failed`);
   process.exit(failures ? 1 : 0);
@@ -9546,4 +9548,94 @@ async function responsivenessTests() {
     assert.ok(expected.length > 0);
     assert.deepStrictEqual(res.map((r) => r.bookId), expected, 'same answer as a cold index');
   });
+}
+
+/**
+ * 21. Book pack (scripts/build-book-pack.js): the additive artifact for on-demand book loading.
+ */
+async function bookPackTests() {
+  const zlib = require('zlib');
+  const { buildBookPack, MAX_PACK_BYTES, COLUMNS } = require('./build-book-pack');
+  const dbFile = path.join(__dirname, '..', 'assets', 'db', 'library.db');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bookpack-'));
+  const { DatabaseSync } = require('node:sqlite');
+  const sdb = new DatabaseSync(dbFile, { readOnly: true });
+  const rowsOf = (sql, ...p) => sdb.prepare(sql).all(...p);
+  const arr = (rows, cols) => rows.map((r) => cols.map((c) => r[c]));
+  let built;
+  try {
+    await check('book pack: generates books.pack + books-index.json with the documented index fields', async () => {
+      built = buildBookPack({ db: dbFile, out: tmp });
+      const idx = JSON.parse(fs.readFileSync(path.join(tmp, 'books-index.json'), 'utf8'));
+      const ver = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'assets', 'db', 'db-version.json'), 'utf8')).version;
+      assert.strictEqual(idx.formatVersion, 1);
+      assert.strictEqual(idx.dbVersion, ver);
+      assert.ok(!Number.isNaN(Date.parse(idx.generatedAt)));
+      assert.strictEqual(idx.bookCount, rowsOf('SELECT COUNT(*) AS n FROM books')[0].n);
+      assert.strictEqual(idx.books.length, idx.bookCount);
+      assert.strictEqual(idx.packBytes, fs.statSync(path.join(tmp, 'books.pack')).size);
+      assert.strictEqual(idx.packSha256, crypto.createHash('sha256').update(fs.readFileSync(path.join(tmp, 'books.pack'))).digest('hex'));
+      assert.deepStrictEqual(idx.books.map((b) => b.bookId), rowsOf('SELECT id FROM books ORDER BY id').map((r) => r.id), 'every book, exact ids');
+      for (const b of idx.books) {
+        for (const k of ['title', 'category', 'role', 'isCommentary', 'segmentCount', 'offset', 'length', 'uncompressedBytes', 'sha256']) assert.ok(k in b, `${b.bookId}.${k}`);
+      }
+      assert.ok(built.report.top5.length > 0 && built.report.max >= built.report.p95 && built.report.p95 >= built.report.median && built.report.median >= built.report.min);
+    });
+    const idx = built ? built.index : null;
+    await check('book pack: offsets are contiguous from 0 to packBytes (no gaps, no overlaps)', async () => {
+      let at = 0;
+      for (const b of [...idx.books].sort((a, c) => a.offset - c.offset)) {
+        assert.strictEqual(b.offset, at, `book ${b.bookId} starts at ${at}`);
+        assert.ok(b.length > 0);
+        at += b.length;
+      }
+      assert.strictEqual(at, idx.packBytes);
+    });
+    await check('book pack: Range-style reads verify SHA-256, gunzip and match library.db row for row', async () => {
+      const fd = fs.openSync(path.join(tmp, 'books.pack'), 'r');
+      const comm = idx.books.filter((b) => b.isCommentary);
+      const base = idx.books.filter((b) => !b.isCommentary);
+      assert.ok(comm.length > 0 && base.length > 0, 'the sample has base texts and commentaries');
+      try {
+        // every book is verified (the sample is small); base + commentary first.
+        for (const b of [...base.slice(0, 2), ...comm.slice(0, 2), ...idx.books]) {
+          const buf = Buffer.alloc(b.length);
+          assert.strictEqual(fs.readSync(fd, buf, 0, b.length, b.offset), b.length, `read ${b.bookId}`);
+          assert.strictEqual(crypto.createHash('sha256').update(buf).digest('hex'), b.sha256, `sha ${b.bookId}`);
+          const raw = zlib.gunzipSync(buf);
+          assert.strictEqual(raw.length, b.uncompressedBytes);
+          const s = JSON.parse(raw.toString('utf8'));
+          const id = b.bookId;
+          const bk = rowsOf('SELECT * FROM books WHERE id = ?', id)[0];
+          assert.deepStrictEqual(s.book, { id, categoryId: bk.category_id, title: bk.title, aliases: bk.aliases, filePath: bk.file_path, totalLines: bk.total_lines, isComplete: bk.is_complete });
+          assert.deepStrictEqual(s.paragraphs.rows, arr(rowsOf('SELECT * FROM paragraphs WHERE book_id = ? ORDER BY line_index, id', id), COLUMNS.paragraphs), `paragraphs ${id}`);
+          assert.strictEqual(s.paragraphs.rows.length, b.segmentCount);
+          assert.deepStrictEqual(s.toc.rows, arr(rowsOf('SELECT * FROM toc_nodes WHERE book_id = ? ORDER BY id', id), COLUMNS.toc), `toc ${id}`);
+          assert.deepStrictEqual(s.links.out, arr(rowsOf('SELECT * FROM links WHERE book_a_id = ? ORDER BY id', id), COLUMNS.links), `links out ${id}`);
+          assert.deepStrictEqual(s.links.in, arr(rowsOf('SELECT * FROM links WHERE book_b_id = ? ORDER BY id', id), COLUMNS.links), `links in ${id}`);
+          assert.deepStrictEqual(s.refLinks.asBase, arr(rowsOf('SELECT * FROM ref_links WHERE base_book_id = ? ORDER BY id', id), COLUMNS.refLinks), `ref_links base ${id}`);
+          assert.deepStrictEqual(s.refLinks.asCommentary, arr(rowsOf('SELECT * FROM ref_links WHERE comm_book_id = ? ORDER BY id', id), COLUMNS.refLinks), `ref_links comm ${id}`);
+          const cat = rowsOf('SELECT path FROM categories WHERE id = ?', bk.category_id)[0];
+          assert.strictEqual(s.categories[s.categories.length - 1].path, cat.path);
+        }
+        const withRef = idx.books.filter((b) => b.isCommentary).find((b) => rowsOf('SELECT 1 AS x FROM ref_links WHERE comm_book_id = ?', b.bookId).length);
+        assert.ok(withRef, 'a commentary with ref_links exists in the sample');
+      } finally {
+        fs.closeSync(fd);
+      }
+    });
+    await check('book pack: deterministic output, split routing fields, 1.9 GiB guardrail', async () => {
+      const again = path.join(tmp, 'again');
+      const b2 = buildBookPack({ db: dbFile, out: again });
+      assert.strictEqual(b2.index.packSha256, idx.packSha256, 'same database -> byte-identical pack');
+      const routed = buildBookPack({ db: dbFile, out: path.join(tmp, 'routed'), routeSplit: true });
+      assert.ok(routed.index.books.every((b) => (b.part === 'core' ? b.appBookId === b.bookId : b.appBookId === b.bookId + routed.index.extendedIdBase)));
+      assert.strictEqual(MAX_PACK_BYTES, Math.floor(1.9 * 1024 ** 3));
+      assert.throws(() => buildBookPack({ db: dbFile, out: path.join(tmp, 'tiny'), maxPackBytes: 1000 }), /exceed.*GiB/);
+      assert.ok(!fs.existsSync(path.join(tmp, 'tiny', 'books.pack')) && !fs.existsSync(path.join(tmp, 'tiny', 'books.pack.tmp')), 'no partial pack left behind');
+    });
+  } finally {
+    sdb.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 }

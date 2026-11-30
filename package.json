@@ -47,6 +47,7 @@
     "db:release": "node scripts/build-db.js --source=full --release",
     "db:release:sample": "node scripts/build-db.js --source=sample --release",
     "db:ensure": "node scripts/build-db.js --source=sample --if-missing",
+    "db:pack": "node scripts/build-book-pack.js",
     "prestart": "npm run db:ensure --silent",
     "start": "expo start",
     "android": "expo run:android",
