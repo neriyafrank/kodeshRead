@@ -19,7 +19,7 @@ import { confirmAnyway, useCloudManifest } from '../components/library/CloudLibr
 import { useLibrary } from '../db/LibraryContext';
 import { isWeb } from '../db/library';
 import { useAppNav } from '../lib/appNav';
-import { alignRight, isolateLtr, nativeDir, setWebDir } from '../lib/direction';
+import { alignCenter, alignRight, isolateLtr, nativeDir, setWebDir } from '../lib/direction';
 import { isPreviewCloudDownload, storageVerdict } from '../services/cloudLibrary';
 import { useLibraryActions } from '../services/libraryActions';
 import { useLibraryJobs } from '../state/libraryJobs';
@@ -284,15 +284,15 @@ const createStyles = (c: Palette) =>
     skip: { color: c.textMuted, fontSize: 15, fontWeight: '600' },
     pager: { flex: 1 },
     pageContent: { flexGrow: 1, justifyContent: 'center', padding: spacing.xl },
-    pageInner: { gap: spacing.lg, alignItems: 'stretch' },
+    pageInner: { gap: spacing.lg, alignItems: 'center', width: '100%', maxWidth: 360, alignSelf: 'center' },
     logoWrap: { alignSelf: 'center', width: 112, height: 112, borderRadius: 28, overflow: 'hidden', borderWidth: 1, borderColor: c.border },
     logo: { width: 112, height: 112 },
-    title: { ...alignRight, color: c.text, fontSize: 26, fontWeight: '800', lineHeight: 34 },
-    subtitle: { ...alignRight, color: c.textMuted, fontSize: 16, lineHeight: 25 },
-    badges: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
+    title: { ...alignCenter, color: c.text, fontSize: 26, fontWeight: '800', lineHeight: 34 },
+    subtitle: { ...alignCenter, color: c.textMuted, fontSize: 16, lineHeight: 25, maxWidth: 320 },
+    badges: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: spacing.sm },
     badge: { backgroundColor: c.accentSoft, borderRadius: 999, paddingVertical: spacing.sm, paddingHorizontal: spacing.md },
     badgeText: { color: c.accent, fontSize: 14, fontWeight: '700' },
-    features: { gap: spacing.md },
+    features: { gap: spacing.md, alignSelf: 'stretch' },
     feature: { flexDirection: 'row', gap: spacing.md, alignItems: 'flex-start', backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, borderRadius: radius.lg, padding: spacing.md },
     featureIcon: { width: 40, height: 40, borderRadius: radius.md, backgroundColor: c.accentSoft, alignItems: 'center', justifyContent: 'center' },
     featureText: { flex: 1, gap: 2 },
@@ -308,10 +308,10 @@ const createStyles = (c: Palette) =>
     outlinedText: { color: c.accent, fontSize: 17, fontWeight: '800', textAlign: 'center' },
     meta: { color: c.textMuted, fontSize: 13, textAlign: 'center' },
     metaOnAccent: { color: c.surface, opacity: 0.85, fontSize: 13, textAlign: 'center' },
-    fullWidth: { alignSelf: 'stretch' },
-    gap: { gap: spacing.xs },
-    body: { ...alignRight, color: c.textMuted, fontSize: 14, lineHeight: 21 },
-    error: { ...alignRight, color: c.danger, fontSize: 14 },
+    fullWidth: { alignSelf: 'center', maxWidth: 320, width: '100%' },
+    gap: { gap: spacing.xs, alignItems: 'center', alignSelf: 'stretch' },
+    body: { ...alignCenter, color: c.textMuted, fontSize: 14, lineHeight: 21, maxWidth: 300 },
+    error: { ...alignCenter, color: c.danger, fontSize: 14 },
     link: { color: c.accent, fontSize: 15, fontWeight: '600', textAlign: 'center' },
     later: { alignSelf: 'center', paddingVertical: spacing.sm },
     disabled: { opacity: 0.5 },

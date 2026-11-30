@@ -49,6 +49,9 @@ export const alignEnd = (Platform.OS === 'web' ? { textAlign: 'left', writingDir
   writingDirection: 'rtl';
 };
 
+/** Centered Hebrew <Text>: symmetric, so identical on every platform (no raw `textAlign` outside this file). */
+export const alignCenter = { textAlign: 'center', writingDirection: 'rtl' } as const;
+
 /**
  * Hebrew <TextInput> text (and placeholder) flush right, on every platform.
  *
