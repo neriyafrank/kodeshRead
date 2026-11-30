@@ -7153,6 +7153,16 @@ async function navHistoryTests() {
     const ov = src('src/components/Overlay.tsx');
     assert.strictEqual((ov.match(/onRequestClose=\{onClose\}/g) || []).length, 2, 'bottom sheets and drawers close on system Back before the stack pops');
   });
+  await check('quick jump: opening a source clears the query + results + keyboard (Home stays tidy); full-text search keeps its query', () => {
+    const src = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+    const qj = src('src/components/QuickJumpBar.tsx');
+    const jumpFn = qj.slice(qj.indexOf('const jump = '), qj.indexOf('return (', qj.indexOf('const jump = ')));
+    assert.ok(/setQuery\(''\)[\s\S]*Keyboard\.dismiss\(\)[\s\S]*onJump\(r\)/.test(jumpFn), 'jump(): clear query, dismiss keyboard, then navigate');
+    assert.ok(qj.includes('onSubmitEditing={() => results[0] && jump(results[0])}'), 'submit goes through the same jump()');
+    const sr = src('src/app/search.tsx');
+    const onOpenFn = sr.slice(sr.indexOf('const onOpen = '), sr.indexOf('nav.open(\'/reader\')'));
+    assert.ok(onOpenFn.length > 20 && !/setQuery|setText|clear/.test(onOpenFn), 'search results do not clear the full-text query on open');
+  });
   await check('about: attribution points at the repository the cloud library is built from; entry points and required sections', () => {
     const src = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
     const { ABOUT } = require('../shared/about');

@@ -7,7 +7,7 @@
  * "פרשת וישלח · שני (בראשית ל״ב:י״ד)", right-aligned.
  */
 import { useEffect, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Keyboard, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { resolveReference, type JumpResult } from '../../shared/quickJump';
 import { useLibrary } from '../db/LibraryContext';
@@ -50,7 +50,11 @@ export function QuickJumpBar({ onJump }: Props) {
   const results = query.trim() && resolved ? resolved.results : [];
   const elapsed = query.trim() && resolved ? resolved.elapsed : null;
 
+  // Opening a source leaves Home clean: query, results dropdown and keyboard are gone before the Reader opens.
   const jump = (r: JumpResult) => {
+    setQuery('');
+    setResolved(null);
+    Keyboard.dismiss();
     onJump(r);
   };
 
