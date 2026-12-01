@@ -62,4 +62,10 @@ export function filterCommentaries<T extends RankInput & CommentaryClass & { pin
 export function kindOf(item: Partial<CommentaryClass>): CommentaryKind;
 export function kindCounts(ranked: Partial<CommentaryClass>[]): { commentary: number; targum: number; parallel: number };
 export function nextSelection(selection: string[], key: string, gesture: 'tap' | 'longpress'): string[];
+/** The chip selection scoped to its book: another book keeps only the keys it has (none = הכל); the same book keeps it. */
+export function scopeSelection(
+  state: { selection: string[]; bookId: number | null },
+  bookId: number,
+  availableKeys: string[],
+): { selection: string[]; bookId: number | null; changed: boolean };
 export function selectCommentaries<T extends { key: string }>(ranked: T[], selection: string[]): T[];

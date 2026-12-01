@@ -49,10 +49,11 @@ import {
 } from 'react-native';
 
 import { formatCopy } from '../../../shared/copyFormat';
-import { fetchLinkedEntries, groupLinkedEntries, mergeParallelGroups, parallelGroups, type CommentaryGroup } from '../../../shared/commentary';
-import { defaultExpandedKeys, filterCommentaries, kindCounts, rankCommentaries, selectCommentaries, type Ranked } from '../../../shared/commentaryRank';
+import { fetchLinkedEntries, groupLinkedEntries, isStaleError, mergeParallelGroups, parallelGroups, type CommentaryGroup, type LinkedEntry } from '../../../shared/commentary';
+import { defaultExpandedKeys, filterCommentaries, kindCounts, rankCommentaries, scopeSelection, selectCommentaries, type Ranked } from '../../../shared/commentaryRank';
 import { findParallels, type ParallelResult } from '../../../shared/parallelWorks';
 import { prepareDisplayText } from '../../../shared/reader';
+import type { LibraryDb } from '../../../shared/sources';
 import { lineHeightPx } from '../../../shared/typography';
 import { useLibrary } from '../../db/LibraryContext';
 import { readerFont } from '../../fonts';
@@ -67,7 +68,33 @@ import { SlidersIcon } from '../Icons';
 import { RichText } from '../RichText';
 
 type RankedGroup = Ranked<CommentaryGroup>;
-type CommentaryData = { key: string; groups: CommentaryGroup[]; coordinate: string | null };
+type CommentaryData = { key: string; bookId: number; groups: CommentaryGroup[]; coordinate: string | null };
+
+/**
+ * Loads one paragraph's drawer data (linked entries + parallel works -> groups). `isStale()`: the drawer no longer
+ * wants this paragraph (the reader stepped on): the lookup stops at its next statement (shared/commentary.js).
+ */
+function loadParagraph(adapter: LibraryDb, bookId: number, line: number, isStale: () => boolean) {
+  return async (): Promise<CommentaryData> => {
+    const [entries, par] = await Promise.all([
+      fetchLinkedEntries(adapter, bookId, line, { isStale }),
+      // Parallel works (shared/parallelWorks.js): resolved from the TOCs; never blocks the commentaries.
+      findParallels(adapter, bookId, line).catch((): ParallelResult | null => null),
+    ]);
+    return { key: `${bookId}:${line}`, bookId, groups: mergeParallelGroups(groupLinkedEntries(entries), parallelGroups(par)), coordinate: par?.coordinate?.label ?? null };
+  };
+}
+
+/** Prepared HTML of an entry per vocalization setting (entries are cached objects: ‹ › back never re-prepares). */
+const htmlMemo = new WeakMap<LinkedEntry, { k: string; html: string }>();
+function entryHtml(e: LinkedEntry, showNikkud: boolean, showCantillation: boolean): string {
+  const k = `${showNikkud ? 1 : 0}${showCantillation ? 1 : 0}`;
+  const hit = htmlMemo.get(e);
+  if (hit && hit.k === k) return hit.html;
+  const html = prepareDisplayText(e.display_text ?? '—', { showNikkud, showCantillation });
+  htmlMemo.set(e, { k, html });
+  return html;
+}
 
 const GRABBER_HEIGHT = 12;
 
@@ -98,9 +125,11 @@ interface Props {
   onOpenEntry: (entry: { bookId: number; bookTitle: string; line: number; endLine?: number }) => void;
   /** Resize drag started/ended (the web preview disables text selection meanwhile). */
   onDragging?: (dragging: boolean) => void;
+  /** Lines the user is likely to step to next (‹ / › neighbours): loaded in the background once this one is shown. */
+  prefetchLines?: number[];
 }
 
-export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, hasPrev, hasNext, onPrev, onNext, onClose, onOpenEntry, onDragging }: Props) {
+export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, hasPrev, hasNext, onPrev, onNext, onClose, onOpenEntry, onDragging, prefetchLines }: Props) {
   const c = useAppTheme();
   const s = useMemo(() => createStyles(c), [c]);
   const { adapter } = useLibrary();
@@ -117,9 +146,11 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
   const togglePinned = useCommentaryPrefs((x) => x.togglePinned);
   const expandedOverrides = useCommentaryPrefs((x) => x.expanded);
   const setExpanded = useCommentaryPrefs((x) => x.setExpanded);
-  const selection = useCommentaryPrefs((x) => x.selection);
+  const storedSelection = useCommentaryPrefs((x) => x.selection);
+  const selectionBookId = useCommentaryPrefs((x) => x.selectionBookId);
   const selectChip = useCommentaryPrefs((x) => x.selectChip);
   const clearSelection = useCommentaryPrefs((x) => x.clearSelection);
+  const rescope = useCommentaryPrefs((x) => x.rescope);
 
   // --- data --------------------------------------------------------------------
   // Cached per library generation (src/services/readerCaches.ts): stepping back to a paragraph, or reopening the
@@ -131,36 +162,79 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
   // on screen, dimmed, until the new one arrives.
   const data = (commentaryCache.peek(adapter, key) as CommentaryData | undefined) ?? loaded;
   const error = failure?.key === key ? failure.message : null;
+  // Paragraphs the drawer still wants: the shown one + its ‹ › neighbours. A load of any other paragraph (rapid
+  // stepping) is abandoned at its next SQL statement instead of delaying the paragraph the user is on now.
+  const neighbourKeys = (prefetchLines ?? []).filter((l) => l !== line).map((l) => `${bookId}:${l}`);
+  const neighbourSig = neighbourKeys.join(',');
+  const live = useRef(new Set<string>());
+  useEffect(() => {
+    live.current = new Set([key, ...(neighbourSig ? neighbourSig.split(',') : [])]);
+  }, [key, neighbourSig]);
+  useEffect(
+    () => () => {
+      live.current = new Set(); // closed: nothing in flight is wanted any more
+    },
+    [],
+  );
   useEffect(() => {
     if (commentaryCache.peek(adapter, key)) return;
     let alive = true;
-    commentaryCache
-      .get(adapter, key, async (): Promise<CommentaryData> => {
-        const [entries, par] = await Promise.all([
-          fetchLinkedEntries(adapter, bookId, line),
-          // Parallel works (shared/parallelWorks.js): resolved from the TOCs; never blocks the commentaries.
-          findParallels(adapter, bookId, line).catch((): ParallelResult | null => null),
-        ]);
-        return { key, groups: mergeParallelGroups(groupLinkedEntries(entries), parallelGroups(par)), coordinate: par?.coordinate?.label ?? null };
-      })
-      .then(
+    const run = () =>
+      commentaryCache.get(adapter, key, loadParagraph(adapter, bookId, line, () => !live.current.has(key))).then(
         // Only the paragraph still shown: a slower read of an earlier paragraph never replaces it.
         (next) => alive && setLoaded(next as CommentaryData),
-        (e: unknown) => alive && setFailure({ key, message: e instanceof Error ? e.message : String(e) }),
+        (e: unknown) => {
+          if (!alive) return;
+          // Abandoned while it was not wanted, and wanted again now (‹ › back and forth): load it afresh.
+          if (isStaleError(e)) return void (live.current.has(key) && run());
+          setFailure({ key, message: e instanceof Error ? e.message : String(e) });
+        },
       );
+    run();
     return () => {
       alive = false;
     };
   }, [adapter, bookId, line, key]);
   const loading = data?.key !== key;
   const groups = data?.groups;
+  // Once this paragraph is shown, its ‹ › neighbours load in the background (one at a time): the next step is instant.
+  useEffect(() => {
+    if (loading || !neighbourSig) return;
+    let alive = true;
+    void (async () => {
+      for (const k of neighbourSig.split(',')) {
+        if (!alive) return;
+        if (commentaryCache.has(adapter, k)) continue;
+        const l = Number(k.slice(k.indexOf(':') + 1));
+        await commentaryCache.get(adapter, k, loadParagraph(adapter, bookId, l, () => !live.current.has(k))).catch(() => undefined);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [adapter, bookId, loading, neighbourSig]);
 
   // --- priority, filter, expansion ------------------------------------------------
   const ranked = useMemo(() => rankCommentaries(groups ?? [], { pinned, context: { title: bookTitle } }), [groups, pinned, bookTitle]);
   const [query, setQuery] = useState('');
-  // Chip-bar selection (sticky across verses); keys this passage lacks simply match nothing.
-  const selected = useMemo(() => selectCommentaries(ranked, selection), [ranked, selection]);
-  const selecting = selection.length > 0;
+  // Chip-bar selection: sticky across the verses of one book; on another book only the commentators that exist there
+  // are kept, none = הכל (shared/commentaryRank.js scopeSelection, decided on the first paragraph shown in that book).
+  const scoped = useMemo(
+    () =>
+      data && data.bookId === bookId && !loading
+        ? scopeSelection({ selection: storedSelection, bookId: selectionBookId }, bookId, ranked.map((g) => g.key))
+        : { selection: storedSelection, bookId: selectionBookId, changed: false },
+    [data, bookId, loading, storedSelection, selectionBookId, ranked],
+  );
+  const selection = scoped.selection;
+  useEffect(() => {
+    if (scoped.changed) rescope(bookId, scoped.selection);
+  }, [scoped, bookId, rescope]);
+  // "הצג את כל המפרשים לפסקה זו": the filter is set aside for this paragraph only (it applies again on the next one).
+  const [allHere, setAllHere] = useState<string | null>(null);
+  const selecting = selection.length > 0 && allHere !== key;
+  const overriding = selection.length > 0 && allHere === key;
+  const selected = useMemo(() => (selecting ? selectCommentaries(ranked, selection) : ranked), [ranked, selection, selecting]);
   // Counts for the title ("מפרשים (2) · מקבילים (1)"). The chip strip has no category buttons: commentators,
   // translations and parallel works are all plain chips (sorted by priority).
   const counts = useMemo(() => kindCounts(ranked), [ranked]);
@@ -170,7 +244,7 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
   const activeLabel = activeNames.length ? (activeNames.length === 1 ? activeNames[0] : `${activeNames[0]} +${activeNames.length - 1}`) : '';
   const hasOwn = visible.some((g) => !g.isParallel);
   // One commentator isolated in the chip bar: ultra-compact reading mode (no card header).
-  const focusMode = selection.length === 1 && visible.length === 1;
+  const focusMode = selecting && selection.length === 1 && visible.length === 1;
   const defaults = useMemo(() => defaultExpandedKeys(ranked), [ranked]);
   // A narrow name filter opens what it found (as if tapped, so it can still be collapsed).
   const narrowKeys = query.trim() && visible.length <= 3 ? visible.map((g) => g.key).join('\n') : '';
@@ -194,7 +268,8 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
   const panelOn = toolsOpen;
   const [helpOpen, setHelpOpen] = useState(false);
   const onChip = (g: RankedGroup, gesture: 'tap' | 'longpress') => {
-    selectChip(g.key, gesture);
+    setAllHere(null);
+    selectChip(g.key, gesture, bookId);
     setExpanded({ [g.key]: true });
     // A tap that isolates a commentator (from הכל / another single) is "done picking": collapse.
     // Long-press (multi-select) and taps inside a 2+ selection keep the panel open.
@@ -276,7 +351,7 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
     const want = new Set(keys);
     return openEntries()
       .filter((e) => want.has(entryKey(e)))
-      .map((e) => ({ bookTitle: e.book_title, tocPath: e.toc_path, html: prepareDisplayText(e.display_text ?? '', { showNikkud, showCantillation }) }));
+      .map((e) => ({ bookTitle: e.book_title, tocPath: e.toc_path, html: entryHtml(e, showNikkud, showCantillation) }));
   };
   const copyKeys = copyMode.state.mode === 'actions' ? [copyMode.state.key] : copyMode.state.mode === 'select' ? copyMode.state.keys : [];
   const doCopy = (citation: boolean) => {
@@ -422,7 +497,7 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
                 )}
                 <View style={s.entryRow}>
                   <RichText
-                    html={prepareDisplayText(e.display_text ?? '—', { showNikkud, showCantillation })}
+                    html={entryHtml(e, showNikkud, showCantillation)}
                     fontSize={entrySize}
                     boldFamily={font.bold}
                     style={[entryTextStyle, { flex: 1 }]}
@@ -543,16 +618,17 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
               <Pressable
                 key="all"
                 onPress={() => {
+                  setAllHere(null);
                   clearSelection();
                   setPanel('auto');
                 }}
-                style={[s.pill, s.pillCore, !selecting && s.pillOn]}
+                style={[s.pill, s.pillCore, !selection.length && s.pillOn]}
                 accessibilityRole="button"
-                aria-pressed={!selecting}
-                accessibilityState={{ selected: !selecting }}
+                aria-pressed={!selection.length}
+                accessibilityState={{ selected: !selection.length }}
                 testID="commentary-chip-all"
               >
-                <Text style={[s.pillText, s.pillTextCore, !selecting && s.pillTextOn]} numberOfLines={1}>
+                <Text style={[s.pillText, s.pillTextCore, !selection.length && s.pillTextOn]} numberOfLines={1}>
                   הכל
                 </Text>
               </Pressable>,
@@ -651,19 +727,47 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
           <Text style={s.message} testID="commentary-empty">
             {selecting && !query.trim() ? 'אין פירוש של המפרשים שנבחרו לקטע זה' : 'אין פרשנים תואמים'}
           </Text>
+          {selecting && !query.trim() ? (
+            // Same book, the chosen commentators have nothing on THIS paragraph (others do): one tap shows everything
+            // here; the filter stays for the next paragraphs.
+            <Pressable
+              onPress={() => setAllHere(key)}
+              style={[s.openBtn, { marginTop: spacing.sm }]}
+              accessibilityRole="button"
+              testID="commentary-show-all-here"
+            >
+              <Text style={s.openText}>הצג את כל המפרשים לפסקה זו</Text>
+            </Pressable>
+          ) : null}
           <Pressable
             onPress={() => {
               setQuery('');
+              setAllHere(null);
               clearSelection();
             }}
-            style={[s.openBtn, { marginTop: spacing.sm }]}
+            style={[selecting && !query.trim() ? s.linkBtn : s.openBtn, { marginTop: spacing.sm }]}
             accessibilityRole="button"
             testID="commentary-filter-reset"
           >
-            <Text style={s.openText}>הצג את כל המפרשים</Text>
+            <Text style={selecting && !query.trim() ? s.linkText : s.openText}>{selecting && !query.trim() ? 'בטל את הסינון' : 'הצג את כל המפרשים'}</Text>
           </Pressable>
         </View>
       ) : (
+        <>
+        {overriding ? (
+          <Pressable
+            onPress={() => setAllHere(null)}
+            style={s.overrideNote}
+            accessibilityRole="button"
+            accessibilityLabel={`מוצגים כל המפרשים לפסקה זו. חזרה לסינון: ${selection.length} מפרשים`}
+            testID="commentary-override-note"
+          >
+            <Text style={s.overrideText} numberOfLines={1}>
+              מוצגים כל המפרשים לפסקה זו
+            </Text>
+            <Text style={s.linkText}>חזרה לסינון</Text>
+          </Pressable>
+        ) : null}
         <ScrollView
           ref={scrollRef}
           style={{ flex: 1, opacity: loading ? 0.5 : 1 }}
@@ -686,6 +790,7 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
             </Fragment>
           ))}
         </ScrollView>
+        </>
       )}
       {copyToast.toast}
     </View>
@@ -801,6 +906,10 @@ const createStyles = (c: Palette) =>
     helpBtn: { width: 22, height: 22, marginHorizontal: spacing.xs, borderRadius: 11, borderWidth: 1, borderColor: c.border, alignItems: 'center', justifyContent: 'center' },
     helpText: { fontSize: 12, fontWeight: '700', color: c.textMuted },
     hint: { paddingHorizontal: spacing.md, paddingVertical: spacing.xs, backgroundColor: c.accentSoft },
+    linkBtn: { paddingHorizontal: spacing.sm, paddingVertical: 2 },
+    linkText: { fontSize: 12, fontWeight: '600', color: c.accent, textDecorationLine: 'underline' },
+    overrideNote: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingHorizontal: spacing.md, paddingVertical: spacing.xs, backgroundColor: c.accentSoft },
+    overrideText: { flex: 1, fontSize: 12, color: c.text, ...alignRight },
     hintText: { fontSize: 12, color: c.text, ...alignRight },
     pillsScroll: { flexGrow: 1, flexShrink: 1, backgroundColor: c.surface },
     pills: { gap: spacing.xs, paddingHorizontal: spacing.sm, paddingVertical: 3, alignItems: 'center', justifyContent: 'flex-end', flexDirection: 'row' },

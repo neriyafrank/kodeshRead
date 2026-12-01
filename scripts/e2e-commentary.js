@@ -141,6 +141,27 @@ try {
     assert.deepStrictEqual(await tid('commentary-group-name').allInnerTexts(), ['רש"י', 'תוספות']);
     step('drawer follows the tapped paragraph');
 
+    // Same book: the chosen commentator (רש"י) has nothing on paragraph 2 while תוספות does: the filter stays, with a
+    // one-tap "הצג את כל המפרשים לפסקה זו"; the next paragraph is filtered again.
+    await tid('commentary-chip').filter({ hasText: 'רש"י' }).click();
+    await tid('commentary-focus-row').waitFor();
+    await tid('para-4').click();
+    await tid('commentary-empty').waitFor({ timeout: 10000 });
+    assert.strictEqual((await tid('commentary-empty').innerText()).trim(), 'אין פירוש של המפרשים שנבחרו לקטע זה');
+    assert.strictEqual(await page.evaluate(() => getComputedStyle(document.querySelector('[data-testid="commentary-empty"]')).direction), 'rtl');
+    assert.strictEqual((await tid('commentary-show-all-here').innerText()).trim(), 'הצג את כל המפרשים לפסקה זו');
+    assert.strictEqual((await tid('commentary-filter-reset').innerText()).trim(), 'בטל את הסינון');
+    await shot('2-empty-same-book');
+    await tid('commentary-show-all-here').click();
+    await page.waitForFunction(() => [...document.querySelectorAll('[data-testid="commentary-group-name"]')].map((e) => e.innerText).join() === 'תוספות');
+    await tid('commentary-override-note').waitFor();
+    await tid('para-5').click();
+    await page.waitForFunction(() => document.querySelector('[data-testid="commentary-focus-row"]')?.getAttribute('aria-label') === 'רש"י');
+    assert.strictEqual(await tid('commentary-override-note').count(), 0);
+    await tid('commentary-chip-all').click();
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid="commentary-group-name"]').length === 2);
+    step('same book: no note of the chosen commentator here -> "הצג את כל המפרשים לפסקה זו"; the filter applies again on the next paragraph');
+
     // Paragraph-specific Rashi on a Bavli amud: paragraph 3 (line 5) shows only רש"י שורה ג ("העני עומד
     // בחוץ" + "חייב"), paragraph 5 (line 7) only שורה ה ("שניהם פטורין"), paragraph 7 (line 9) only שורה ז.
     const rashiOnly = async (line, header, ...needles) => {
@@ -164,7 +185,11 @@ try {
     await shot('2a-paragraph-rashi');
     step('paragraph-specific רש"י on a Bavli amud (שורה N = N-th paragraph)');
 
-    // Next paragraph with commentaries (line 7: one רש"י line link); the text scrolls with it.
+    // Next paragraph with commentaries: line 6 (only תוספות' amud-level block: every line it covers counts), then
+    // line 7 (one רש"י line link); the text scrolls with it.
+    await tid('commentary-next').click();
+    await page.waitForFunction(() => [...document.querySelectorAll('[data-testid="commentary-group-name"]')].map((e) => e.innerText).join() === 'תוספות');
+    assert.deepStrictEqual(await tid('commentary-group-name').allInnerTexts(), ['תוספות']);
     await tid('commentary-next').click();
     await page.waitForFunction(() => {
       const d = [...document.querySelectorAll('[data-testid="commentary-entry-direct"]')];
@@ -341,16 +366,14 @@ try {
     // Bidirectional: from a רש"י paragraph the drawer shows the base amud; "פתח בספר" opens the
     // base book at the unit and highlights the whole block.
     await tid('para-7').click();
-    // The sticky רש"י selection matches nothing here (the drawer holds only the base text שבת):
-    // clean RTL empty state with a 1-tap way back to everything.
-    await tid('commentary-empty').waitFor({ timeout: 10000 });
-    assert.strictEqual((await tid('commentary-empty').innerText()).trim(), 'אין פירוש של המפרשים שנבחרו לקטע זה');
-    assert.strictEqual(await page.evaluate(() => getComputedStyle(document.querySelector('[data-testid="commentary-empty"]')).direction), 'rtl');
-    assert.strictEqual((await tid('commentary-filter-reset').innerText()).trim(), 'הצג את כל המפרשים');
-    await shot('4b-empty-state');
-    await tid('commentary-filter-reset').click();
-    step('empty state for a verse without the chosen commentators + "הצג את כל המפרשים"');
+    // The רש"י filter was picked in שבת; this is another book whose drawer has no רש"י at all (only the base text
+    // שבת): the stale selection is dropped (הכל) and the base text shows at once - never a "no commentaries of the
+    // selected commentator" empty state.
     await page.waitForFunction(() => [...document.querySelectorAll('[data-testid="commentary-group-name"], [data-testid="commentary-focus-row"]')].some((e) => (e.dataset.testid === 'commentary-focus-row' ? e.getAttribute('aria-label') : e.innerText) === 'שבת'));
+    assert.strictEqual(await tid('commentary-empty').count(), 0, 'no stale-filter empty state in another book');
+    assert.strictEqual(await tid('commentary-active-name').count(), 0, 'no active commentator carried over');
+    await shot('4b-other-book');
+    step('another book: a commentator filter that does not exist there is dropped (base text shown, no empty state)');
     await tid('commentary-open-block').first().click();
     await page.waitForFunction(() => /^שבת/.test(document.querySelector('[data-testid^="tab-"][aria-selected="true"]')?.innerText || ''));
     // Rows whose highlight glow (an absolutely positioned, coloured layer) is visible; the
@@ -565,7 +588,7 @@ try {
       assert.ok(afterVerse.every((n) => ['רש"י', 'גור אריה'].includes(n)), `selection sticks on the next verse (${afterVerse})`);
     } else {
       assert.strictEqual(emptyText, 'אין פירוש של המפרשים שנבחרו לקטע זה');
-      assert.strictEqual((await tid('commentary-filter-reset').innerText()).trim(), 'הצג את כל המפרשים');
+      assert.strictEqual((await tid('commentary-filter-reset').innerText()).trim(), 'בטל את הסינון');
       await tid('commentary-filter-reset').click();
       await page.waitForFunction(() => document.querySelectorAll('[data-testid="commentary-group"]').length > 0);
       assert.strictEqual(await tid('commentary-chip-all').getAttribute('aria-pressed'), 'true');

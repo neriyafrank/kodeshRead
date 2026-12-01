@@ -380,6 +380,33 @@ function BookReaderImpl({ tab }: Props) {
     };
   }, [pendingJump, totalLines, ready, focused, runJump]);
 
+  // Covered by another screen (Search, Library ...): the reading position is frozen. On the web a hidden list's
+  // scroll offset can be reset, so when the reader is focused again (and no jump is waiting) the saved reading line is
+  // put back on the reading line instead of whatever the reset offset shows.
+  const coveredAt = useRef<{ currentLineIndex: number; lineOffset?: number } | null>(null);
+  useEffect(() => {
+    if (!focused) {
+      coveredAt.current = { ...position.current };
+      return;
+    }
+    const saved = coveredAt.current;
+    coveredAt.current = null;
+    if (!saved || useTabs.getState().pendingJump?.tabId === tabId) return;
+    requestAnimationFrame(() => {
+      const list = listRef.current;
+      const w = winRef.current;
+      if (!list || !w || !focusedRef.current) return;
+      const idx = indexOfLine(w.rows, saved.currentLineIndex);
+      if (idx < 0) return;
+      const layout = list.getLayout(idx);
+      const top = layout ? layout.y + list.getFirstItemOffset() - lastY.current : NaN;
+      if (layout && Math.abs(top + (saved.lineOffset ?? 0) - ANCHOR) <= 4) return; // still where it was
+      settleUntil.current = Date.now() + JUMP_SETTLE_MS;
+      position.current = { ...position.current, ...saved };
+      void list.scrollToIndex({ index: idx, animated: false, viewOffset: (saved.lineOffset ?? 0) - ANCHOR });
+    });
+  }, [focused, tabId]);
+
   // The row glows for 2 seconds; searched words glow a little longer and fade out.
   useEffect(() => {
     if (!highlight) return;
@@ -415,6 +442,8 @@ function BookReaderImpl({ tab }: Props) {
   );
 
   const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    // A covered reader (another screen on top) never moves its saved position (a hidden web list resets its offset).
+    if (!focusedRef.current) return;
     const y = e.nativeEvent.contentOffset.y;
     lastY.current = y;
 
@@ -560,6 +589,10 @@ function BookReaderImpl({ tab }: Props) {
   };
   const prevLinked = linkedNeighbour(-1);
   const nextLinked = linkedNeighbour(1);
+  // The drawer loads the ‹ › targets in the background once the current paragraph is shown (next first).
+  const nextLine = nextLinked?.line_index;
+  const prevLine = prevLinked?.line_index;
+  const prefetchLines = useMemo(() => [nextLine, prevLine].filter((l): l is number => l != null), [nextLine, prevLine]);
   const stepTo = (row: ReaderRow | null) => {
     if (!row) return;
     setSelected({ line: row.line_index, tocPath: row.toc_path });
@@ -663,6 +696,7 @@ function BookReaderImpl({ tab }: Props) {
           hasNext={!!nextLinked}
           onPrev={() => stepTo(prevLinked)}
           onNext={() => stepTo(nextLinked)}
+          prefetchLines={prefetchLines}
           onClose={() => setSelected(null)}
           onDragging={setResizing}
           onOpenEntry={(e) => {

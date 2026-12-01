@@ -75,12 +75,21 @@ export const MAX_BLOCK_LINES: number;
 /** "ברמת הפרק" / "ברמת הסימן" / "ברמת העמוד" ... for a canonical unit kind; "ברמת היחידה" when unknown. */
 export function scopeLabel(kind: string): string;
 /** Innermost aligned unit of every partner book containing `line` (both directions). */
-export function fetchUnitLinks(db: LibraryDb, bookId: number, line: number): Promise<UnitLink[]>;
+export function fetchUnitLinks(db: LibraryDb, bookId: number, line: number, opts?: LoadOptions): Promise<UnitLink[]>;
+/** Options of a drawer lookup: `isStale()` true = the drawer moved on; the lookup rejects with a StaleLoadError at its next step. */
+export interface LoadOptions {
+  isStale?: () => boolean;
+}
+export class StaleLoadError extends Error {
+  readonly stale: true;
+}
+/** A lookup abandoned through `opts.isStale` (not a failure: never shown, never cached). */
+export function isStaleError(e: unknown): e is StaleLoadError;
 export function clearRefCache(db?: object | null): void;
 
 export function fetchLinkCounts(db: LibraryDb, bookId: number, from: number, to: number): Promise<Map<number, number>>;
 export function attachLinkCounts<T extends { line_index: number }>(rows: T[], counts: Map<number, number>): (T & { link_count: number })[];
-export function fetchLinkedEntries(db: LibraryDb, bookId: number, line: number): Promise<LinkedEntry[]>;
+export function fetchLinkedEntries(db: LibraryDb, bookId: number, line: number, opts?: LoadOptions): Promise<LinkedEntry[]>;
 export function commentatorName(title: string): string;
 export function groupLinkedEntries(entries: LinkedEntry[]): CommentaryGroup[];
 /** Drawer groups of parallel works (one per parallel book, linkType 'parallel'). */

@@ -39,6 +39,23 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > VACUUM) print the `links:` summary; the workflow fails on 0 rows; `split-library.js` checks core + extended links == full and both
 > `idx_links_a/b`. The device never reads `links/`. Self-tested (`links 1b:`, `two-stage: line-exact links`).
 
+> **Commentary drawer speed & book-scoped filter (no schema change):** `shared/commentary.js` issues a CONSTANT number of
+> statements per paragraph (was one per explicit link + per block + per coarse check: ~220 on a busy verse of the full library):
+> explicit-link rows + `ref_links` units of every holder at once, then batched `(VALUES ...)` lookups per owning database
+> (`coarseRanges` = 2nd body paragraph via LIMIT 1 OFFSET 1, `blockRows`, `explicitLinkTexts` only for links outside a kept
+> block), `coarseKind` memoized per database. `refPartners` caches each partner's widest range (`span`, one covering-index pass per
+> book) so `overlapRows` seeks `start BETWEEN from - span AND to` instead of walking every earlier unit; link counts read only
+> covering-index columns (`lean`). `dedupeCommentaryGroups` normalizes text only for same-name groups. `opts.isStale()` ->
+> `StaleLoadError` / `isStaleError` (rapid ‹ ›: abandoned loads stop at their next statement). `CommentaryPane`: live keys = shown
+> paragraph + `prefetchLines` (BookReader's ‹ › neighbours, loaded in the background), per-library LRU `commentaryCache`, memoized
+> entry HTML. Commentator selection is book-scoped (`commentaryStore.selectionBookId`, `commentaryRank.scopeSelection`): on another
+> book only the keys present on its first shown paragraph are kept (none = הכל, never a stale empty state); in the same book the
+> filter stays and the empty state offers `הצג את כל המפרשים לפסקה זו` (`commentary-show-all-here`, one paragraph, `commentary-override-note`)
+> + `בטל את הסינון`. A covered reader ignores `onScroll` and restores its reading line on refocus (web resets hidden scroll offsets).
+> Benchmark: `npm run perf:commentary` (`scripts/perf-commentary.js` + `scripts/perf/synthCommentary.js`, core + extended, ~88
+> commentators / verse, 2.7M link rows; `--code=` / `--compare=` / `--explain`). Self-tested (`drawer perf:` vs the pre-optimization
+> reference, `commentator filter:`), `e2e:commentary`.
+
 > **Streaming ingestion (schema v6):** `shared/pipeline.js` runs scan -> books -> links -> finalize. The scan
 > persists folders/files breadth-first in the SQLite `import_queue` (one folder per transaction, non-text files
 > counted in `skipped_count`, never read); books are written one per transaction (lines, TOC, FTS and the

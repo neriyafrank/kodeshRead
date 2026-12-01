@@ -32,6 +32,9 @@
  *   --code      load the app modules (shared/*.js) from another checkout, e.g. a `git worktree` of the commit
  *               before an optimization: the same benchmark and database measure the old code
  *               (git worktree add dist/perf/before <commit> && npm run perf:bench -- --code=dist/perf/before)
+ *
+ * The commentary drawer (open / ‹ › stepping / rapid stepping over a two-stage library with Phase 1b links) has its own
+ * benchmark: `npm run perf:commentary` (scripts/perf-commentary.js, same --code / --json / --compare / --explain).
  */
 /* global __dirname */
 'use strict';

@@ -570,8 +570,29 @@ function selectCommentaries(ranked, selection) {
   return ranked.filter((r) => want.has(r.key));
 }
 
+/**
+ * The commentator selection scoped to the book it was made in. `state` = { selection, bookId } (the book the selection
+ * was picked in); `availableKeys` = commentator keys shown for the first paragraph loaded in `bookId`.
+ *  - same book (or no selection): unchanged; a paragraph of the same book where the chosen commentators have nothing
+ *    keeps the filter (the drawer offers "הצג את כל המפרשים לפסקה זו");
+ *  - another book: keys are canonical commentator keys (רש"י on שבת = רש"י on ברכות), so only the keys that exist
+ *    in the new book are kept; none left = הכל. A stale filter never leaves the drawer on an empty state just because
+ *    the chosen commentator does not exist in the new book.
+ * Returns { selection, bookId, changed }.
+ */
+function scopeSelection(state, bookId, availableKeys) {
+  const sel = (state && state.selection) || [];
+  const from = state && state.bookId != null ? state.bookId : null;
+  if (!sel.length) return { selection: sel, bookId: from, changed: false };
+  if (from === bookId) return { selection: sel, bookId, changed: false };
+  if (from == null) return { selection: sel, bookId, changed: true };
+  const have = new Set(availableKeys || []);
+  return { selection: sel.filter((k) => have.has(k)), bookId, changed: true };
+}
+
 module.exports = {
   nextSelection,
+  scopeSelection,
   selectCommentaries,
   CORE_LISTS,
   CORPUS_LABEL,

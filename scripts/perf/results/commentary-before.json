@@ -1,0 +1,62 @@
+{
+  "fixture": "synthCommentary",
+  "runs": 15,
+  "results": [
+    {
+      "flow": "commentary",
+      "name": "open drawer @פרק א פסוק א (cold)",
+      "ms": 42.64,
+      "q": 222,
+      "note": "64 commentators, 228 entries"
+    },
+    {
+      "flow": "commentary",
+      "name": "open drawer @פרק כה פסוק יב (cold)",
+      "ms": 46.75,
+      "q": 230,
+      "note": "66 commentators, 239 entries"
+    },
+    {
+      "flow": "commentary",
+      "name": "open drawer @פרק כה heading (chapter intros) (cold)",
+      "ms": 34.27,
+      "q": 143,
+      "note": "32 commentators, 172 entries"
+    },
+    {
+      "flow": "commentary",
+      "name": "step › 15 verses (sequential, warm connection)",
+      "ms": 421.43,
+      "q": 3453,
+      "note": "25.1 ms / step"
+    },
+    {
+      "flow": "commentary",
+      "name": "rapid › x10 (time to the last paragraph)",
+      "ms": 277.03,
+      "q": 2133,
+      "note": "63 commentators on the last"
+    },
+    {
+      "flow": "commentary",
+      "name": "visit 10 verses ›, then step ‹ back over them (back = LRU hits)",
+      "ms": 282.34,
+      "q": 2162,
+      "note": "the 10 steps back: 0.02 ms"
+    },
+    {
+      "flow": "commentary",
+      "name": "group + dedupe + rank (JS only, busiest verse)",
+      "ms": 6.39,
+      "q": 0,
+      "note": "228 entries -> 64 cards"
+    },
+    {
+      "flow": "commentary",
+      "name": "reader link counts: first window + 5 chunks",
+      "ms": 149.2,
+      "q": 24,
+      "note": "1100 linked lines"
+    }
+  ]
+}
