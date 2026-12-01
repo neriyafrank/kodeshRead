@@ -385,7 +385,7 @@ async function linksPhase(db, o, report, out) {
   const total = plan.jobs.length;
   const byId = new Map(plan.books.map((b) => [b.id, b]));
   const perTx = Math.max(1, o.linksPerTransaction || 20);
-  out.refLinks = { pairs: total, units: 0 };
+  out.refLinks = { pairs: total, units: 0, heuristics: { shuraClamps: 0, ordinalVerses: 0, shuraClampBooks: [], ordinalVerseBooks: [] } };
   for (;;) {
     const stop = o.shouldStop ? o.shouldStop() : null;
     if (stop) return stop;
@@ -419,6 +419,11 @@ async function linksPhase(db, o, report, out) {
       onBook: (b) => report('links', b.index, b.total, b.title),
     });
     out.refLinks.units += r.units;
+    const h = out.refLinks.heuristics;
+    h.shuraClamps += r.heuristics.shuraClamps;
+    h.ordinalVerses += r.heuristics.ordinalVerses;
+    for (const t of r.heuristics.shuraClampBooks) if (h.shuraClampBooks.length < 20) h.shuraClampBooks.push(t);
+    for (const t of r.heuristics.ordinalVerseBooks) if (h.ordinalVerseBooks.length < 20) h.ordinalVerseBooks.push(t);
     if (r.stopped) return r.stopped;
     await o.yieldToUI();
   }

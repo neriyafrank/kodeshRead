@@ -106,12 +106,15 @@ try {
     // Talmud Bavli: Rashi is #1 (ahead of Tosafot); regular commentators carry no tier badge at all.
     assert.strictEqual(await tid('commentary-tier').count(), 0, 'no עיקריים / נוספים badge on commentators');
     assert.ok((await tid('commentary-group').first().innerText()).includes('רש"י'), 'Rashi is the first card');
-    // רש"י: only the entries of שורה א (2); תוספות has no שורה headings: its whole amud block (2).
-    // The 3 explicitly linked dibburim are marked.
+    // רש"י: only the entries of שורה א (2). תוספות has no שורה headings (a coarse amud block) but an exact link at
+    // this paragraph: the exact dibbur wins over the block (1). The 3 explicitly linked dibburim are marked.
     const entries = page.locator('[data-testid^="commentary-entry"]');
-    assert.strictEqual(await entries.count(), 4);
-    assert.strictEqual(await tid('commentary-entry-direct').count(), 3);
-    assert.strictEqual(await tid('commentary-open-block').count(), 2);
+    assert.strictEqual(await entries.count(), 3);
+    // Direct marks are drawn inside a block (רש"י's 2); תוספות' exact dibbur is the whole card (no block to mark it in).
+    assert.strictEqual(await tid('commentary-entry-direct').count(), 2);
+    assert.strictEqual(await tid('commentary-open-block').count(), 1, 'רש"י opens its שורה block');
+    assert.strictEqual(await tid('commentary-open-group').count(), 1, 'תוספות opens at its exact dibbur');
+    assert.strictEqual(await tid('commentary-scope').count(), 0, 'no coarse block shown on this paragraph');
     // The block bar names the unit with the commentary's own heading ("דף ב."), not the normalized key.
     assert.ok((await tid('commentary-block').first().innerText()).includes('דף ב. · שורה א'), await tid('commentary-block').first().innerText());
     // The "שורה א" sub-heading is the block's label, not a standalone row in the drawer body.
@@ -131,6 +134,8 @@ try {
     await page.waitForFunction(() => document.querySelectorAll('[data-testid="commentary-entry-direct"]').length === 0);
     assert.deepStrictEqual(await tid('commentary-group-name').allInnerTexts(), ['תוספות']);
     assert.strictEqual(await page.locator('[data-testid^="commentary-entry"]').count(), 2);
+    // A coarse (amud-level) link is labelled honestly.
+    assert.deepStrictEqual(await tid('commentary-scope').allInnerTexts(), ['ברמת העמוד']);
     await tid('para-5').click();
     await page.waitForFunction(() => document.querySelectorAll('[data-testid="commentary-group-name"]').length === 2);
     assert.deepStrictEqual(await tid('commentary-group-name').allInnerTexts(), ['רש"י', 'תוספות']);
@@ -218,6 +223,13 @@ try {
     );
     step(`follow mode re-syncs on scroll ("${(await firstEntry()).split('\n').pop().slice(0, 20)}…")`);
     await tid('commentary-follow').click();
+    // Follow mode may stop on a paragraph covered only by תוספות' amud-level block (every covered line counts now):
+    // step on (← = next linked paragraph) to one that also has a רש"י note.
+    for (let i = 0; i < 20 && !(await tid('commentary-chip').filter({ hasText: 'רש"י' }).count()); i++) {
+      if (await tid('commentary-next').isDisabled()) break;
+      await tid('commentary-next').click();
+      await page.waitForTimeout(250);
+    }
 
     // Single-commentator focus (רש"י only) stays on while the drawer opens another book's paragraph.
     await tid('commentary-chip').filter({ hasText: 'רש"י' }).click();
@@ -422,7 +434,9 @@ try {
     // Smart default: only the top 3 open; the rest are one-line headers without text.
     assert.deepStrictEqual(await expandedFlags(), [true, true, true, false, false, false, false, false]);
     assert.strictEqual(await card('גור אריה').locator('[data-testid^="commentary-entry"]').count(), 0);
-    assert.ok((await card('רש"י').locator('[data-testid^="commentary-entry"]').count()) >= 5);
+    // The sample רש"י is chapter-level (ref_links) but has exact `links` rows for this verse: its 2 exact dibburim win.
+    assert.strictEqual(await card('רש"י').locator('[data-testid^="commentary-entry"]').count(), 2);
+    assert.strictEqual(await card('רש"י').locator('[data-testid="commentary-scope"]').count(), 0, 'exact links: no coarse badge');
     const collapsedH = (await card('גור אריה').boundingBox()).height;
     assert.ok(collapsedH < 60, `collapsed card is a single line (${collapsedH}px)`);
     await shot('6-many-collapsed');
@@ -503,7 +517,8 @@ try {
     await chip('רש"י').click();
     await showing(['רש"י']);
     assert.strictEqual(await openCount(), 1);
-    await page.waitForFunction(() => document.querySelectorAll('[data-testid^="commentary-entry"]').length >= 5, null, { timeout: 5000 });
+    // Verse 2: the sample רש"י has one exact `links` row here, which wins over its chapter-level block.
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid^="commentary-entry"]').length === 1, null, { timeout: 5000 });
     assert.strictEqual(await tid('commentary-chip-all').getAttribute('aria-pressed'), 'false');
     assert.strictEqual(await chip('רש"י').getAttribute('aria-pressed'), 'true');
     await shot('7a-single');
@@ -786,7 +801,7 @@ try {
     console.log('\nall commentary e2e checks passed');
   } catch (e) {
     await shot('failure');
-    console.error('✗', e.message);
+    console.error('✗', e.message); if (process.env.E2E_STACK) console.error(e.stack);
     if (errors.length) console.error('console errors:', errors.slice(0, 5));
     process.exitCode = 1;
   } finally {

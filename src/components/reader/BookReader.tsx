@@ -24,7 +24,9 @@
  *   padding, and leading verse / seif numbers "(א)" sit in a subtle margin column.
  * - Paragraphs with entries in `links` open the commentary drawer when tapped (counts are fetched
  *   with each window chunk; there is no count badge), docked under the text as a resizable split
- *   view and synchronized to it.
+ *   view and synchronized to it. `link_count` comes from commentary.fetchLinkCounts: every line a
+ *   `ref_links` block covers counts (not only its first line), with the same parent-intro rule as the
+ *   drawer, so a tap and the ‹ › steps agree on which lines have commentary.
  * - Chumash books (בראשית..דברים) get subtle centered parsha / aliyah dividers above the verse
  *   each one starts at (shared/torahParshiot.js). They are drawn outside the paragraph rows'
  *   press targets and change no stored line, index or link.

@@ -43,14 +43,22 @@ export function markerKey(text: string | null | undefined): string | null;
 export function seifMarkerKey(text: string | null | undefined): string | null;
 export function headingLeadText(cleanText: string | null | undefined, title: string): string | null;
 /** `ordinal: false`: markers only (never "n-th line = verse n"). */
-export function inlineUnits(contentLines: { line: number; text: string }[], unit: { start: number; end: number }, opts?: { ordinal?: boolean }): Map<string, { start: number; end: number }>;
+export function inlineUnits(contentLines: { line: number; text: string }[], unit: { start: number; end: number }, opts?: { ordinal?: boolean }): Map<string, { start: number; end: number }> & { byPosition?: boolean };
+/** Counters of the silent alignment heuristics (summed per build, printed once). */
+export interface AlignStats {
+  /** "שורה N" beyond the amud's paragraph count, clamped to its last paragraph. */
+  shuraClamps: number;
+  /** Verses resolved as "the n-th line of the chapter" (the base has no "(א)" markers). */
+  ordinalVerses: number;
+}
+export function newAlignStats(): AlignStats;
 export function alignUnits(
   baseUnits: BookUnit[],
   commUnits: BookUnit[],
   /** With `text`, a unit whose דיבורים carry "(ב)" markers is split per seif / verse. */
   commContent: number[] | Set<number> | { line: number; text?: string | null }[],
   baseContent?: (unit: BookUnit) => Promise<{ line: number; text: string }[]>,
-  opts?: { splitMarkers?: boolean },
+  opts?: { splitMarkers?: boolean; stats?: AlignStats },
 ): Promise<{ refKey: string; baseStart: number; baseEnd: number; commStart: number; commEnd: number }[]>;
 export function multiUnits(commUnits: BookUnit[], targets: Map<string, number>): Map<number, BookUnit[]>;
 export function multiTargets(books: { id: number; title: string; aliases?: string[]; categoryPath?: string }[], scope: object): Map<string, number>;

@@ -879,20 +879,24 @@ async function main() {
       assert.ok(n >= 20, `links=${n}`);
       const shabbat = (await db.all("SELECT id FROM books WHERE title='שבת'", []))[0].id;
       const counts = await commentary.fetchLinkCounts(db, shabbat, 1, 30);
-      // 2x רש"י line links + תוספות + the רש"י שורה א unit (paragraph-level alignment of the sample רש"י).
-      assert.strictEqual(counts.get(3), 4, `line 3: ${counts.get(3)}`);
+      // 2x רש"י line links + תוספות + the רש"י שורה א unit (paragraph-level alignment of the sample רש"י)
+      // + the תוספות amud block (no שורה headings: it covers every line of the amud, not only its heading).
+      assert.strictEqual(counts.get(3), 5, `line 3: ${counts.get(3)}`);
       assert.strictEqual(counts.get(2), 1, 'amud heading: only תוספות (no שורה headings) is aligned at the amud');
-      assert.ok(!counts.has(4));
+      assert.strictEqual(counts.get(4), 1, 'paragraph 2: inside the תוספות amud block');
       const rows = commentary.attachLinkCounts(await reader.fetchRange(db, shabbat, 1, 10), counts);
-      assert.strictEqual(rows.find((r) => r.line_index === 3).link_count, 4);
-      assert.strictEqual(rows.find((r) => r.line_index === 4).link_count, 0);
-      // רש"י: only the entries of שורה א (paragraph 1) -- the heading row is not an entry; תוספות (no
-      // שורה headings) keeps its whole amud block. The explicitly linked dibburim are `direct`.
+      assert.strictEqual(rows.find((r) => r.line_index === 3).link_count, 5);
+      assert.strictEqual(rows.find((r) => r.line_index === 4).link_count, 1);
+      // רש"י: only the entries of שורה א (paragraph 1) -- the heading row is not an entry. תוספות (no שורה headings)
+      // has a coarse amud block AND an exact link at this line: the exact link wins (one dibbur, no block).
       const groups = commentary.groupLinkedEntries(await commentary.fetchLinkedEntries(db, shabbat, 3));
-      assert.deepStrictEqual(groups.map((g) => [g.name, g.entries.length, g.entries.filter((e) => e.direct).length]), [['רש"י', 2, 2], ['תוספות', 2, 1]]);
+      assert.deepStrictEqual(groups.map((g) => [g.name, g.entries.length, g.entries.filter((e) => e.direct).length]), [['רש"י', 2, 2], ['תוספות', 1, 1]]);
       assert.ok(groups[0].entries.every((e) => e.display_text && e.toc_path === 'דף ב. > שורה א'), JSON.stringify(groups[0].entries));
       assert.deepStrictEqual(groups[0].block, { refKey: 'דף ב|עמוד א|שורה א', start: 3, end: 5 });
-      assert.deepStrictEqual(groups[1].block, { refKey: 'דף ב|עמוד א', start: 2, end: 4 });
+      assert.strictEqual(groups[1].block, null, 'exact link instead of the coarse amud block');
+      // Line 4 (no exact link of תוספות): the coarse amud block, honestly labelled.
+      const g4 = commentary.groupLinkedEntries(await commentary.fetchLinkedEntries(db, shabbat, 4)).find((g) => g.name === 'תוספות');
+      assert.deepStrictEqual(g4.block, { refKey: 'דף ב|עמוד א', start: 2, end: 4, coarse: true, scope: 'ברמת העמוד' });
       // Reverse direction: from the commentary back to the Gemara line.
       const rashi = groups[0].bookId;
       const back = commentary.groupLinkedEntries(await commentary.fetchLinkedEntries(db, rashi, groups[0].entries[0].line));
@@ -1130,6 +1134,7 @@ async function main() {
   await cloudLibraryTests();
   await resumableIngestionTests();
   await refAlignTests();
+  await commentaryLinksPhase1aTests();
   await otzariaSampleTests();
   await otzariaIndexTests();
   // 6. Schema v6 streaming pipeline (import_queue, book_units) + the Android foreground service.
@@ -1838,8 +1843,13 @@ async function starterPackTests() {
       assert.ok(names.includes('רש"י') && names.includes('אונקלוס'), names.join(','));
       assert.ok(!names.includes('רמב"ן'), 'only the bundled commentaries are there');
       const rashi = groups.find((g) => g.name === 'רש"י');
-      const ref = await commentary.fetchLinkedEntries(core, base, 3);
-      assert.deepStrictEqual(rashi.entries.map((e) => e.display_text), commentary.groupLinkedEntries(ref).find((g) => g.name === 'רש"י').entries.map((e) => e.display_text));
+      const ref = commentary.groupLinkedEntries(await commentary.fetchLinkedEntries(core, base, 3)).find((g) => g.name === 'רש"י');
+      // The full sample library also has exact `links` rows for רש"י at this verse: they win over its chapter-level block.
+      // The starter pack ships ref_links only: the same chapter-level block, labelled as coarse, containing those lines.
+      assert.ok(ref.block === null && ref.entries.length >= 1 && ref.entries.every((e) => e.direct), 'full library: exact links');
+      assert.deepStrictEqual(rashi.block && [rashi.block.coarse, rashi.block.scope], [true, 'ברמת הפרק']);
+      const starterTexts = rashi.entries.map((e) => e.display_text);
+      for (const e of ref.entries) assert.ok(starterTexts.includes(e.display_text), 'the exact lines are inside the starter block');
       // The search scope picker / library catalog builds over the starter source (commentaries nested under their base).
       const cat = libraryCatalogOf(await sources.loadCatalog(router));
       assert.deepStrictEqual(cat.commentariesOf(base).map((c) => c.name).sort(), ['אונקלוס', 'רש"י']);
@@ -1853,8 +1863,12 @@ async function starterPackTests() {
       assert.strictEqual(res.bookId, shabbat);
       const [fromStarter, fromCore] = [router, core].map((r) => commentary.fetchLinkedEntries(r, shabbat, 3));
       const [a, b] = [commentary.groupLinkedEntries(await fromStarter), commentary.groupLinkedEntries(await fromCore)];
-      assert.deepStrictEqual(a.map((g) => [g.name, g.entries.length, g.block]), b.map((g) => [g.name, g.entries.length, g.block]));
+      // רש"י (paragraph-exact ref_links) is identical; תוספות (amud-level ref_links) shows its exact `links` row in the
+      // full sample library and its coarse amud block in the starter pack (which ships no link files).
+      assert.deepStrictEqual([a[0].name, a[0].entries.length, a[0].block], [b[0].name, b[0].entries.length, b[0].block]);
       assert.deepStrictEqual(a.map((g) => g.name), ['רש"י', 'תוספות']);
+      assert.deepStrictEqual(b.map((g) => g.name), ['רש"י', 'תוספות']);
+      assert.deepStrictEqual([a[1].block.coarse, a[1].block.scope, b[1].block], [true, 'ברמת העמוד', null]);
       assert.deepStrictEqual(a[0].block, { refKey: 'דף ב|עמוד א|שורה א', start: 3, end: 5 });
       assert.ok(a[0].entries.every((e) => e.toc_path === 'דף ב. > שורה א'));
       const rashi = a[0].bookId;
@@ -3616,6 +3630,15 @@ async function refAlignTests() {
     const proc = spawnSync(process.execPath, [path.join(__dirname, 'build-db.js'), `--source=${lib}`, `--out=${out}`, `--links=${links}`], { encoding: 'utf8' });
     if (proc.status !== 0) throw new Error('ref fixture build failed:\n' + proc.stderr);
     await check('refAlign: build reports aligned units', () => assert.ok(/ref links: 10 commentary\/base pair\(s\)/.test(proc.stdout), proc.stdout));
+    await check('refAlign: build log summarizes the silent heuristics (שורה N clamps, verses by line position)', () => {
+      // סוכה: "שורה טז" > 6 paragraphs (clamped); רות: no "(א)" markers, מצודת דוד פסוק ג = the 3rd line.
+      const line = proc.stdout.split('\n').filter((l) => l.includes('alignment heuristics'));
+      assert.strictEqual(line.length, 1, 'one summary line per build, never one per unit');
+      assert.ok(/1 "שורה N" clamp\(s\) .*e\.g\. רש"י על סוכה\), 1 verse\(s\) aligned by line position .*e\.g\. מצודת דוד על רות/.test(line[0]), line[0]);
+      const h = refAlign.newAlignStats();
+      assert.deepStrictEqual(h, { shuraClamps: 0, ordinalVerses: 0 });
+      assert.strictEqual(indexer.formatHeuristics({ ...h, shuraClampBooks: [], ordinalVerseBooks: [] }), null);
+    });
 
     const db = openWritable(out);
     const r = db.read;
@@ -3679,14 +3702,22 @@ async function refAlignTests() {
       const fromBase = await commentary.fetchUnitLinks(r, BR, 5);
       assert.deepStrictEqual(fromBase.map((u) => [u.otherBookId, u.otherStart, u.otherEnd]).sort((a, b) => a[0] - b[0]), [[RASHI, 7, 9], [RAMBAN, 7, 8]].sort((a, b) => a[0] - b[0]));
     });
-    await check('refAlign: link-count badges on unit starts', async () => {
+    await check('refAlign: link counts on every covered line (same rule as the drawer)', async () => {
       const counts = await commentary.fetchLinkCounts(r, BR, 1, 9);
       assert.strictEqual(counts.get(3), 2, 'פסוק א: רש"י + רמב"ן');
       assert.strictEqual(counts.get(2), 1, 'פרק א: רמב"ן intro');
-      assert.strictEqual(counts.get(4), 1, 'explicit line link');
-      assert.ok(!counts.has(7), 'no unit starts on a content line');
+      assert.strictEqual(counts.get(4), 3, 'verse text: רש"י + רמב"ן units + the explicit line link');
+      assert.strictEqual(counts.get(6), 3, 'פסוק ב text: both units + the explicit link (rashi 8)');
+      assert.ok(!counts.has(7), 'פרק ב heading: nothing aligned there');
+      for (let l = 1; l <= 9; l++) {
+        const shown = (await commentary.fetchUnitLinks(r, BR, l)).filter((u) => u.role === 'base').length;
+        const [{ n }] = await r.all('SELECT COUNT(*) AS n FROM links WHERE (book_a_id = ? AND line_a = ?) OR (book_b_id = ? AND line_b = ?)', [BR, l, BR, l]);
+        assert.strictEqual(counts.get(l) || 0, shown + n, `line ${l}: count == units shown + explicit links`);
+      }
       const back = await commentary.fetchLinkCounts(r, RASHI, 1, 12);
       assert.strictEqual(back.get(3), 1);
+      assert.strictEqual(back.get(4), 2, 'a dibbur inside the unit: the unit + its explicit link');
+      assert.strictEqual(back.get(5), 1, 'every dibbur of the unit counts, not only the unit heading');
     });
     await check('refAlign: inline verses, Talmud amud notation, Mishnah vs Talmud, Shulchan Aruch', async () => {
       const yona = await id('יונה');
@@ -3807,6 +3838,118 @@ async function refAlignTests() {
 }
 
 /**
+ * Commentary links, Phase 1a (shared/commentary.js, no schema change): exact `links` rows win over a coarse ref_links
+ * block, a parent-level intro never bleeds onto sibling verses that have finer notes, coarse blocks carry a scope badge
+ * + a truncation flag ("המשך בספר"), and fetchLinkCounts counts every covered line with the drawer's own rule.
+ */
+async function commentaryLinksPhase1aTests() {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kodeshread-links1a-'));
+  try {
+    const lib = path.join(tmp, 'lib');
+    const w = (rel, lines) => { fs.mkdirSync(path.dirname(path.join(lib, rel)), { recursive: true }); fs.writeFileSync(path.join(lib, rel), lines.join('\n')); };
+    // Base (lines): 1 <h1>, 2 פרק א, 3..7 = (א)..(ה), 8 פרק ב, 9..10 = (א)..(ב).
+    w('תנך/תורה/שמות.txt', ['<h1>שמות</h1>', '<h2>פרק א</h2>', '(א) ואלה שמות', '(ב) ראובן שמעון', '(ג) יששכר זבולן', '(ד) דן ונפתלי', '(ה) ויהי כל נפש', '<h2>פרק ב</h2>', '(א) וילך איש', '(ב) ותהר האשה']);
+    // Chapter intro + finer verse notes (ב, ד): the intro shows on the chapter heading only.
+    w('תנך/מפרשים/רמב"ן על שמות.txt', ['<h1>רמב"ן על שמות</h1>', '<h2>פרק א</h2>', 'הקדמת רמבן לפרק', '<h3>פסוק ב</h3>', 'רמבן ב1', '<h3>פסוק ד</h3>', 'רמבן ד1']);
+    // Chapter level ONLY: a coarse link on every line of the chapter.
+    w('תנך/מפרשים/אבן עזרא על שמות.txt', ['<h1>אבן עזרא על שמות</h1>', '<h2>פרק א</h2>', 'אבע 1', 'אבע 2']);
+    // Chapter level only + exact link rows (two on base line 5): the exact lines win there.
+    w('תנך/מפרשים/ספורנו על שמות.txt', ['<h1>ספורנו על שמות</h1>', '<h2>פרק א</h2>', 'ספורנו 1', 'ספורנו 2', 'ספורנו 3']);
+    // A chapter-level block longer than MAX_BLOCK_LINES.
+    const long = Array.from({ length: 450 }, (_, i) => `מלבים ${i + 1}`);
+    w('תנך/מפרשים/מלבים על שמות.txt', ['<h1>מלבים על שמות</h1>', '<h2>פרק ב</h2>', ...long]);
+    const links = path.join(tmp, 'links');
+    fs.mkdirSync(links);
+    // line_index_1 = the commentary's line, line_index_2 = שמות. The second pair is listed twice (deduplicated at build).
+    fs.writeFileSync(path.join(links, 'ספורנו על שמות_links.json'), JSON.stringify([
+      { line_index_1: 5, line_index_2: 5, path_2: 'שמות.txt', 'Conection Type': 'commentary' },
+      { line_index_1: 4, line_index_2: 5, path_2: 'שמות.txt', 'Conection Type': 'commentary' },
+      { line_index_1: 4, line_index_2: 5, path_2: 'שמות.txt', 'Conection Type': 'commentary' },
+    ]));
+    const out = path.join(tmp, 'links1a.db');
+    const proc = spawnSync(process.execPath, [path.join(__dirname, 'build-db.js'), `--source=${lib}`, `--out=${out}`, `--links=${links}`], { encoding: 'utf8' });
+    if (proc.status !== 0) throw new Error('links 1a fixture build failed:\n' + proc.stderr);
+    const db = openWritable(out);
+    const r = db.read;
+    const id = async (title) => (await r.all('SELECT id FROM books WHERE title = ?', [title]))[0].id;
+    const SHEMOT = await id('שמות');
+    const [RAMBAN, IBN_EZRA, SFORNO, MALBIM] = [await id('רמב"ן על שמות'), await id('אבן עזרא על שמות'), await id('ספורנו על שמות'), await id('מלבים על שמות')];
+    const groupsAt = async (line) => commentary.groupLinkedEntries(await commentary.fetchLinkedEntries(r, SHEMOT, line));
+    const of = (groups, bookId) => groups.find((g) => g.bookId === bookId);
+    const textsOf = (g) => (g ? g.entries.map((e) => e.display_text) : null);
+
+    await check('links 1a: an exact `links` row overrides the coarse ref_links block of the same commentator', async () => {
+      const g = of(await groupsAt(5), SFORNO);
+      assert.deepStrictEqual(textsOf(g), ['ספורנו 2', 'ספורנו 3'], 'only the exactly linked lines, in line order, once each');
+      assert.ok(g.entries.every((e) => e.direct), 'both are direct links');
+      assert.strictEqual(g.block, null, 'no coarse block for this commentator here');
+      // A line without an exact link keeps the coarse chapter block (all of it).
+      const g3 = of(await groupsAt(3), SFORNO);
+      assert.deepStrictEqual(textsOf(g3), ['ספורנו 1', 'ספורנו 2', 'ספורנו 3']);
+      assert.deepStrictEqual([g3.block.coarse, g3.block.scope], [true, 'ברמת הפרק']);
+      // Other commentators on the same line are unaffected.
+      assert.deepStrictEqual(textsOf(of(await groupsAt(5), IBN_EZRA)), ['אבע 1', 'אבע 2']);
+    });
+
+    await check('links 1a: a chapter intro shows on the chapter heading only, never on sibling verses (finer notes exist)', async () => {
+      assert.deepStrictEqual(textsOf(of(await groupsAt(2), RAMBAN)), ['הקדמת רמבן לפרק'], 'the parent heading line');
+      assert.deepStrictEqual(textsOf(of(await groupsAt(4), RAMBAN)), ['רמבן ב1'], 'פסוק ב: its own note, no intro');
+      assert.deepStrictEqual(textsOf(of(await groupsAt(6), RAMBAN)), ['רמבן ד1'], 'פסוק ד: its own note, no intro');
+      for (const line of [3, 5, 7]) assert.strictEqual(of(await groupsAt(line), RAMBAN), undefined, `verse line ${line} has no note: no intro bleed`);
+      // A commentator with ONLY the chapter-level row keeps it on every line of the chapter (coarse, labelled).
+      for (const line of [2, 3, 4, 5, 6, 7]) assert.deepStrictEqual(textsOf(of(await groupsAt(line), IBN_EZRA)), ['אבע 1', 'אבע 2'], `line ${line}`);
+      assert.strictEqual(of(await groupsAt(9), IBN_EZRA), undefined, 'not on פרק ב');
+      const units = await commentary.fetchUnitLinks(r, SHEMOT, 4);
+      assert.deepStrictEqual(units.filter((u) => u.otherBookId === RAMBAN).map((u) => u.refKey), ['פרק א|פסוק ב']);
+    });
+
+    await check('links 1a: coarse block metadata (scope label) and the MAX_BLOCK_LINES truncation flag', async () => {
+      const ibn = of(await groupsAt(3), IBN_EZRA);
+      assert.deepStrictEqual(ibn.block, { refKey: 'פרק א', start: 2, end: 4, coarse: true, scope: 'ברמת הפרק' });
+      assert.ok(!ibn.block.truncated);
+      // A verse note (heading + one paragraph) is not coarse: no badge.
+      const ramban = of(await groupsAt(4), RAMBAN);
+      assert.ok(ramban.block && !ramban.block.coarse && !ramban.block.scope, JSON.stringify(ramban.block));
+      // 450 dibburim under פרק ב: cut at MAX_BLOCK_LINES, "המשך בספר" continues at the next line.
+      assert.strictEqual(commentary.MAX_BLOCK_LINES, 400);
+      const entries = await commentary.fetchLinkedEntries(r, SHEMOT, 9);
+      const malbim = of(commentary.groupLinkedEntries(entries), MALBIM);
+      assert.deepStrictEqual(
+        [malbim.block.truncated, malbim.block.continueBookId, malbim.block.continueLine, malbim.block.start, malbim.block.end, malbim.block.coarse, malbim.block.scope],
+        [true, MALBIM, 2 + commentary.MAX_BLOCK_LINES, 2, 452, true, 'ברמת הפרק'],
+      );
+      assert.strictEqual(malbim.entries.length, commentary.MAX_BLOCK_LINES - 1, '400 lines from the block start (its bare heading is not an entry)');
+      assert.strictEqual(malbim.entries[malbim.entries.length - 1].line, 1 + commentary.MAX_BLOCK_LINES);
+      assert.ok(entries.filter((e) => e.book_id === MALBIM).every((e) => e.block.truncated), 'every entry of the block carries the flag');
+      // Scope wording per unit kind.
+      assert.deepStrictEqual(['פרק', 'סימן', 'עמוד', 'דף', 'סעיף', 'הלכה', '', 'משהו'].map(commentary.scopeLabel), ['ברמת הפרק', 'ברמת הסימן', 'ברמת העמוד', 'ברמת הדף', 'ברמת הסעיף', 'ברמת ההלכה', 'ברמת היחידה', 'ברמת היחידה']);
+      // The drawer renders both (subtle badge + "המשך בספר" at the bottom of a truncated card).
+      const pane = fs.readFileSync(path.join(ROOT, 'src/components/reader/CommentaryPane.tsx'), 'utf8');
+      assert.ok(pane.includes('testID="commentary-scope"') && pane.includes('block.scope'), 'scope badge');
+      assert.ok(pane.includes('testID="commentary-continue"') && pane.includes('המשך בספר') && pane.includes('continueLine'), '"המשך בספר" action');
+    });
+
+    await check('links 1a: fetchLinkCounts counts every line a coarse block covers (with the intro rule), window-bounded', async () => {
+      const counts = await commentary.fetchLinkCounts(r, SHEMOT, 1, 10);
+      // אבן עזרא + ספורנו (chapter level) on every line 2..7; רמב"ן: intro on 2, notes on 4 and 6; ספורנו exact x2 on 5.
+      const expected = { 2: 3, 3: 2, 4: 3, 5: 4, 6: 3, 7: 2, 8: 1, 9: 1, 10: 1 };
+      for (let l = 1; l <= 10; l++) assert.strictEqual(counts.get(l) || 0, expected[l] || 0, `line ${l}`);
+      // Same answer for any sub-window (only ranges overlapping it are read).
+      const part = await commentary.fetchLinkCounts(r, SHEMOT, 5, 6);
+      assert.deepStrictEqual([...part.entries()].sort((a, b) => a[0] - b[0]), [[5, 4], [6, 3]]);
+      // Consistent with the drawer: a line with a count opens commentary, a line without has none.
+      for (let l = 1; l <= 10; l++) assert.strictEqual((counts.get(l) || 0) > 0, (await groupsAt(l)).length > 0, `line ${l}: count vs drawer`);
+      // The commentary side: every dibbur of the long block counts (not only its first line).
+      const back = await commentary.fetchLinkCounts(r, MALBIM, 300, 302);
+      assert.deepStrictEqual([...back.keys()].sort((a, b) => a - b), [300, 301, 302]);
+    });
+    db.raw.close();
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+/**
  * Reference alignment against the REAL Otzaria excerpts in otzaria_structure_sample.txt (the base
  * books are taken verbatim from it), with commentaries written in Otzaria's conventions ("X על Y",
  * <h1>..<h4>, empty <h2></h2> levels, inline "(א)" seifim / verses, links/*.json).
@@ -3892,7 +4035,8 @@ async function otzariaSampleTests() {
       ]);
       assert.deepStrictEqual((await texts(AH, 6))['הערות'], ['הערה ב1', 'הערה ב2'], 'seif ב: both its דיבורים (the marked one and its continuation)');
       assert.deepStrictEqual((await texts(AH, 9))['הערות'], ['הערה ה1']);
-      assert.deepStrictEqual((await texts(AH, 7))['הערות'], ['הערה כללית לסימן'], 'seif ג has no note: the siman-level note, nothing from ב or ה');
+      // seif ג has no note: the siman-level note has finer (seif) notes of its own -> it does not bleed onto ג.
+      assert.ok(!(await texts(AH, 7))['הערות'], 'seif ג has no note: no siman-level bleed, nothing from ב or ה');
       assert.deepStrictEqual((await texts(AH, 4))['הערות'], ['הערה כללית לסימן'], 'the siman heading');
       assert.deepStrictEqual((await texts(AH, 26))['הערות'], ['הערה ב-יא']);
       assert.ok(!(await texts(AH, 25))['הערות'], 'seif י of סימן ב has no note');
@@ -4079,7 +4223,7 @@ async function otzariaIndexTests() {
       assert.deepStrictEqual((await blocks(chev, 5))['הערות על חברותא על ברכות'], ['הערה על חברותא'], 'commentary on a commentary');
       const groups = commentary.groupLinkedEntries(await commentary.fetchLinkedEntries(db, await id(BAVLI), 3));
       const tos = groups.find((g) => g.bookTitle === 'תוספות על ברכות');
-      assert.deepStrictEqual(tos.block, { refKey: 'דף ב|עמוד א', start: 2, end: 4 }, '"פתח בספר" opens תוספות at its דף ב. block');
+      assert.deepStrictEqual(tos.block, { refKey: 'דף ב|עמוד א', start: 2, end: 4, coarse: true, scope: 'ברמת העמוד' }, '"פתח בספר" opens תוספות at its דף ב. block (an amud-level, coarse link)');
       const back = commentary.groupLinkedEntries(await commentary.fetchLinkedEntries(db, await id('תלמוד בבלי/אחרונים/חידושי מהראל על השס'), 4));
       assert.deepStrictEqual(back.map((g) => [g.bookTitle, g.entries.map((e) => e.display_text)]), [['ברכות', ['תנו רבנן']]], 'back-link from a corpus-wide commentary');
       const t = process.hrtime.bigint();
@@ -5653,7 +5797,8 @@ async function cloudLibraryTests() {
       }
       if (doc) {
         const wd = (doc.on || doc.true).workflow_dispatch.inputs; // YAML 1.1 reads the key `on` as true
-        assert.deepStrictEqual(wd.source_repo.options, ['Sivan22/otzaria-library', 'Otzaria/otzaria-library']);
+        // Otzaria/otzaria-library (Personal Use License 1.0) is not an option: Sivan22 (CC BY-NC-SA 4.0) only.
+        assert.deepStrictEqual(wd.source_repo.options, ['Sivan22/otzaria-library']);
         assert.strictEqual(wd.source_repo.default, 'Sivan22/otzaria-library');
         assert.ok(!('editions' in wd), 'no edition picker input');
         assert.strictEqual(doc.permissions.contents, 'write');
@@ -5663,6 +5808,8 @@ async function cloudLibraryTests() {
         assert.ok(i >= 0, `workflow lacks: ${needle}`);
         return i;
       };
+      assert.ok(!text.includes('- Otzaria/otzaria-library'), 'the Personal Use License source is not offered');
+      assert.ok(text.indexOf('Check source license') >= 0 && text.indexOf('Check source license') < text.indexOf('fetch-otzaria-source.sh'), 'a non-Sivan22 source fails before the fetch');
       assert.ok(text.includes('/usr/share/dotnet') && text.includes('/usr/local/lib/android') && text.includes('/opt/ghc'));
       const order = ['Free disk space', 'fetch-otzaria-source.sh', 'scripts/build-db.js', 'rm -rf "$WORK/src"', 'cloud-release.js validate', 'split-library.js" --db=full_library.db', 'zip -9', 'split -b "$PART_SIZE" -d -a 2 --numeric-suffixes=1', 'cloud-release.js manifest', 'gh release upload "$RELEASE_TAG" library-manifest.json'].map(at);
       assert.deepStrictEqual(order, [...order].sort((a, b) => a - b), 'steps run in the documented order');

@@ -21,6 +21,15 @@ export interface UnitBlock {
   end: number;
   /** 'base': the selected book is the base, the block is commentary (and vice versa); 'parallel': a parallel work's unit. */
   role?: 'base' | 'comm' | 'parallel';
+  /** The aligned base range is wider than one line (a whole chapter / siman / amud): a coarse link. */
+  coarse?: boolean;
+  /** Coarse links only: the Hebrew scope badge ("ברמת הפרק", "ברמת הסימן", "ברמת העמוד", "ברמת היחידה"). */
+  scope?: string;
+  /** The block was cut at MAX_BLOCK_LINES: the rest is read in the book itself ("המשך בספר"). */
+  truncated?: boolean;
+  /** Truncated blocks: where the continuation starts. */
+  continueBookId?: number;
+  continueLine?: number;
 }
 
 export interface UnitLink {
@@ -47,12 +56,24 @@ export interface CommentaryGroup {
   rank: number;
   entries: LinkedEntry[];
   /** Whole aligned block in this book (open + highlight target), when heading-aligned. */
-  block: { refKey: string; start: number; end: number; role?: string } | null;
+  block: {
+    refKey: string;
+    start: number;
+    end: number;
+    role?: string;
+    coarse?: boolean;
+    scope?: string;
+    truncated?: boolean;
+    continueBookId?: number;
+    continueLine?: number;
+  } | null;
   /** Parallel works only: the family, the work and the parallel unit's label ("או"ח סימן יב"). */
   parallel?: { family: string; work: string; label: string; order: number };
 }
 
 export const MAX_BLOCK_LINES: number;
+/** "ברמת הפרק" / "ברמת הסימן" / "ברמת העמוד" ... for a canonical unit kind; "ברמת היחידה" when unknown. */
+export function scopeLabel(kind: string): string;
 /** Innermost aligned unit of every partner book containing `line` (both directions). */
 export function fetchUnitLinks(db: LibraryDb, bookId: number, line: number): Promise<UnitLink[]>;
 export function clearRefCache(db?: object | null): void;

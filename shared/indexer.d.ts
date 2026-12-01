@@ -177,7 +177,21 @@ export interface RefLinkStats {
   stopped: 'pause' | 'cancel' | null;
   /** Jobs committed (resume point). */
   cursor: number;
+  /** Silent alignment heuristics used in this run (summary counts + the first commentary titles per kind). */
+  heuristics: AlignHeuristics;
 }
+
+export interface AlignHeuristics {
+  /** "שורה N" beyond the amud's paragraph count, clamped to its last paragraph. */
+  shuraClamps: number;
+  /** Verses aligned as "the n-th line of the chapter" (base without "(א)" markers). */
+  ordinalVerses: number;
+  shuraClampBooks: string[];
+  ordinalVerseBooks: string[];
+}
+
+/** One build-log line summarizing the heuristics (null when none were used). */
+export function formatHeuristics(h: AlignHeuristics | null | undefined): string | null;
 
 export interface BookWriteResult {
   ok: true;

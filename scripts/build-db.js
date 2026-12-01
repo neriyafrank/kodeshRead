@@ -282,6 +282,8 @@ async function main() {
   // Otzaria reference alignment: commentary units <-> base units by canonical heading path.
   const refStats = await indexer.indexRefLinks(db, { booksPerTransaction: Number.MAX_SAFE_INTEGER });
   console.log(`[build-db] ref links: ${refStats.pairs} commentary/base pair(s), ${refStats.units} aligned unit(s)`);
+  const heuristics = indexer.formatHeuristics(refStats.heuristics);
+  console.log(`[build-db] ${heuristics || 'alignment heuristics: none used (no "שורה N" clamps, no verse aligned by line position)'}`);
   reportAmbiguousAliases(raw);
 
   await indexer.finalizeIndex(db, { analyze: true });

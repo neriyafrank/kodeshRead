@@ -424,11 +424,12 @@ function inlineUnits(contentLines, unit, opts) {
     return out;
   }
   if (!ordinal) return out;
-  // Otzaria Tanach: one verse per line.
+  // Otzaria Tanach: one verse per line. Flagged (`byPosition`) so the build can report how often this guess is used.
   lines.forEach((l, i) => {
     const key = intToHebrew(i + 1);
     if (key) out.set(key, { start: l.line, end: l.line });
   });
+  if (out.size) out.byPosition = true;
   return out;
 }
 
@@ -440,12 +441,16 @@ function inlineUnits(contentLines, unit, opts) {
  *        commentary (with `text`, a unit whose דיבורים carry "(ב)" markers is split per seif / verse)
  * @param {(unit) => Promise<{ line, text }[]>} [baseContent]  content lines of a base unit
  *        (only loaded when a verse / seif has to be resolved inline)
- * @param {{ splitMarkers?: boolean }} [opts]  splitMarkers: false when the commentary's "(א)" numbering
- *        is its own (seif katan of the Shulchan Aruch commentaries), not the base's units
+ * @param {{ splitMarkers?: boolean, stats?: AlignStats }} [opts]  splitMarkers: false when the commentary's "(א)" numbering
+ *        is its own (seif katan of the Shulchan Aruch commentaries), not the base's units.
+ *        stats: counters of the silent heuristics, incremented in place (see newAlignStats):
+ *          shuraClamps      a "שורה N" beyond the amud's paragraph count, clamped to its last paragraph
+ *          ordinalVerses    a verse resolved as "the n-th line of the chapter" (no "(א)" markers in the base)
  * @returns {Promise<{ refKey, baseStart, baseEnd, commStart, commEnd }[]>}
  */
 async function alignUnits(baseUnits, commUnits, commContent, baseContent, opts) {
   const splitMarkers = !opts || opts.splitMarkers !== false;
+  const stats = (opts && opts.stats) || null;
   const index = makeBaseIndex(baseUnits);
   const raw = Array.isArray(commContent) ? commContent : [...commContent];
   const content = raw.map((x) => (typeof x === 'number' ? { line: x, text: null } : x)).sort((a, b) => a.line - b.line);
@@ -491,7 +496,10 @@ async function alignUnits(baseUnits, commUnits, commContent, baseContent, opts) 
     return paras.length ? { amud, paras } : null;
   };
   // N clamps to the last paragraph (noisy texts: more "שורה" numbers than base paragraphs).
-  const paraLine = (paras, n) => paras[Math.min(Math.max(n, 1), paras.length) - 1];
+  const paraLine = (paras, n) => {
+    if (stats && (n > paras.length || n < 1)) stats.shuraClamps++;
+    return paras[Math.min(Math.max(n, 1), paras.length) - 1];
+  };
   const leafOf = (u) => u.labels[u.labels.length - 1];
   const numberOf = (u) => {
     const leaf = leafOf(u);
@@ -555,8 +563,12 @@ async function alignUnits(baseUnits, commUnits, commContent, baseContent, opts) 
     if (!range && u.labels.length >= 2 && INLINE_TYPES.has(leaf.type) && baseContent) {
       const parent = index.find(u.labels.slice(0, -1));
       if (parent) {
-        const v = (await inlineOf(parent, leaf.type)).get(leaf.key);
-        if (v) range = v;
+        const inline = await inlineOf(parent, leaf.type);
+        const v = inline.get(leaf.key);
+        if (v) {
+          range = v;
+          if (stats && inline.byPosition) stats.ordinalVerses++;
+        }
       }
     }
     // A leaf kind the base book does not have (ס"ק of משנה ברורה vs סעיפים of the Shulchan
@@ -584,6 +596,7 @@ async function alignUnits(baseUnits, commUnits, commContent, baseContent, opts) 
           const key = markerKey(markers[i].text);
           const segEnd = i + 1 < markers.length ? markers[i + 1].line - 1 : u.ownEnd;
           const target = inline.get(key);
+          if (target && stats && inline.byPosition) stats.ordinalVerses++;
           if (target) out.push({ refKey: `${u.refKey}|${word} ${key}`, baseStart: target.start, baseEnd: target.end, commStart: markers[i].line, commEnd: segEnd });
           else out.push({ refKey: u.refKey, baseStart: range.start, baseEnd: range.end, commStart: markers[i].line, commEnd: segEnd });
         }
@@ -595,7 +608,16 @@ async function alignUnits(baseUnits, commUnits, commContent, baseContent, opts) 
   return out;
 }
 
+/**
+ * @typedef {{ shuraClamps: number, ordinalVerses: number }} AlignStats
+ * Fresh counters for alignUnits({ stats }) (summed per build and printed once, never per line).
+ */
+function newAlignStats() {
+  return { shuraClamps: 0, ordinalVerses: 0 };
+}
+
 module.exports = {
+  newAlignStats,
   UNIT_TYPES,
   unitLabels,
   refKeyOf,

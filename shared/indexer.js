@@ -1347,6 +1347,30 @@ async function refLinkJobs(db, bookIds, pause) {
   return { books, jobs };
 }
 
+/** Adds one commentary's heuristic counters to a run total (keeps the first 20 titles per kind). */
+function addHeuristics(total, h, title) {
+  total.shuraClamps += h.shuraClamps;
+  total.ordinalVerses += h.ordinalVerses;
+  if (h.shuraClamps && total.shuraClampBooks.length < 20) total.shuraClampBooks.push(title);
+  if (h.ordinalVerses && total.ordinalVerseBooks.length < 20) total.ordinalVerseBooks.push(title);
+}
+
+/**
+ * One build-log line for the alignment heuristics of a run (null when none were used):
+ *   "alignment heuristics: 12 שורה clamp(s) (3 book(s), e.g. רש"י על שבת), 540 ordinal verse(s) (...)"
+ */
+function formatHeuristics(h) {
+  if (!h || (!h.shuraClamps && !h.ordinalVerses)) return null;
+  const books = (list) => {
+    const l = list || [];
+    return l.length ? `, e.g. ${l.slice(0, 3).join(' / ')}${l.length > 3 ? ' …' : ''}` : '';
+  };
+  return (
+    `alignment heuristics: ${h.shuraClamps} "שורה N" clamp(s) to the amud's last paragraph (${(h.shuraClampBooks || []).length} book(s)${books(h.shuraClampBooks)}), ` +
+    `${h.ordinalVerses} verse(s) aligned by line position (no "(א)" markers; ${(h.ordinalVerseBooks || []).length} book(s)${books(h.ordinalVerseBooks)})`
+  );
+}
+
 /**
  * Heading-based reference alignment (Otzaria): pairs every commentary book with its base
  * book by folder path + file name only (no external link files), and stores, for each
@@ -1372,11 +1396,14 @@ async function refLinkJobs(db, bookIds, pause) {
  *   bookIds: only (re)align pairs that involve these books (a personal import).
  *   plan:    a refLinkJobs() result to reuse (the pipeline computes it once per run);
  *   limit:   process at most this many jobs from `cursor`, then return (cursor = next job).
- * @returns {Promise<{ pairs, aligned, units, stopped, cursor }>}
+ * @returns {Promise<{ pairs, aligned, units, stopped, cursor, heuristics }>}  heuristics: refAlign.AlignStats
+ *   summed over the run + shuraClampBooks / ordinalVerseBooks (first 20 titles each); see formatHeuristics.
  */
 async function indexRefLinks(db, opts) {
   const o = opts || {};
-  const stats = { pairs: 0, aligned: 0, units: 0, stopped: null, cursor: 0 };
+  // heuristics: silent alignment guesses of this run (refAlign.newAlignStats), plus the commentary titles
+  // that used them (first few, for the build log): summary counts only, never one line per unit.
+  const stats = { pairs: 0, aligned: 0, units: 0, stopped: null, cursor: 0, heuristics: Object.assign(refAlign.newAlignStats(), { shuraClampBooks: [], ordinalVerseBooks: [] }) };
   if (!(await hasTable(db, 'ref_links'))) return stats;
   const unitsTable = await hasTable(db, 'book_units');
   const { books, jobs } = o.plan || (await refLinkJobs(db, o.bookIds));
@@ -1432,12 +1459,15 @@ async function indexRefLinks(db, opts) {
         // Line numbers + the first characters (inline "(ב)" markers split a unit per seif / verse).
         const content = await db.all('SELECT line_index AS line, substr(clean_text, 1, 12) AS text FROM paragraphs WHERE book_id = ? AND is_heading = 0 ORDER BY line_index', [commId]);
         const parts = job.baseId != null ? new Map([[job.baseId, commUnits]]) : refAlign.multiUnits(commUnits, refAlign.multiTargets(books, job.scope));
+        const h = refAlign.newAlignStats();
         for (const [baseId, units] of parts) {
           const aligned = await refAlign.alignUnits(await unitsOf(baseId), units, content, baseContentOf(baseId), {
             splitMarkers: refAlign.sharesInlineNumbering(byId.get(baseId).title),
+            stats: h,
           });
           for (const a of aligned) rowsOut.push([baseId, a.baseStart, a.baseEnd, commId, a.commStart, a.commEnd, a.refKey, refAlign.linkTypeFor(byId.get(commId).title)]);
         }
+        addHeuristics(stats.heuristics, h, byId.get(commId).title);
       }
       if (!inTx) {
         await db.exec('BEGIN');
@@ -1565,6 +1595,7 @@ module.exports = {
   indexBooks,
   indexLinks,
   indexRefLinks,
+  formatHeuristics,
   finalizeIndex,
   libraryCounts,
 };

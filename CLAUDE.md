@@ -21,6 +21,16 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > base pairing: `shared/pairing.js`, calibrated on the full library map `otzaria_index_only.txt` (regression-tested
 > in `scripts/selftest.js`). Query-time Hebrew abbreviation/morphology engine: `shared/hebrewTorahDict.js`.
 
+> **Commentary links Phase 1a (no schema change):** in `shared/commentary.js`, a commentary's exact `links` rows for the
+> tapped line replace its COARSE `ref_links` block (base range with more than one body paragraph); a parent-level row
+> (chapter intro / siman lead) of a commentary that also has finer rows under it is shown only on the parent's start line
+> (no bleed onto sibling verses); coarse blocks carry `block.coarse` + `block.scope` (`ברמת הפרק` / `הסימן` / `העמוד` …,
+> `scopeLabel`), blocks cut at `MAX_BLOCK_LINES` (400) carry `truncated` + `continueBookId` / `continueLine` (CommentaryPane:
+> `commentary-scope` badge, `commentary-continue` "המשך בספר"). `fetchLinkCounts` counts every line a block is SHOWN on
+> (`overlapRows` + `forEachVisible`, the same rule as `fetchUnitLinks`). Builds log one `alignment heuristics:` summary line
+> (`refAlign.newAlignStats`: `שורה N` clamps, verses aligned by line position; `indexer.formatHeuristics`). The library
+> workflow accepts only `Sivan22/otzaria-library` (license guard step). Self-tested (`links 1a:` checks), `e2e:commentary`.
+
 > **Streaming ingestion (schema v6):** `shared/pipeline.js` runs scan -> books -> links -> finalize. The scan
 > persists folders/files breadth-first in the SQLite `import_queue` (one folder per transaction, non-text files
 > counted in `skipped_count`, never read); books are written one per transaction (lines, TOC, FTS and the

@@ -292,6 +292,21 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
     else if (g.entries[0]) onOpenEntry({ bookId: g.bookId, bookTitle: g.bookTitle, line: g.entries[0].line });
   };
 
+  /** A long block cut at MAX_BLOCK_LINES: open the commentary book where the drawer stopped. */
+  const continueInBook = (g: RankedGroup) => {
+    const b = g.block;
+    if (!b || b.continueLine == null) return;
+    onOpenEntry({ bookId: b.continueBookId ?? g.bookId, bookTitle: g.bookTitle, line: b.continueLine, endLine: b.end });
+  };
+
+  /** A coarse link (the note belongs to the whole chapter / siman / amud, not this line): a subtle scope badge. */
+  const scopeBadge = (g: RankedGroup) =>
+    g.block?.coarse && g.block.scope ? (
+      <Text style={s.scopeTag} numberOfLines={1} accessibilityLabel={`קישור ${g.block.scope}`} testID="commentary-scope">
+        {g.block.scope}
+      </Text>
+    ) : null;
+
   /** The commentary's own heading path ("דף ב. · שורה ה"); the book name is already visible. */
   const blockLabel = (g: RankedGroup) =>
     g.isParallel && g.block ? g.block.refKey : g.block ? (g.entries[0]?.toc_path ?? g.block.refKey.replace(/\|/g, ' > ')).split(' > ').join(' · ') : '';
@@ -338,9 +353,12 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
                 {`⇄ ${g.displayName} · ${label}`}
               </Text>
             ) : g.block ? (
-              <Text style={s.focusLabel} numberOfLines={1} testID="commentary-block">
-                {label}
-              </Text>
+              <>
+                <Text style={s.focusLabel} numberOfLines={1} testID="commentary-block">
+                  {label}
+                </Text>
+                {scopeBadge(g)}
+              </>
             ) : (
               <Text style={s.focusLabel} numberOfLines={1}>
                 {g.entries.length} קטעים
@@ -378,6 +396,7 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
               ) : (
                 <View style={{ flex: 1 }} />
               )}
+              {par ? null : scopeBadge(g)}
               {par ? null : <Text style={s.groupCount}>{g.entries.length}</Text>}
             </Pressable>
             {pinButton(g)}
@@ -413,6 +432,17 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
               </Pressable>
             ))
           : null}
+        {open && !par && g.block?.truncated && g.block.continueLine != null ? (
+          <Pressable
+            onPress={() => continueInBook(g)}
+            style={s.continueBtn}
+            accessibilityRole="button"
+            accessibilityLabel={`המשך לקרוא את ${g.bookTitle} בספר`}
+            testID="commentary-continue"
+          >
+            <Text style={s.openText}>המשך בספר ↗</Text>
+          </Pressable>
+        ) : null}
       </View>
     );
   };
@@ -820,6 +850,8 @@ const createStyles = (c: Palette) =>
       paddingVertical: 1,
     },
     tierRole: { color: c.textMuted, borderColor: c.border },
+    scopeTag: { flexShrink: 0, fontSize: 10, color: c.textMuted, backgroundColor: c.border, borderRadius: radius.sm, paddingHorizontal: 5, paddingVertical: 1, overflow: 'hidden' },
+    continueBtn: { alignSelf: 'flex-start', marginHorizontal: spacing.sm, marginVertical: spacing.xs, paddingHorizontal: spacing.sm, paddingVertical: 4, borderRadius: radius.sm, backgroundColor: c.accentSoft },
     tierParallel: { color: c.accent, borderColor: c.accent, borderStyle: 'dashed' },
     groupCount: {
       minWidth: 22,

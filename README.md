@@ -494,7 +494,7 @@ Publishing a release built from another repository requires updating this screen
 No PC needed: the **Build cloud library** workflow (`.github/workflows/build-library.yml`, *Run workflow*) indexes
 the Otzaria library on a GitHub runner, splits it into **two disjoint databases** and publishes both to the release `library-latest`
 (`library-manifest.json` describes each package with its own multipart zip and SHA-256s). Input: `source_repo`
-(`Sivan22/otzaria-library` default, or `Otzaria/otzaria-library`). `starter-latest` is exported from the same build.
+(`Sivan22/otzaria-library` only: `Otzaria/otzaria-library` was removed because of its Personal Use License 1.0). `starter-latest` is exported from the same build.
 
 | Stage | Database | Contents |
 | --- | --- | --- |

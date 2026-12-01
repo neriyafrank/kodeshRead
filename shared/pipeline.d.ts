@@ -57,7 +57,7 @@ export interface RunImportResult {
   failed: number;
   skippedFiles: number;
   errors: { relPath: string; message: string }[];
-  refLinks: { pairs: number; units: number };
+  refLinks: { pairs: number; units: number; /** Silent alignment heuristics of this run (summary counts). */ heuristics?: import('./indexer').AlignHeuristics };
   /** Non-fatal finalize sub-steps that failed ("finalize:fts_optimize", ...). */
   warnings: FinalizeWarning[];
 }

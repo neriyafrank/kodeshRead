@@ -9,7 +9,10 @@
  *     unit with the same ref_key, as two line ranges. Selecting any line of a verse shows
  *     the whole commentary block of that verse, for every commentator; selecting a line of a
  *     commentary shows the base text of its unit.
- * Explicit links that point into a block already shown are dropped (no duplicates).
+ * Explicit links that point into a block already shown are dropped (no duplicates); a commentary whose explicit
+ * links point at this exact line shows those lines instead of its COARSE block (chapter / siman / amud level).
+ * A parent-level row (chapter intro, siman lead) of a commentary that also has finer rows under it is shown only
+ * on the parent's heading / first base line, never "bleeding" onto sibling verses without a note.
  * Databases built before schema v4 have no ref_links table: lookups then use `links` only.
  *
  * Two-stage library (shared/coreLibrary.js): a commentary of the extended database can comment on a base book of the
@@ -20,7 +23,7 @@
 'use strict';
 
 const { adapterForBook, sourcesOf } = require('./sources');
-const { paragraphNumber } = require('./refAlign');
+const { paragraphNumber, unitLabels, labelsFromRefKey } = require('./refAlign');
 const { normalizeHebrew } = require('./hebrew');
 
 /** Longest commentary / base block rendered in the drawer (a whole chapter at most). */
@@ -80,8 +83,67 @@ function clearRefCache(db) {
 }
 
 /**
- * Aligned units containing `line` of `bookId`, on both sides (for each partner book the innermost
- * unit covering the line: a seif's note, or where the seif has none, its siman's note):
+ * ref_links rows of one side of `bookId` (base: its commentaries, comm: its base books) whose range in `bookId`
+ * overlaps lines [from, to] (`end >= from AND start <= to`, index-assisted on (book, partner, start)).
+ * Base side only: `finer` = 1 when the SAME commentary also has a strictly narrower row inside this row's base range
+ * (a chapter intro next to verse notes, a siman lead next to seif notes): such a "parent" row is shown only at its
+ * own start line (the parent unit's heading / first base line), never on sibling lines that have no note of their own.
+ */
+async function overlapRows(a, side, bookId, from, to) {
+  const partners = await refPartners(a, side, bookId);
+  if (!partners.length) return [];
+  const S = SIDES[side];
+  const finer =
+    side === 'base'
+      ? `(r.base_end > r.base_start AND EXISTS (
+           SELECT 1 FROM ref_links f
+            WHERE f.base_book_id = r.base_book_id AND f.comm_book_id = r.comm_book_id
+              AND f.base_start BETWEEN r.base_start AND r.base_end AND f.base_end <= r.base_end
+              AND (f.base_start > r.base_start OR f.base_end < r.base_end)))`
+      : '0';
+  return a.all(
+    `SELECT r.${S.other} AS other_id, r.ref_key, r.${S.start} AS s, r.${S.end} AS e, r.${S.oStart} AS os, r.${S.oEnd} AS oe, r.link_type, ${finer} AS finer
+       FROM ref_links r
+      WHERE r.${S.self} = ? AND r.${S.other} IN (${partners.map(() => '?').join(', ')}) AND r.${S.start} <= ? AND r.${S.end} >= ?`,
+    [bookId, ...partners, to, from],
+  );
+}
+
+/**
+ * Which rows are SHOWN on each line of [from, to] (the one rule behind both the drawer and the reader's link counts):
+ * per partner book, the innermost covering row(s) (largest start; rows with an equal range are all kept), except that a
+ * parent row with finer rows of its own commentary (`finer`) is never "innermost": it is shown only on its own start
+ * line (the parent's heading / first base line), next to whatever finer note starts there. A commentary with ONLY a parent-level row keeps it on every covered line
+ * (a coarse link, labelled in the drawer).
+ * `emit(line, row)` is called once per shown (line, row).
+ */
+function forEachVisible(rows, from, to, emit) {
+  const byPartner = new Map();
+  for (const r of rows) {
+    let list = byPartner.get(r.other_id);
+    if (!list) byPartner.set(r.other_id, (list = []));
+    list.push(r);
+  }
+  const span = to - from + 1;
+  for (const list of byPartner.values()) {
+    const best = new Array(span).fill(-Infinity); // largest start of a covering non-parent row, per line
+    for (const r of list) {
+      if (r.finer) continue;
+      for (let l = Math.max(r.s, from); l <= Math.min(r.e, to); l++) if (r.s > best[l - from]) best[l - from] = r.s;
+    }
+    for (const r of list) {
+      if (r.finer) {
+        if (r.s >= from && r.s <= to) emit(r.s, r);
+        continue;
+      }
+      for (let l = Math.max(r.s, from); l <= Math.min(r.e, to); l++) if (best[l - from] === r.s) emit(l, r);
+    }
+  }
+}
+
+/**
+ * Aligned units shown for `line` of `bookId`, on both sides (for each partner book the innermost unit covering the
+ * line: a seif's note, or where the seif has none, its siman's note; a parent intro only on its own start line):
  *   [{ role: 'base' | 'comm', otherBookId, refKey, start, end, otherStart, otherEnd, link_type }]
  * role 'base': bookId is the base book, the other side is a commentary block (and vice versa).
  */
@@ -89,24 +151,12 @@ async function fetchUnitLinks(db, bookId, line) {
   const out = [];
   for (const a of holdersOf(db)) {
     for (const side of ['base', 'comm']) {
-      const partners = await refPartners(a, side, bookId);
-      if (!partners.length) continue;
-      const S = SIDES[side];
-      const values = partners.map(() => '(?)').join(', ');
-      const rows = await a.all(
-        `WITH p(id) AS (VALUES ${values})
-         SELECT r.${S.other} AS other_id, r.ref_key, r.${S.start} AS s, r.${S.end} AS e, r.${S.oStart} AS os, r.${S.oEnd} AS oe, r.link_type
-           FROM p JOIN ref_links r
-             ON r.${S.self} = ? AND r.${S.other} = p.id
-            AND r.${S.start} = (
-                  SELECT ${S.start} FROM ref_links
-                   WHERE ${S.self} = ? AND ${S.other} = p.id AND ${S.start} <= ? AND ${S.end} >= ?
-                   ORDER BY ${S.start} DESC LIMIT 1)
-          WHERE r.${S.end} >= ?
-          ORDER BY r.${S.other}, r.${S.oStart}`,
-        [...partners, bookId, bookId, line, line, line],
-      );
-      for (const r of rows) {
+      const rows = await overlapRows(a, side, bookId, line, line);
+      if (!rows.length) continue;
+      const shown = [];
+      forEachVisible(rows, line, line, (_l, r) => shown.push(r));
+      shown.sort((x, y) => x.other_id - y.other_id || x.os - y.os || x.oe - y.oe);
+      for (const r of shown) {
         out.push({ role: side, otherBookId: r.other_id, refKey: r.ref_key, start: r.s, end: r.e, otherStart: r.os, otherEnd: r.oe, link_type: r.link_type });
       }
     }
@@ -115,12 +165,14 @@ async function fetchUnitLinks(db, bookId, line) {
 }
 
 /**
- * Number of links per line for lines [from, to] of a book (line links + the first line of
- * every aligned unit, where the reader shows the badge).
+ * Number of links per line for lines [from, to] of a book: explicit line links + every line on which an aligned
+ * unit is SHOWN (every covered line of a block, not only its first; a parent intro only on its start line, exactly
+ * as fetchUnitLinks decides). One overlap query per side + per-line aggregation in JS (cheap for a reader window).
  * @returns {Promise<Map<number, number>>} line_index -> count (lines without links are absent)
  */
 async function fetchLinkCounts(db, bookId, from, to) {
   const out = new Map();
+  const add = (line, n) => out.set(line, (out.get(line) || 0) + n);
   for (const a of holdersOf(db)) {
     const rows = await a.all(
       `SELECT line, COUNT(*) AS n FROM (
@@ -130,18 +182,11 @@ async function fetchLinkCounts(db, bookId, from, to) {
        ) GROUP BY line`,
       [bookId, from, to, bookId, from, to],
     );
-    for (const r of rows) out.set(r.line, (out.get(r.line) || 0) + r.n);
+    for (const r of rows) add(r.line, r.n);
     for (const side of ['base', 'comm']) {
-      const partners = await refPartners(a, side, bookId);
-      if (!partners.length) continue;
-      const S = SIDES[side];
-      const units = await a.all(
-        `SELECT ${S.start} AS line, COUNT(*) AS n FROM ref_links
-          WHERE ${S.self} = ? AND ${S.other} IN (${partners.map(() => '?').join(', ')}) AND ${S.start} BETWEEN ? AND ?
-          GROUP BY ${S.start}`,
-        [bookId, ...partners, from, to],
-      );
-      for (const r of units) out.set(r.line, (out.get(r.line) || 0) + r.n);
+      const units = await overlapRows(a, side, bookId, from, to);
+      if (!units.length) continue;
+      forEachVisible(units, from, to, (l) => add(l, 1));
     }
   }
   return out;
@@ -155,9 +200,77 @@ function attachLinkCounts(rows, counts) {
 const ENTRY_COLUMNS = `b.title AS book_title, c.path AS category_path`;
 
 /**
+ * Does the base range [start, end] hold MORE than `n` body (non-heading) paragraphs? A verse / seif unit is its heading
+ * + its one paragraph (not wider than the tapped line); a chapter / siman / amud holds many. LIMIT-bounded seek.
+ */
+async function bodyLinesOver(db, bookId, start, end, n) {
+  const rows = await adapterForBook(db, bookId).all(
+    'SELECT COUNT(*) AS n FROM (SELECT 1 FROM paragraphs WHERE book_id = ? AND line_index BETWEEN ? AND ? AND is_heading = 0 LIMIT ?)',
+    [bookId, start, end, n + 1],
+  );
+  return rows.length > 0 && rows[0].n > n;
+}
+
+/** "ברמת ה…" wording per canonical unit kind (shared/refAlign.js UNIT_TYPES). */
+const SCOPE_WORDS = {
+  פרק: 'הפרק',
+  פסוק: 'הפסוק',
+  דף: 'הדף',
+  עמוד: 'העמוד',
+  סימן: 'הסימן',
+  סעיף: 'הסעיף',
+  'סעיף קטן': 'הסעיף הקטן',
+  משנה: 'המשנה',
+  הלכה: 'ההלכה',
+  שורה: 'הפסקה',
+  אות: 'האות',
+  כלל: 'הכלל',
+  מאמר: 'המאמר',
+  שער: 'השער',
+  פרשה: 'הפרשה',
+  מזמור: 'המזמור',
+};
+
+/** Badge of a coarse link: "ברמת הפרק" / "ברמת הסימן" / "ברמת העמוד" ..., "ברמת היחידה" for an unknown kind. */
+function scopeLabel(kind) {
+  return 'ברמת ' + (SCOPE_WORDS[kind] || 'היחידה');
+}
+
+/**
+ * Unit kind of a coarse ref_links row (its range in the base book): the kind of the base heading the range starts at
+ * when the range is that whole heading unit (a chapter / siman / amud), else the leaf of the row's ref_key (an inline
+ * seif / mishna spanning several paragraphs), else '' (unknown).
+ */
+async function coarseKind(db, baseBookId, start, end, refKey) {
+  const a = adapterForBook(db, baseBookId);
+  const leafOfKey = () => {
+    const labels = labelsFromRefKey(refKey);
+    return labels.length ? labels[labels.length - 1].type : '';
+  };
+  try {
+    const head = await a.all('SELECT title, level FROM toc_nodes WHERE book_id = ? AND start_line = ? ORDER BY level DESC LIMIT 1', [baseBookId, start]);
+    if (head.length) {
+      const next = await a.all('SELECT start_line FROM toc_nodes WHERE book_id = ? AND start_line > ? AND level <= ? ORDER BY start_line LIMIT 1', [baseBookId, start, head[0].level]);
+      // No later heading of that level: the unit runs to the end of the book.
+      const wholeUnit = !next.length || end >= next[0].start_line - 1;
+      const labels = unitLabels(head[0].title);
+      const kind = labels.length ? labels[labels.length - 1].type : '';
+      if (kind && (wholeUnit || !leafOfKey())) return kind;
+    }
+  } catch (e) {
+    if (!noTable(e)) throw e;
+  }
+  return leafOfKey();
+}
+
+/**
  * Every entry linked to one paragraph, with the linked paragraph's text and book:
- * the full aligned blocks first (all paragraphs of the unit, `block` set), then explicit
- * line links that are not already inside a block of the same book.
+ *  - the aligned blocks (all paragraphs of the unit, `block` set), at most MAX_BLOCK_LINES lines each: a longer block
+ *    carries `block.truncated` + `continueBookId` / `continueLine` (the drawer's "המשך בספר");
+ *  - a COARSE block (its base range holds more than one body paragraph: a chapter / siman / amud) is marked `block.coarse` with
+ *    `block.scope` ("ברמת הפרק" ...). When the same commentary also has line-exact `links` rows for this paragraph,
+ *    those exact lines are shown INSTEAD of its coarse block (exact links win);
+ *  - then the explicit line links that are not already inside a (kept) block of the same book, once each.
  */
 async function fetchLinkedEntries(db, bookId, line) {
   // Explicit link rows live in the database of one of their books (any installed database may hold them); the
@@ -174,7 +287,11 @@ async function fetchLinkedEntries(db, bookId, line) {
     );
   }
   const lineLinks = [];
+  const rawSeen = new Set();
   for (const r of raw) {
+    const k = r.book_id + ':' + r.line;
+    if (rawSeen.has(k)) continue; // the same pair stored twice (both orientations / two databases)
+    rawSeen.add(k);
     const found = await adapterForBook(db, r.book_id).all(
       `SELECT b.title AS book_title, c.path AS category_path, p.display_text, p.toc_path
          FROM books b
@@ -187,11 +304,17 @@ async function fetchLinkedEntries(db, bookId, line) {
   }
   lineLinks.sort((x, y) => x.book_id - y.book_id || x.line - y.line);
   const explicit = new Set(lineLinks.map((r) => r.book_id + ':' + r.line));
+  const exactBooks = new Set(lineLinks.map((r) => r.book_id));
   const out = [];
   const seen = new Set();
   const blocks = [];
   for (const u of await fetchUnitLinks(db, bookId, line)) {
-    const end = Math.min(u.otherEnd, u.otherStart + MAX_BLOCK_LINES);
+    // The base range of the unit (in this book for role 'base', in the other book for role 'comm').
+    const baseBook = u.role === 'base' ? bookId : u.otherBookId;
+    const [bs, be] = u.role === 'base' ? [u.start, u.end] : [u.otherStart, u.otherEnd];
+    const coarse = be > bs && (await bodyLinesOver(db, baseBook, bs, be, 1));
+    if (coarse && exactBooks.has(u.otherBookId)) continue; // exact links win over a coarse block
+    const end = Math.min(u.otherEnd, u.otherStart + MAX_BLOCK_LINES - 1);
     const rows = await adapterForBook(db, u.otherBookId).all(
       `SELECT p.book_id, ${ENTRY_COLUMNS}, p.line_index AS line, p.display_text, p.toc_path, p.is_heading, t.title AS heading_title
          FROM paragraphs p JOIN books b ON b.id = p.book_id LEFT JOIN categories c ON c.id = b.category_id
@@ -211,6 +334,11 @@ async function fetchLinkedEntries(db, bookId, line) {
       }),
     );
     const block = { refKey: u.refKey, start: u.otherStart, end: u.otherEnd, role: u.role };
+    if (coarse) {
+      block.coarse = true;
+      block.scope = scopeLabel(await coarseKind(db, baseBook, bs, be, u.refKey));
+    }
+    if (u.otherEnd > end) Object.assign(block, { truncated: true, continueBookId: u.otherBookId, continueLine: end + 1 });
     blocks.push({ bookId: u.otherBookId, ...block });
     for (const r of rows) {
       const k = r.book_id + ':' + r.line;
@@ -271,7 +399,12 @@ function groupLinkedEntries(entries) {
       groups.set(e.book_id, g);
     }
     g.rank = Math.min(g.rank, typeRank(e.link_type));
-    if (e.block && !g.block) g.block = { refKey: e.block.refKey, start: e.block.start, end: e.block.end };
+    if (e.block && !g.block) {
+      const { refKey, start, end, coarse, scope, truncated, continueBookId, continueLine } = e.block;
+      g.block = { refKey, start, end };
+      if (coarse) Object.assign(g.block, { coarse, scope });
+      if (truncated) Object.assign(g.block, { truncated, continueBookId, continueLine });
+    }
     g.entries.push(e);
   }
   const out = [...groups.values()];
@@ -379,4 +512,4 @@ function mergeParallelGroups(groups, parallels) {
   return [...(groups || []).filter((g) => !ids.has(g.bookId)), ...(parallels || [])];
 }
 
-module.exports = { MAX_BLOCK_LINES, parallelGroups, mergeParallelGroups, fetchUnitLinks, fetchLinkCounts, attachLinkCounts, fetchLinkedEntries, commentatorName, groupLinkedEntries, dedupeCommentaryGroups, clearRefCache };
+module.exports = { MAX_BLOCK_LINES, scopeLabel, parallelGroups, mergeParallelGroups, fetchUnitLinks, fetchLinkCounts, attachLinkCounts, fetchLinkedEntries, commentatorName, groupLinkedEntries, dedupeCommentaryGroups, clearRefCache };
