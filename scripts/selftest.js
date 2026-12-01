@@ -162,6 +162,23 @@ async function main() {
   await commentaryRankTests();
   await bookStreamTests();
 
+  await check('reader: duplicate leading seif marker collapses (Mishnah Berurah)', () => {
+    const RLM = '\u200F';
+    const p = (x) => reader.prepareDisplayText(x);
+    assert.strictEqual(p("(א) (א) שאין לה וכו'"), RLM + "(א) שאין לה וכו'");
+    assert.strictEqual(p('<b>(א)</b> (א) פטורה - ...'), RLM + '<b>(א)</b> פטורה - ...');
+    assert.strictEqual(p('<b>(ב)</b> <b>(ב)</b> פטורה'), RLM + '<b>(ב)</b> פטורה');
+    assert.strictEqual(p('(ב) (ב) פטורה'), RLM + '(ב) פטורה');
+    const split = require('../shared/typography').splitVerseMarker(p('(ב) (ב) פטורה'));
+    assert.deepStrictEqual(split, { marker: 'ב', text: 'פטורה' });
+    // untouched: single marker, distinct markers, mid-line repeat, non-Hebrew-letter parens
+    assert.strictEqual(p('(א) שאין לה'), RLM + '(א) שאין לה');
+    assert.strictEqual(p('(א) (ב) שאין לה'), RLM + '(א) (ב) שאין לה');
+    assert.strictEqual(p('שאין (א) (א) לה'), RLM + 'שאין (א) (א) לה');
+    assert.strictEqual(p('(א) טעם (א) לה'), RLM + '(א) טעם (א) לה');
+    assert.strictEqual(p('(1) (1) לה'), RLM + '(1) (1) לה');
+  });
+
   await check('reader: prepareDisplayText (BiDi RLM, safe HTML, niqqud)', () => {
     const RLM = reader.RLM;
     assert.strictEqual(reader.prepareDisplayText('(א) בְּרֵאשִׁ֖ית'), RLM + '(א) בְּרֵאשִׁ֖ית');

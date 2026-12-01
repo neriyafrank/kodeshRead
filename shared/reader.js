@@ -41,10 +41,21 @@ function needsRtlMark(text) {
   return /[()[\]\d]/.test(text);
 }
 
+/**
+ * The raw Otzaria text of some books (Mishnah Berurah) carries the seif marker twice at the start of
+ * a line ("(א) (א) שאין לה", "<b>(א)</b> (א) פטורה"). Only an IDENTICAL consecutive leading Hebrew
+ * marker is collapsed; distinct markers and mid-line parentheses are left alone.
+ */
+const DUP_LEADING_MARKER_RE = /^((?:\s*<[a-z]+>)*\s*\(([א-ת]{1,4})\)(?:<\/[a-z]+>)*)\s*(?:<[a-z]+>)*\(\2\)(?:<\/[a-z]+>)*\s*/;
+function collapseDuplicateLeadingMarker(text) {
+  const m = DUP_LEADING_MARKER_RE.exec(text);
+  return m ? m[1] + ' ' + text.slice(m[0].length) : text;
+}
+
 /** display_text from the DB -> string ready for <RichText>. */
 function prepareDisplayText(html, opts) {
   // Tags carry no Hebrew marks, so stripping the whole sanitized HTML is safe.
-  let out = applyVocalization(sanitizeInlineHtml(html), opts);
+  let out = collapseDuplicateLeadingMarker(applyVocalization(sanitizeInlineHtml(html), opts));
   if (needsRtlMark(out) && out[0] !== RLM) out = RLM + out;
   return out;
 }
@@ -173,6 +184,7 @@ module.exports = {
   stripCantillation,
   needsRtlMark,
   prepareDisplayText,
+  collapseDuplicateLeadingMarker,
   windowAround,
   nextChunk,
   mergeChunk,
