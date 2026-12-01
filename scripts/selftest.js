@@ -401,10 +401,12 @@ async function main() {
         'source_book,source_line,target_book,target_line,link_type',
         'ברכות,4,הלכות שבת,4,commentary',
         'הלכות שבת,4,מסכת ברכות,4,commentary', // reverse duplicate
-        'ספר לא קיים,1,ברכות,4,x', // unmatched
+        'ספר לא קיים,1,ברכות,4,commentary', // unmatched
         '"רש""י על ברכות",1,ברכות,4,commentary', // must not fuzzy-match ברכות
-        'ברכות,999,הלכות שבת,4,commentary', // missing line
-        'שו"ע או"ח,5,ברכות.txt,6,reference', // alias + file name
+        'ברכות,999,הלכות שבת,4,commentary', // beyond the book's last line
+        'שו"ע או"ח,5,ברכות.txt,6,Targum', // alias + file name (type compared case-insensitively)
+        'ברכות,5,הלכות שבת,5,reference', // cross-reference: type filter
+        'ברכות,6,הלכות שבת,6,quotation', // quotation: type filter
       ].join('\n') + '\n',
     );
     const out = path.join(tmp, 'fixture.db');
@@ -833,8 +835,10 @@ async function main() {
       assert.ok(pairs.some((p) => p.includes('שולחן ערוך אורח חיים|5') && p.includes('ברכות|6')), pairs.join(' / '));
       assert.ok(/WARNING: 2 unmatched book name/.test(log), log);
       assert.ok(log.includes('"ספר לא קיים"') && log.includes('"רש"י על ברכות"'), log);
-      assert.ok(/WARNING: 1 link\(s\) point at a line/.test(log), log);
-      assert.ok(/1 duplicate\/reverse/.test(log), log);
+      assert.ok(/links: 2 skipped by type \((1 reference, 1 quotation|1 quotation, 1 reference)\)/.test(log), log);
+      assert.ok(/links: 1 file\(s\) \(0 unreadable\), 8 row\(s\) read, 2 inserted \((1 commentary, 1 targum|1 targum, 1 commentary)\)/.test(log), log);
+      assert.ok(/2 missing book \(2 name\(s\)\), 1 out of bounds, 0 not a paragraph \/ already stored, 0 heRef_2 mismatch, 0 malformed; 1 duplicate \/ reverse pair/.test(log), log);
+      assert.ok(/links: table size \d+ KB/.test(log), log);
     });
     db.close();
   } finally {
@@ -1135,6 +1139,7 @@ async function main() {
   await resumableIngestionTests();
   await refAlignTests();
   await commentaryLinksPhase1aTests();
+  await otzariaLinksIngestionTests();
   await otzariaSampleTests();
   await otzariaIndexTests();
   // 6. Schema v6 streaming pipeline (import_queue, book_units) + the Android foreground service.
@@ -3990,6 +3995,123 @@ async function commentaryLinksPhase1aTests() {
 }
 
 /**
+ * Commentary links Phase 1b: the line-exact `links/` folder of Sivan22/otzaria-library (next to `אוצריא/`), ingested by
+ * build-db.js --links=auto (default for --scope builds): only commentary / targum rows, validated (books exist, lines
+ * in bounds, heRef_2 names the target), deduplicated, summarized in the build log, and shown by the Phase 1a drawer.
+ */
+async function otzariaLinksIngestionTests() {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kodeshread-links1b-'));
+  try {
+    const src = path.join(tmp, 'src');
+    const w = (rel, lines) => { fs.mkdirSync(path.dirname(path.join(src, rel)), { recursive: true }); fs.writeFileSync(path.join(src, rel), lines.join('\n')); };
+    // Lines: 1 <h1>, 2 פרק א, 3..5 = verses / dibburim.
+    w('אוצריא/תנך/תורה/בראשית.txt', ['<h1>בראשית</h1>', '<h2>פרק א</h2>', '(א) בראשית ברא', '(ב) והארץ היתה', '(ג) ויאמר אלהים']);
+    // Chapter-level only: a coarse ref_links block, which the exact links must override.
+    w('אוצריא/תנך/מפרשים/רש"י על בראשית.txt', ['<h1>רש"י על בראשית</h1>', '<h2>פרק א</h2>', 'רשי 1', 'רשי 2', 'רשי 3']);
+    w('אוצריא/תנך/תרגומים/אונקלוס על בראשית.txt', ['<h1>אונקלוס על בראשית</h1>', '<h2>פרק א</h2>', 'בקדמין ברא', 'וארעא הות', 'ואמר יי']);
+    // Two books with the same file name: path_2 must pick the Bavli one.
+    w('אוצריא/משנה/סדר זרעים/ברכות.txt', ['<h1>ברכות</h1>', '<h2>פרק א</h2>', 'מאימתי קורין']);
+    w('אוצריא/תלמוד בבלי/סדר זרעים/ברכות.txt', ['<h1>ברכות</h1>', '<h2>דף ב.</h2>', 'מאימתי קורין את שמע בערבין']);
+    const rec = (l1, ref, p2, l2, type) => ({ line_index_1: l1, heRef_2: ref, path_2: p2, line_index_2: l2, 'Conection Type': type });
+    const BR = 'אוצריא\\תנך\\תורה\\בראשית.txt';
+    fs.mkdirSync(path.join(src, 'links'));
+    // Otzaria's own shape: float line numbers, Windows paths, a leading space in the file name.
+    fs.writeFileSync(path.join(src, 'links', ' רש"י על בראשית_links.json'), JSON.stringify([
+      rec(3.0, 'בראשית א׳:א׳', BR, 3.0, 'commentary'),
+      rec(3.0, 'בראשית א׳:א׳', BR, 3.0, 'commentary'), // duplicate
+      rec(4.0, 'בראשית א׳:ב׳', BR, 4.0, 'Commentary'), // case-insensitive type
+      rec(5.0, 'בראשית א׳:ג׳', BR, 5.0, 'reference'), // dropped by type
+      rec(5.0, 'בראשית א׳:ג׳', BR, 5.0, 'quotation'), // dropped by type
+      rec(5.0, 'בראשית א׳:ג׳', BR, 5.0, 'related'), // dropped by type
+      rec(5.0, 'בראשית א׳:ג׳', BR, 999.0, 'commentary'), // out of bounds (target)
+      rec(99.0, 'בראשית א׳:ג׳', BR, 5.0, 'commentary'), // out of bounds (source)
+      rec(5.0, 'ספר שלא קיים א׳:א׳', 'אוצריא\\תנך\\תורה\\ספר שלא קיים.txt', 1.0, 'commentary'), // unknown target book
+      rec(5.0, 'משנה ברורה א׳:א׳', BR, 5.0, 'commentary'), // heRef_2 names another book
+      rec(5.0, 'ברכות ב.', 'אוצריא\\תלמוד בבלי\\סדר זרעים\\ברכות.txt', 3.0, 'commentary'), // path picks the Bavli ברכות
+    ]));
+    fs.writeFileSync(path.join(src, 'links', 'אונקלוס על בראשית_links.json'), JSON.stringify([rec(3.0, 'בראשית א׳:א׳', BR, 3.0, 'targum')]));
+
+    await check('links 1b: Otzaria rows keep only commentary / targum (case-insensitive), drop reference / quotation / related', () => {
+      const tuples = indexer.parseLinkFile(' רש"י על בראשית_links.json', fs.readFileSync(path.join(src, 'links', ' רש"י על בראשית_links.json'), 'utf8'));
+      assert.deepStrictEqual(tuples[0], [' רש"י על בראשית', 3, BR, 3, 'commentary', 'בראשית א׳:א׳']);
+      assert.deepStrictEqual([...indexer.KEPT_LINK_TYPES], ['commentary', 'targum']);
+      assert.deepStrictEqual(indexer.heRefTitleWords('פסקי הרא"ש על ברכות א, א, א,'), ['פסקי', 'הראש', 'ברכות']);
+      assert.ok(indexer.heRefMatchesBook('בראשית א׳:א׳', { title: 'בראשית', filePath: 'תנך/תורה/בראשית.txt' }));
+      assert.ok(!indexer.heRefMatchesBook('משנה ברורה א׳:א׳', { title: 'בראשית', filePath: 'תנך/תורה/בראשית.txt' }));
+      assert.ok(indexer.heRefMatchesBook('', { title: 'בראשית' }) && indexer.heRefMatchesBook('א:א', { title: 'בראשית' }), 'nothing to judge: kept');
+    });
+
+    const out = path.join(tmp, 'links1b.db');
+    // A cloud-style build: --scope finds the books under אוצריא/ and (default --links=auto) the links/ folder next to it.
+    const proc = spawnSync(process.execPath, [path.join(__dirname, 'build-db.js'), `--source=${src}`, '--scope=all', '--lean', `--out=${out}`], { encoding: 'utf8' });
+    if (proc.status !== 0) throw new Error('links 1b fixture build failed:\n' + proc.stderr + proc.stdout);
+    const log = proc.stdout + proc.stderr;
+    const db = openWritable(out);
+    const r = db.read;
+    const idOf = async (title, cat) => (await r.all('SELECT b.id FROM books b JOIN categories c ON c.id = b.category_id WHERE b.title = ? AND c.path LIKE ?', [title, (cat || '') + '%']))[0].id;
+    const [GEN, RASHI, ONK, BAVLI, MISHNA] = [await idOf('בראשית'), await idOf('רש"י על בראשית'), await idOf('אונקלוס על בראשית'), await idOf('ברכות', 'תלמוד בבלי'), await idOf('ברכות', 'משנה')];
+    const rows = (await r.all('SELECT book_a_id, line_a, book_b_id, line_b, link_type FROM links ORDER BY book_a_id, line_a, book_b_id, line_b')).map((x) => [x.book_a_id, x.line_a, x.book_b_id, x.line_b, x.link_type]);
+
+    await check('links 1b: build --scope=all ingests links/ next to אוצריא, with a type / validation / size summary', () => {
+      assert.ok(/links: using links/.test(log), log);
+      assert.ok(/links: 2 file\(s\) \(0 unreadable\), 12 row\(s\) read, 4 inserted \(3 commentary, 1 targum\)/.test(log), log);
+      assert.ok(/links: 3 skipped by type \(1 reference, 1 quotation, 1 related\)|links: 3 skipped by type \(/.test(log) && /1 reference/.test(log) && /1 quotation/.test(log) && /1 related/.test(log), log);
+      assert.ok(/1 missing book \(1 name\(s\)\), 2 out of bounds, 0 not a paragraph \/ already stored, 1 heRef_2 mismatch, 0 malformed; 1 duplicate \/ reverse pair/.test(log), log);
+      assert.ok(/heRef_2 mismatch e\.g\. .*"משנה ברורה א׳:א׳" -> בראשית/.test(log), log);
+      assert.ok(/links: table size \d+ KB \(rows \d+ KB \+ indexes \d+ KB\)/.test(log), log);
+      assert.ok(/WARNING: 1 unmatched book name/.test(log) && log.includes('ספר שלא קיים'), log);
+    });
+
+    await check('links 1b: out-of-bounds lines and unknown target books are never stored; pairs deduplicated; path_2 picks the right book', () => {
+      // Canonical orientation (smaller id first); one row per pair.
+      const key = (a, la, b, lb) => (a < b || (a === b && la <= lb) ? [a, la, b, lb] : [b, lb, a, la]).join('|');
+      const got = rows.map((x) => x.slice(0, 4).join('|')).sort();
+      assert.deepStrictEqual(got, [key(RASHI, 3, GEN, 3), key(RASHI, 4, GEN, 4), key(ONK, 3, GEN, 3), key(RASHI, 5, BAVLI, 3)].sort());
+      assert.ok(rows.every((x) => x[1] >= 1 && x[3] >= 1 && x[1] <= 5 && x[3] <= 5), 'every line inside its book');
+      assert.ok(!rows.some((x) => x[0] === MISHNA || x[2] === MISHNA), 'the Mishnah ברכות (same file name) is not the target');
+      assert.deepStrictEqual([...new Set(rows.map((x) => x[4]))].sort(), ['commentary', 'targum']);
+    });
+
+    await check('links 1b: the Phase 1a drawer shows the ingested exact lines (instead of the coarse chapter block)', async () => {
+      const groups = commentary.groupLinkedEntries(await commentary.fetchLinkedEntries(r, GEN, 3));
+      const rashi = groups.find((g) => g.bookId === RASHI);
+      assert.deepStrictEqual(rashi.entries.map((e) => [e.line, e.display_text, !!e.direct]), [[3, 'רשי 1', true]], 'exact line, not the whole chapter');
+      assert.strictEqual(rashi.block, null);
+      const onk = groups.find((g) => g.bookId === ONK);
+      assert.ok(onk && onk.linkType === 'targum' && onk.entries.some((e) => e.line === 3 && e.direct), JSON.stringify(onk));
+      // Verse ג: its links were all filtered / invalid -> Rashi falls back to its chapter-level block (labelled).
+      const g5 = commentary.groupLinkedEntries(await commentary.fetchLinkedEntries(r, GEN, 5)).find((g) => g.bookId === RASHI);
+      assert.deepStrictEqual([g5.block && g5.block.scope, g5.entries.length], ['ברמת הפרק', 3]);
+      // Both directions: from the commentary line back to the verse, and the Bavli link resolves to the Bavli text.
+      const back = commentary.groupLinkedEntries(await commentary.fetchLinkedEntries(r, RASHI, 5));
+      assert.ok(back.some((g) => g.bookId === BAVLI && g.entries.some((e) => e.line === 3 && /מאימתי/.test(e.display_text))), JSON.stringify(back.map((g) => g.bookTitle)));
+      const counts = await commentary.fetchLinkCounts(r, GEN, 1, 5);
+      assert.ok(counts.get(3) >= 2 && counts.get(4) >= 1, JSON.stringify([...counts]));
+    });
+    db.raw.close();
+
+    await check('links 1b: --links=none skips the folder; the fetch script keeps links/ and the workflow requires it', () => {
+      const out2 = path.join(tmp, 'nolinks.db');
+      const p2 = spawnSync(process.execPath, [path.join(__dirname, 'build-db.js'), `--source=${src}`, '--scope=all', '--links=none', `--out=${out2}`], { encoding: 'utf8' });
+      assert.strictEqual(p2.status, 0, p2.stderr);
+      const d2 = openDb(out2);
+      return d2.all('SELECT COUNT(*) AS n FROM links', []).then((x) => {
+        d2.close();
+        assert.strictEqual(x[0].n, 0);
+        const sh = fs.readFileSync(path.join(ROOT, 'scripts/ci/fetch-otzaria-source.sh'), 'utf8');
+        const code = sh.replace(/^#.*$/gm, '');
+        assert.ok(!/-xr!links|exclude='\*\/links'|'links\/\*'/.test(code), 'links/ is no longer excluded');
+        assert.ok(code.includes("'*/links/*'") && code.includes('::error::no links/ folder'), 'tarball keeps links/, missing links fail the fetch');
+        const wf = fs.readFileSync(path.join(ROOT, '.github/workflows/build-library.yml'), 'utf8');
+        assert.ok(wf.includes('--links=auto') && wf.includes('no line-exact links were ingested'), 'the cloud build ingests and requires links');
+      });
+    });
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+/**
  * Reference alignment against the REAL Otzaria excerpts in otzaria_structure_sample.txt (the base
  * books are taken verbatim from it), with commentaries written in Otzaria's conventions ("X על Y",
  * <h1>..<h4>, empty <h2></h2> levels, inline "(א)" seifim / verses, links/*.json).
@@ -5531,6 +5653,19 @@ async function cloudLibraryTests() {
       { name: 'extended', adapter: E, idBase: EXT_BASE },
     ]);
 
+    await check('two-stage: line-exact links are packaged once each (core + extended == full) with both (book, line) indexes', async () => {
+      const n = async (r) => (await r.all('SELECT COUNT(*) AS n FROM links'))[0].n;
+      const [full, core, ext] = [await n(F), await n(C), await n(E)];
+      assert.ok(full > 0, 'the sample library has links');
+      assert.strictEqual(core + ext, full);
+      assert.strictEqual(splitResult.core.links + splitResult.extended.links, full);
+      for (const r of [C, E]) {
+        const idx = (await r.all("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'links' ORDER BY name")).map((x) => [x.name, String(x.sql).replace(/\s+/g, ' ')]);
+        assert.deepStrictEqual(idx.map((x) => x[0]), ['idx_links_a', 'idx_links_b']);
+        assert.ok(/\(book_a_id, line_a\)/.test(idx[0][1]) && /\(book_b_id, line_b\)/.test(idx[1][1]), JSON.stringify(idx));
+      }
+      assert.ok(splitResult.core.linkBytes && splitResult.core.linkBytes.total > 0, 'links size reported per part');
+    });
     await check('two-stage: the real library splits into core + extended with ZERO overlap (every book in exactly one)', () => {
       const lines = fs.readFileSync(path.join(ROOT, 'otzaria_index_only.txt'), 'utf8').split('\n').map((l) => l.trim().replace(/^\.\//, '')).filter((l) => l.endsWith('.txt'));
       const books = lines.map((l, i) => {

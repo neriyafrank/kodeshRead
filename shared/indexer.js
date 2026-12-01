@@ -727,6 +727,24 @@ function makeBookMatcher(books) {
   for (const b of books) put(aliasKey(b.filePath.replace(/\.txt$/i, '').replace(/\//g, ' ')), b.id);
   for (const b of books) for (const a of b.aliases) put(a, b.id);
   const titles = books.map((b) => ({ id: b.id, key: aliasKey(b.title) }));
+  // Full relative paths ("תלמוד/בבלי/ראשונים/פסקי הרא"ש על ברכות"), normalized per segment: an Otzaria `path_2`
+  // ("אוצריא\תלמוד\...\X.txt") resolves by its longest matching suffix, so two books with one file name
+  // (משנה / בבלי "ברכות") are never confused.
+  const pathKey = (segs) => segs.map((x) => aliasKey(x)).filter(Boolean).join('/');
+  const byPath = new Map();
+  for (const b of books) {
+    const k = pathKey(String(b.filePath).replace(/\.txt$/i, '').split('/'));
+    if (k && !byPath.has(k)) byPath.set(k, b.id);
+  }
+  const bySuffix = (name) => {
+    const segs = String(name).replace(/\\/g, '/').replace(/\.(txt|json|csv)$/i, '').split('/').filter(Boolean);
+    if (segs.length < 2) return undefined;
+    for (let i = 0; i < segs.length - 1; i++) {
+      const id = byPath.get(pathKey(segs.slice(i)));
+      if (id !== undefined) return id;
+    }
+    return undefined;
+  };
   const stripNoise = (k) => {
     const w = k.split(' ');
     while (w.length > 1 && NOISE_WORDS.has(w[0])) w.shift();
@@ -736,7 +754,8 @@ function makeBookMatcher(books) {
   return (name) => {
     if (cache.has(name)) return cache.get(name);
     const k = linkBookKey(name);
-    let id = k ? byKey.get(k) ?? byKey.get(stripNoise(k)) : undefined;
+    let id = bySuffix(name);
+    if (id === undefined) id = k ? byKey.get(k) ?? byKey.get(stripNoise(k)) : undefined;
     if (id === undefined && k) {
       const padded = ` ${k} `;
       let cands = titles.filter((t) => ` ${t.key} `.includes(padded));
@@ -756,10 +775,12 @@ function makeBookMatcher(books) {
 }
 
 /**
- * Parses one link file into raw tuples [srcName, srcLine, tgtName, tgtLine, type].
- * CSV: source_book,source_line,target_book,target_line,link_type (header optional).
- * JSON: [{ source_book, ... }] or Otzaria's [{ line_index_1, path_2, line_index_2, "Conection Type" }]
- * where the source book is the file name ("<Book>_links.json").
+ * Parses one link file into raw tuples [srcName, srcLine, tgtName, tgtLine, type, targetRef?].
+ * CSV: source_book,source_line,target_book,target_line,link_type[,target_ref] (header optional).
+ * JSON: [{ source_book, ... }] or Otzaria's [{ line_index_1, heRef_2, path_2, line_index_2, "Conection Type" }]
+ * (Sivan22/otzaria-library `links/`), where the source book is the file name ("<Book>_links.json", sometimes with a
+ * leading space), `path_2` the target's Windows path below `אוצריא\` and `heRef_2` its Hebrew reference
+ * ("פסקי הרא"ש על ברכות א, א, א,"), used to drop mis-targeted rows (heRefMatchesBook).
  */
 function parseLinkFile(fileName, raw) {
   const out = [];
@@ -769,17 +790,68 @@ function parseLinkFile(fileName, raw) {
     const hasHeader = header && header.includes('source_book');
     const col = (n, d) => (hasHeader ? header.indexOf(n) : d);
     const [sb, sl, tb, tl, lt] = [col('source_book', 0), col('source_line', 1), col('target_book', 2), col('target_line', 3), col('link_type', 4)];
-    for (const r of rows.slice(hasHeader ? 1 : 0)) out.push([r[sb], r[sl], r[tb], r[tl], r[lt]]);
+    const tr = hasHeader ? header.indexOf('target_ref') : -1;
+    for (const r of rows.slice(hasHeader ? 1 : 0)) out.push([r[sb], r[sl], r[tb], r[tl], r[lt], tr >= 0 ? r[tr] : undefined]);
     return out;
   }
   const data = JSON.parse(stripBom(raw));
   const arr = Array.isArray(data) ? data : data.links || [];
   const fileBook = baseName(fileName).replace(/\.json$/i, '').replace(/_links$/i, '');
   for (const l of arr) {
-    if (l.source_book !== undefined) out.push([l.source_book, l.source_line, l.target_book, l.target_line, l.link_type]);
-    else out.push([fileBook, l.line_index_1, l.path_2, l.line_index_2, l['Conection Type'] || l.connectionType || l.link_type]);
+    if (l.source_book !== undefined) out.push([l.source_book, l.source_line, l.target_book, l.target_line, l.link_type, l.target_ref]);
+    else out.push([fileBook, l.line_index_1, l.path_2, l.line_index_2, l['Conection Type'] || l['Connection Type'] || l.connectionType || l.link_type, l.heRef_2]);
   }
   return out;
+}
+
+/**
+ * Link types kept from link files (compared lower-case): the line-exact commentary and translation links the drawer
+ * shows. Otzaria's `reference` / `quotation` / `related` / `mesorat hashas` ... rows are cross-references that would
+ * only bloat the library. A row without any type (legacy CSV) is kept.
+ */
+const KEPT_LINK_TYPES = Object.freeze(['commentary', 'targum']);
+
+/** Normalized link type ('' when the row has none). */
+const linkTypeOf = (t) => (t == null ? '' : String(t).trim().toLowerCase());
+
+/** A trailing reference token of a Hebrew ref: "א", "א׳:ב׳", "כ"ה", "ב.", "12", "3:4". */
+function isRefToken(t) {
+  return /[0-9:]/.test(t) || /^[א-ת]{1,2}[׳'.]?$/.test(t) || /^[א-ת]{1,3}["״][א-ת][.:]?$/.test(t);
+}
+
+/** Words that never identify a book on their own (in a ref or a title). */
+const REF_STOP_WORDS = new Set(['על', 'ספר', 'הלכות', 'מסכת', 'תלמוד', 'בבלי', 'ירושלמי', 'משנה', 'דף', 'עמוד', 'פרק', 'סימן', 'סעיף', 'הלכה', 'פסוק', 'אוצריא'].map((w) => aliasKey(w)));
+
+/** Significant title words of a Hebrew reference: "פסקי הרא"ש על ברכות א, א, א," -> ["פסקי", "הראש", "ברכות"]. */
+function heRefTitleWords(ref) {
+  const toks = String(ref || '').replace(/[,;()[\]]/g, ' ').trim().split(/\s+/).filter(Boolean);
+  while (toks.length && isRefToken(toks[toks.length - 1])) toks.pop();
+  return aliasKey(toks.join(' ')).split(' ').filter((w) => w.length >= 2 && !REF_STOP_WORDS.has(w));
+}
+
+/** Significant words of a book: its title, file name, folders and aliases. */
+function bookWords(book) {
+  const out = new Set();
+  const add = (s) => {
+    for (const w of aliasKey(s).split(' ')) if (w.length >= 2 && !REF_STOP_WORDS.has(w)) out.add(w);
+  };
+  add(book.title);
+  for (const seg of String(book.filePath || '').replace(/\.txt$/i, '').split('/')) add(seg);
+  for (const a of book.aliases || []) add(a);
+  return out;
+}
+
+/**
+ * Does a link's target reference (`heRef_2`) plausibly name the target book? Lenient on purpose: only an OBVIOUS
+ * mis-target fails (no significant word in common, e.g. "משנה ברורה א:א" pointing into "שבת"). A missing / purely
+ * numeric reference cannot be judged and passes.
+ */
+function heRefMatchesBook(ref, book, words) {
+  if (ref == null || ref === '') return true;
+  const refWords = heRefTitleWords(ref);
+  if (!refWords.length) return true;
+  const have = words || bookWords(book);
+  return refWords.some((w) => have.has(w));
 }
 
 // ---------------------------------------------------------------------------
@@ -1218,23 +1290,58 @@ async function indexBooks(db, fsa, opts) {
 
 /** All books of a database in the shape makeBookMatcher() expects. */
 async function loadBooksForMatching(db) {
-  const rows = await db.all('SELECT id, title, aliases, file_path FROM books', []);
-  return rows.map((r) => ({ id: r.id, title: r.title, filePath: r.file_path, aliases: String(r.aliases).split('|').filter(Boolean) }));
+  const rows = await db.all('SELECT id, title, aliases, file_path, total_lines FROM books', []);
+  return rows.map((r) => ({ id: r.id, title: r.title, filePath: r.file_path, aliases: String(r.aliases).split('|').filter(Boolean), totalLines: Number(r.total_lines) || 0 }));
 }
 
 /**
- * Reads link files, matches their book names against every book in `db`, and stores
- * each unordered pair of (book, line) once. Links whose line is not a paragraph of its
- * book, and links already in the table, are dropped.
+ * Reads link files, matches their book names against every book in `db`, and stores each unordered pair of
+ * (book, line) once. Every row is filtered and validated before it is staged:
+ *   1. type: only `opts.linkTypes` (default KEPT_LINK_TYPES = commentary + targum, case-insensitive; null = all);
+ *      untyped rows are kept                                                             -> skippedType / skippedTypes
+ *   2. both books exist in the indexed library (path_2 by its path, then by name)        -> unmatched / missingBook
+ *   3. both lines are integers inside 1..total_lines of their book                        -> invalid / outOfBounds
+ *   4. `heRef_2` names the target book (heRefMatchesBook)                                 -> heRefMismatch
+ *   5. both lines are real paragraphs, the pair is new (canonical orientation, deduped)   -> outOfRange / duplicates
+ * A file that cannot be read or parsed is reported through `onError` and skipped (`badFiles`).
  *
- * @returns {Promise<{ files, parsed, kept, duplicates, outOfRange, invalid, unmatched: Map<string, number> }>}
+ * @returns {Promise<LinkStats>} { files, badFiles, rows, parsed, kept, byType, skippedType, skippedTypes, missingBook,
+ *   unmatched: Map<string, number>, invalid, outOfBounds, heRefMismatch, heRefExamples, outOfRange, duplicates }
+ *   (outOfRange counts every line-validation drop: outOfBounds + lines that are no paragraph.)
  */
 async function indexLinks(db, fsa, linkFiles, opts) {
-  const stats = { files: linkFiles.length, parsed: 0, kept: 0, duplicates: 0, outOfRange: 0, invalid: 0, unmatched: new Map() };
+  const o = opts || {};
+  const stats = {
+    files: linkFiles.length, badFiles: 0, rows: 0, parsed: 0, kept: 0, byType: {}, skippedType: 0, skippedTypes: {},
+    missingBook: 0, unmatched: new Map(), invalid: 0, outOfBounds: 0, heRefMismatch: 0, heRefExamples: [], outOfRange: 0, duplicates: 0,
+  };
   if (!linkFiles.length) return stats;
-  const match = makeBookMatcher(await loadBooksForMatching(db));
-  const miss = (n) => stats.unmatched.set(n, (stats.unmatched.get(n) || 0) + 1);
-  const before = (await db.all('SELECT COUNT(*) AS n FROM links', []))[0].n;
+  const keep = o.linkTypes === null ? null : new Set((o.linkTypes || KEPT_LINK_TYPES).map(linkTypeOf));
+  const books = await loadBooksForMatching(db);
+  const byId = new Map(books.map((b) => [b.id, b]));
+  const match = makeBookMatcher(books);
+  const miss = (n) => {
+    stats.missingBook++;
+    stats.unmatched.set(n, (stats.unmatched.get(n) || 0) + 1);
+  };
+  const wordsCache = new Map();
+  const wordsOf = (id) => {
+    let w = wordsCache.get(id);
+    if (!w) wordsCache.set(id, (w = bookWords(byId.get(id))));
+    return w;
+  };
+  const refCache = new Map();
+  const refOk = (ref, id) => {
+    const k = id + '\u0000' + ref;
+    let v = refCache.get(k);
+    if (v === undefined) {
+      v = heRefMatchesBook(ref, byId.get(id), wordsOf(id));
+      if (refCache.size > 200000) refCache.clear();
+      refCache.set(k, v);
+    }
+    return v;
+  };
+  const before = (await db.all('SELECT COALESCE(MAX(id), 0) AS m, COUNT(*) AS n FROM links', []))[0];
 
   await db.exec('DROP TABLE IF EXISTS temp.links_stage');
   await db.exec('CREATE TEMP TABLE links_stage (a INTEGER, la INTEGER, b INTEGER, lb INTEGER, t TEXT)');
@@ -1242,17 +1349,25 @@ async function indexLinks(db, fsa, linkFiles, opts) {
     await db.exec('BEGIN');
     for (let i = 0; i < linkFiles.length; i++) {
       const f = linkFiles[i];
-      const raw = await fsa.readText(f.handle);
-      if (opts && opts.onFileRead) opts.onFileRead(f, raw);
       let tuples;
       try {
+        const raw = await fsa.readText(f.handle);
+        if (o.onFileRead) o.onFileRead(f, raw);
         tuples = parseLinkFile(f.name, raw);
       } catch (e) {
-        if (opts && opts.onError) opts.onError(f, e);
+        stats.badFiles++;
+        if (o.onError) o.onError(f, e);
         continue;
       }
       const rows = [];
-      for (const [srcName, srcLine, tgtName, tgtLine, type] of tuples) {
+      for (const [srcName, srcLine, tgtName, tgtLine, type, ref] of tuples) {
+        stats.rows++;
+        const t = linkTypeOf(type);
+        if (t && keep && !keep.has(t)) {
+          stats.skippedType++;
+          stats.skippedTypes[t] = (stats.skippedTypes[t] || 0) + 1;
+          continue;
+        }
         const a = match(srcName);
         const b = match(tgtName);
         if (a == null) {
@@ -1265,15 +1380,24 @@ async function indexLinks(db, fsa, linkFiles, opts) {
         }
         const la = Number(srcLine);
         const lb = Number(tgtLine);
-        if (!Number.isInteger(la) || !Number.isInteger(lb) || la < 1 || lb < 1) {
+        if (!Number.isInteger(la) || !Number.isInteger(lb)) {
           stats.invalid++;
           continue;
         }
-        rows.push([a, la, b, lb, type ? String(type).trim().toLowerCase() || null : null]);
+        if (la < 1 || lb < 1 || la > byId.get(a).totalLines || lb > byId.get(b).totalLines) {
+          stats.outOfBounds++;
+          continue;
+        }
+        if (ref != null && ref !== '' && !refOk(String(ref), b)) {
+          stats.heRefMismatch++;
+          if (stats.heRefExamples.length < 5) stats.heRefExamples.push({ file: f.name, ref: String(ref), target: byId.get(b).title });
+          continue;
+        }
+        rows.push([a, la, b, lb, t || null]);
       }
       stats.parsed += rows.length;
       await insertMany(db, 'INSERT INTO links_stage (a, la, b, lb, t)', 5, rows);
-      if (opts && opts.onFile) opts.onFile({ index: i + 1, total: linkFiles.length, name: f.name });
+      if (o.onFile) o.onFile({ index: i + 1, total: linkFiles.length, name: f.name });
     }
     // Canonical orientation for de-duplication: (a, la) <= (b, lb).
     await db.exec(`
@@ -1304,9 +1428,13 @@ async function indexLinks(db, fsa, linkFiles, opts) {
       )
     )[0].n;
     await db.exec('COMMIT');
-    stats.kept = (await db.all('SELECT COUNT(*) AS n FROM links', []))[0].n - before;
+    stats.kept = (await db.all('SELECT COUNT(*) AS n FROM links', []))[0].n - before.n;
+    for (const r of await db.all("SELECT COALESCE(link_type, '') AS t, COUNT(*) AS n FROM links WHERE id > ? GROUP BY 1 ORDER BY 2 DESC", [before.m])) {
+      stats.byType[r.t || '(untyped)'] = r.n;
+    }
     stats.duplicates = stats.parsed - distinct;
-    stats.outOfRange = distinct - stats.kept;
+    // Not a paragraph line (a blank line), or already in the table, plus the out-of-bounds rows dropped above.
+    stats.outOfRange = distinct - stats.kept + stats.outOfBounds;
   } catch (e) {
     await db.exec('ROLLBACK').catch(() => undefined);
     throw e;
@@ -1314,6 +1442,45 @@ async function indexLinks(db, fsa, linkFiles, opts) {
     await db.exec('DROP TABLE IF EXISTS temp.links_stage').catch(() => undefined);
   }
   return stats;
+}
+
+/**
+ * Bytes the `links` table and its indexes take in the database file (SQLite `dbstat`; null when the build of SQLite
+ * has no dbstat). Measure after VACUUM for the shipped size.
+ */
+async function linksTableBytes(db) {
+  try {
+    const rows = await db.all("SELECT name, SUM(pgsize) AS bytes FROM dbstat WHERE name IN ('links', 'idx_links_a', 'idx_links_b') GROUP BY name", []);
+    const out = { table: 0, indexes: 0, total: 0 };
+    for (const r of rows) {
+      if (r.name === 'links') out.table += Number(r.bytes) || 0;
+      else out.indexes += Number(r.bytes) || 0;
+    }
+    out.total = out.table + out.indexes;
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+const mbOf = (n) => (n < 1048576 ? Math.round(n / 1024) + ' KB' : (n / 1048576).toFixed(1) + ' MB');
+const fmtCounts = (obj) => Object.entries(obj || {}).sort((x, y) => y[1] - x[1]).map(([k, v]) => `${v} ${k}`).join(', ') || '0';
+
+/**
+ * Build-log lines for an indexLinks() result (+ optional linksTableBytes()): files, inserted per type, rows skipped
+ * by the type filter, rows dropped by validation (each reason), duplicates and the table's size.
+ */
+function formatLinkStats(st, bytes) {
+  const lines = [
+    `links: ${st.files} file(s) (${st.badFiles || 0} unreadable), ${st.rows || 0} row(s) read, ${st.kept} inserted (${fmtCounts(st.byType)})`,
+    `links: ${st.skippedType || 0} skipped by type (${fmtCounts(st.skippedTypes)})`,
+    `links: dropped by validation: ${st.missingBook || 0} missing book (${st.unmatched ? st.unmatched.size : 0} name(s)), ` +
+      `${(st.outOfBounds || 0)} out of bounds, ${Math.max(0, (st.outOfRange || 0) - (st.outOfBounds || 0))} not a paragraph / already stored, ` +
+      `${st.heRefMismatch || 0} heRef_2 mismatch, ${st.invalid || 0} malformed; ${st.duplicates || 0} duplicate / reverse pair(s)`,
+  ];
+  for (const x of st.heRefExamples || []) lines.push(`links:   heRef_2 mismatch e.g. ${x.file}: "${x.ref}" -> ${x.target}`);
+  if (bytes) lines.push(`links: table size ${mbOf(bytes.total)} (rows ${mbOf(bytes.table)} + indexes ${mbOf(bytes.indexes)})`);
+  return lines;
 }
 
 /**
@@ -1614,6 +1781,11 @@ module.exports = {
   indexLinks,
   indexRefLinks,
   formatHeuristics,
+  KEPT_LINK_TYPES,
+  heRefTitleWords,
+  heRefMatchesBook,
+  linksTableBytes,
+  formatLinkStats,
   finalizeIndex,
   libraryCounts,
 };

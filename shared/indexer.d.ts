@@ -147,12 +147,32 @@ export interface IndexBooksOptions<H = unknown> {
 
 export interface LinkStats {
   files: number;
+  /** Files that could not be read / parsed (reported through onError, skipped). */
+  badFiles: number;
+  /** Rows read from the files (before any filter). */
+  rows: number;
+  /** Rows that passed every filter and were staged. */
   parsed: number;
+  /** Rows inserted into `links`. */
   kept: number;
-  duplicates: number;
-  outOfRange: number;
-  invalid: number;
+  /** Inserted rows per link type ("commentary", "targum", "(untyped)"). */
+  byType: Record<string, number>;
+  /** Rows of a type outside opts.linkTypes, and per type. */
+  skippedType: number;
+  skippedTypes: Record<string, number>;
+  /** Rows whose source or target book is not in the library (names in `unmatched`). */
+  missingBook: number;
   unmatched: Map<string, number>;
+  /** Non-integer line numbers. */
+  invalid: number;
+  /** Line outside 1..total_lines of its book. */
+  outOfBounds: number;
+  /** heRef_2 names a different book than path_2 resolves to. */
+  heRefMismatch: number;
+  heRefExamples: { file: string; ref: string; target: string }[];
+  /** Every line-validation drop: outOfBounds + lines that are not a paragraph (or already stored). */
+  outOfRange: number;
+  duplicates: number;
 }
 
 export interface LibraryCounts {
@@ -267,7 +287,15 @@ export function mergeAliasOverrides(objects: (Record<string, string | string[]> 
 export function parseCsv(text: string): string[][];
 export function linkBookKey(name: string): string;
 export function makeBookMatcher(books: { id: number; title: string; filePath: string; aliases: string[] }[]): (name: string) => number | null;
-export function parseLinkFile(fileName: string, raw: string): [string, unknown, string, unknown, unknown][];
+export function parseLinkFile(fileName: string, raw: string): [string, unknown, string, unknown, unknown, unknown][];
+/** Link types kept by default (commentary, targum). */
+export const KEPT_LINK_TYPES: readonly string[];
+export function heRefTitleWords(ref: string | null | undefined): string[];
+export function heRefMatchesBook(ref: string | null | undefined, book: { title: string; filePath?: string; aliases?: string[] }, words?: Set<string>): boolean;
+/** Bytes of the `links` table + its two indexes (null without dbstat). */
+export function linksTableBytes(db: WriterDb): Promise<{ table: number; indexes: number; total: number } | null>;
+/** Build-log lines summarizing an indexLinks() result. */
+export function formatLinkStats(stats: LinkStats, bytes?: { table: number; indexes: number; total: number } | null): string[];
 export function deleteBook(db: WriterDb, bookId: number): Promise<void>;
 export function pruneEmptyCategories(db: WriterDb, keepIds?: number[]): Promise<void>;
 export function indexBooks<H>(
@@ -301,6 +329,8 @@ export function indexLinks<H>(
     onFileRead?: (f: ScannedLinkFile<H>, raw: string) => void;
     onFile?: (p: { index: number; total: number; name: string }) => void;
     onError?: (f: ScannedLinkFile<H>, e: unknown) => void;
+    /** Link types to keep (case-insensitive; default KEPT_LINK_TYPES); null keeps every type. Untyped rows are kept. */
+    linkTypes?: string[] | null;
   },
 ): Promise<LinkStats>;
 export function finalizeIndex(

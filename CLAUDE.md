@@ -30,6 +30,14 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > (`overlapRows` + `forEachVisible`, the same rule as `fetchUnitLinks`). Builds log one `alignment heuristics:` summary line
 > (`refAlign.newAlignStats`: `שורה N` clamps, verses aligned by line position; `indexer.formatHeuristics`). The library
 > workflow accepts only `Sivan22/otzaria-library` (license guard step). Self-tested (`links 1a:` checks), `e2e:commentary`.
+>
+> **Phase 1b (line-exact Otzaria links):** `scripts/ci/fetch-otzaria-source.sh` unpacks `links/` next to `אוצריא/` (and fails
+> without it); `build-db.js --links=auto` (default for `--scope`) ingests it via `indexer.indexLinks`: only `commentary` / `targum`
+> (`KEPT_LINK_TYPES`, case-insensitive; untyped legacy rows kept), both books must exist (`makeBookMatcher` resolves `path_2` by its
+> longest path suffix first), lines inside `1..total_lines` and real paragraphs, `heRef_2` must share a significant word with the
+> target (`heRefMatchesBook`), pairs deduplicated in canonical orientation. `formatLinkStats` + `linksTableBytes` (dbstat, after
+> VACUUM) print the `links:` summary; the workflow fails on 0 rows; `split-library.js` checks core + extended links == full and both
+> `idx_links_a/b`. The device never reads `links/`. Self-tested (`links 1b:`, `two-stage: line-exact links`).
 
 > **Streaming ingestion (schema v6):** `shared/pipeline.js` runs scan -> books -> links -> finalize. The scan
 > persists folders/files breadth-first in the SQLite `import_queue` (one folder per transaction, non-text files

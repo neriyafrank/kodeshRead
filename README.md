@@ -153,11 +153,17 @@ Layout: `raw_library/<source>/<Category>/<SubCategory>/<Book>.txt`. Headings use
 * `raw_library/aliases.json`: extra shorthand per book, e.g. `{ "שולחן ערוך אורח חיים": ["שו\"ע או\"ח"] }`
 * `<folder>/order.json`: explicit display order of that folder's entries (well-known
   Tanach/Shas/Shulchan Aruch orders are built in)
-* Commentary links need **no link files**: they come from each book's folder path + file name
-  (`shared/pairing.js`) and its headings (`book_units` -> `ref_links`, see below). Explicit link
-  files are a legacy input used only by the sample fixture (`raw_links/sample/`, the default for
-  `--source=sample`) or an explicit `--links=<dir>`: Otzaria's `<Book>_links.json` or CSV/JSON with
-  `source_book,source_line,target_book,target_line,link_type`.
+* Commentary blocks need **no link files**: they come from each book's folder path + file name
+  (`shared/pairing.js`) and its headings (`book_units` -> `ref_links`, see below). **Line-exact links**
+  come from link files: Otzaria's `links/<Book>_links.json` (`line_index_1`, `heRef_2`, `path_2`,
+  `line_index_2`, `Conection Type`), or CSV/JSON with `source_book,source_line,target_book,target_line,link_type`.
+  `--links=auto` (the default of `--scope` builds, i.e. the cloud library) uses the `links/` folder next to
+  `אוצריא/` (Sivan22/otzaria-library); `--source=sample` uses `raw_links/sample/`; `--links=<dir>` / `--links=none`
+  override. `indexer.indexLinks` keeps only `commentary` / `targum` rows (case-insensitive; `reference`,
+  `quotation`, `related` ... are dropped), checks that both books exist (`path_2` by its path), that both lines lie
+  in `1..total_lines` and are paragraphs, that `heRef_2` names the target book, and deduplicates pairs. The build
+  log prints `links:` summary lines (files, inserted per type, skipped by type, dropped per validation reason,
+  table size); the drawer shows exact links instead of a coarse block (Phase 1a).
   * Book names are matched after normalization (niqqud, `"`/`״`/`''`, final letters, `.txt`,
     `_links` and folders ignored, aliases accepted, leading `מסכת`/`ספר`/`תלמוד בבלי`
     dropped). A name only matches a longer title as whole words and only if that is unique,
@@ -511,8 +517,8 @@ disk, see "Streaming download" below), elsewhere the resumable, pausable backgro
 `core_library.db` installs (and the classic build) keep working and are offered the two-stage update.
 
 Pipeline (each step deletes its input first, so the runner never holds two multi-GB copies; 35 GB free are enforced):
-`scripts/ci/fetch-otzaria-source.sh` (release zip(s) of the source repo, else the repository tarball streamed into `tar`)
-→ `build-db.js --scope=… --lean` → source deleted → `cloud-release.js validate` (`PRAGMA integrity_check`, books /
+`scripts/ci/fetch-otzaria-source.sh` (release zip(s) of the source repo, else the repository tarball streamed into `tar`:
+`אוצריא/` + `links/`; the fetch fails without `links/`) → `build-db.js --scope=… --links=auto --lean` (fails with 0 `links` rows) → source deleted → `cloud-release.js validate` (`PRAGMA integrity_check`, books /
 paragraphs / `paragraphs_fts` / `ref_links` non-empty) → `core_library.db.zip` (deflate) → DB deleted → 1.5 GB parts
 `core_library.db.zip.part-01…` (under GitHub's 2 GB per-file limit) → zip deleted → `library-manifest.json`
 (`sourceRepo, scope, version, builtAt, bookCount, paragraphCount, uncompressedDbBytes, totalZipBytes, fullZipSha256,

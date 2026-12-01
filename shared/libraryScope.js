@@ -7,9 +7,10 @@
  *                   contemporary authors' folders `מחברי זמננו` / `אחרוני זמננו` (smaller DB, clean public-domain
  *                   footing). This is the "classic" edition of shared/editions.js; `all` is the "full" edition.
  *
- * In both scopes the `links/` folder of an Otzaria download is never read (commentaries are linked
- * from folder paths + headings), so it is skipped too. The filter is applied while the folder tree
- * is walked: excluded folders are never listed, read or indexed.
+ * In both scopes the `links/` folder of an Otzaria download is never walked AS BOOKS (it holds JSON link
+ * files, not texts); build-db.js --links=auto ingests it separately into the `links` table
+ * (indexer.indexLinks). The filter is applied while the folder tree is walked: excluded folders are
+ * never listed, read or indexed.
  */
 'use strict';
 

@@ -12,17 +12,18 @@
  *   --out=<path>        output DB (default assets/db/library.db; used by the web preview and
  *                       the self-tests. The APK does NOT bundle it any more: the app downloads
  *                       the release artifact, or indexes books on the device.)
- *   --links=<dir>       LEGACY explicit link files (CSV / Otzaria JSON). The real library has
- *                       none: commentaries are linked from folder paths, file names and
- *                       headings (book_units -> ref_links). Default: raw_links/sample for
- *                       --source=sample only (a regression fixture for the `links` table);
- *                       none for full / custom folders, so no link I/O happens at all.
+ *   --links=<dir|auto|none>  line-exact link files (Otzaria `links/*_links.json`, or CSV) -> the `links`
+ *                       table (commentary + targum rows only, validated: shared/indexer.js indexLinks).
+ *                       `auto` finds the `links/` folder of an Otzaria checkout (next to `אוצריא`, as in
+ *                       Sivan22/otzaria-library). Default: raw_links/sample for --source=sample, `auto` for
+ *                       --scope builds (the cloud library), none otherwise. Heading alignment
+ *                       (book_units -> ref_links) runs either way.
  *   --release[=<dir>]   also write <dir>/core_library.db.gz and <dir>/manifest.json
  *                       (default dir: dist/). Upload both files to a GitHub Release.
  *   --release-url=<url> absolute download URL of the .gz to put in the manifest (optional;
  *                       by default the app resolves "file" relative to the manifest URL)
  *   --scope=<name>      classical_full | all. Walks the books of an Otzaria checkout (the `אוצריא`
- *                       folder is found below --source) and drops the `links/` folder; classical_full
+ *                       folder is found below --source; `links/` is never walked as books); classical_full
  *                       also drops every `מחברי זמננו` (contemporary authors) folder. Used by the
  *                       cloud build (.github/workflows/build-library.yml).
  *   --lean              strip the ingestion-only tables (book_units, import_queue) before VACUUM, as
@@ -62,7 +63,7 @@ function parseArgs(argv) {
     const [, k, v] = m;
     if (k === 'source') args.source = v;
     else if (k === 'out') args.out = path.resolve(v);
-    else if (k === 'links') args.links = path.resolve(v);
+    else if (k === 'links') args.links = v === 'auto' || v === 'none' ? v : path.resolve(v);
     else if (k === 'if-missing') args.ifMissing = true;
     else if (k === 'release') args.release = path.resolve(v || path.join(ROOT, 'dist'));
     else if (k === 'release-url') args.releaseUrl = v;
@@ -76,9 +77,46 @@ function parseArgs(argv) {
   }
   const named = ['sample', 'full'].includes(args.source);
   args.sourceDir = named ? path.join(ROOT, 'raw_library', args.source) : path.resolve(args.source);
-  // Explicit link files are a legacy input kept only for the sample fixture.
-  if (args.links === undefined) args.links = args.source === 'sample' ? path.join(ROOT, 'raw_links', 'sample') : null;
+  // Sample: the regression fixture. Cloud (--scope) builds: the checkout's own links/ folder.
+  if (args.links === undefined) args.links = args.source === 'sample' ? path.join(ROOT, 'raw_links', 'sample') : args.scope ? 'auto' : null;
+  if (args.links === 'none') args.links = null;
   return args;
+}
+
+/**
+ * The `links/` folder of an Otzaria checkout: next to the books folder (`<repo>/אוצריא` + `<repo>/links`, as in
+ * Sivan22/otzaria-library), else the first `links` folder holding .json / .csv files up to 3 levels below `sourceDir`.
+ * null when there is none.
+ */
+function findLinksDir(sourceDir, booksDir) {
+  const hasLinkFiles = (d) => {
+    try {
+      return fs.statSync(d).isDirectory() && fs.readdirSync(d).some((n) => /\.(json|csv)$/i.test(n));
+    } catch {
+      return false;
+    }
+  };
+  for (const d of [path.join(path.dirname(booksDir), 'links'), path.join(booksDir, 'links'), path.join(sourceDir, 'links')]) if (hasLinkFiles(d)) return d;
+  let level = [sourceDir];
+  for (let depth = 0; depth < 3 && level.length; depth++) {
+    const next = [];
+    for (const dir of level) {
+      let entries = [];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const e of entries) {
+        if (!e.isDirectory()) continue;
+        const full = path.join(dir, e.name);
+        if (e.name === 'links' && hasLinkFiles(full)) return full;
+        next.push(full);
+      }
+    }
+    level = next;
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -144,13 +182,10 @@ function loadAliasOverrides(sourceDir) {
 // ---------------------------------------------------------------------------
 const MAX_LISTED_UNMATCHED = 40;
 
-function reportLinks(stats, linksDir) {
+function reportLinks(stats, linksDir, bytes) {
   if (!linksDir) console.log('[build-db] links: path + heading alignment only (no link files)');
-  else if (!fs.existsSync(linksDir)) console.log(`[build-db] links: ${path.relative(ROOT, linksDir) || linksDir} not found, building without commentaries`);
-  else {
-    console.log(`[build-db] links: ${stats.files} file(s), ${stats.parsed} parsed, ${stats.kept} stored (${stats.duplicates} duplicate/reverse, ${stats.outOfRange} pointing at missing lines, ${stats.invalid} malformed)`);
-  }
-  if (stats.outOfRange) console.warn(`[build-db] WARNING: ${stats.outOfRange} link(s) point at a line that is not a paragraph of its book (dropped).`);
+  else if (!fs.existsSync(linksDir)) console.log(`[build-db] links: ${path.relative(ROOT, linksDir) || linksDir} not found, building without line-exact links`);
+  else for (const l of indexer.formatLinkStats(stats, bytes)) console.log('[build-db] ' + l);
   const { unmatched } = stats;
   if (unmatched.size) {
     const total = [...unmatched.values()].reduce((x, y) => x + y, 0);
@@ -272,13 +307,16 @@ async function main() {
     onBook: (b) => console.log(`[build-db] ${b.relPath}: ${b.lines} lines, ${b.tocNodes} TOC nodes`),
   });
 
-  // Legacy explicit links: staged, de-duplicated and validated against real paragraph lines.
+  // Line-exact links (Otzaria links/): type-filtered, validated against the indexed books, de-duplicated.
+  if (args.links === 'auto') {
+    args.links = findLinksDir(args.sourceDir, booksDir);
+    console.log(`[build-db] links: ${args.links ? 'using ' + (path.relative(args.sourceDir, args.links) || args.links) : 'no links/ folder found (line-exact links skipped)'}`);
+  }
   const linkFiles = args.links && fs.existsSync(args.links) ? await indexer.scanLinkFiles(nodeFs, args.links) : [];
   const linkStats = await indexer.indexLinks(db, nodeFs, linkFiles, {
     onFileRead: (f, text) => hash.update(f.rel.join('/')).update(text),
     onError: (f, e) => console.warn(`[build-db] WARNING: could not parse ${f.rel.join('/')}: ${e.message}`),
   });
-  reportLinks(linkStats, args.links);
   // Otzaria reference alignment: commentary units <-> base units by canonical heading path.
   const refStats = await indexer.indexRefLinks(db, { booksPerTransaction: Number.MAX_SAFE_INTEGER });
   console.log(`[build-db] ref links: ${refStats.pairs} commentary/base pair(s), ${refStats.units} aligned unit(s)`);
@@ -307,6 +345,8 @@ async function main() {
   // book_units / import_queue only serve ingestion: the downloadable release ships without them.
   if (args.release || args.lean) raw.exec('DELETE FROM book_units; DELETE FROM import_queue;');
   raw.exec('PRAGMA optimize; VACUUM;');
+  // Reported after VACUUM: the size the `links` table adds to the shipped database.
+  reportLinks(linkStats, args.links, await indexer.linksTableBytes(db));
   raw.close();
 
   for (const f of [args.out, args.out + '-journal', args.out + '-wal', args.out + '-shm']) if (fs.existsSync(f)) fs.unlinkSync(f);
@@ -334,6 +374,7 @@ module.exports = {
   parseBook: indexer.parseBook,
   sanitizeDisplay: indexer.sanitizeDisplay,
   makeBookMatcher: indexer.makeBookMatcher,
+  findLinksDir,
   linkBookKey: indexer.linkBookKey,
   aliasKey,
   writerAdapter,

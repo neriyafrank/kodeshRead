@@ -10,7 +10,8 @@
  * Each output has the complete schema with its own FTS5 index and meta (`part` = core | extended, the same
  * `db_version` as the full build). Rows follow their book: a `ref_links` row (commentary <-> base units) lives in
  * the database of its COMMENTARY book and may point at a base book of the other database (the app consults every
- * installed database, shared/commentary.js); explicit `links` rows live with their book_a. Nothing is merged on the device.
+ * installed database, shared/commentary.js); line-exact `links` rows (Otzaria links/) live with their book_a, keep both
+ * (book, line) indexes, and are counted (core + extended == full, or the split fails). Nothing is merged on the device.
  * Node built-ins only (node:sqlite).
  */
 'use strict';
@@ -34,7 +35,8 @@ function readFull(file) {
       .map((b) => ({ id: b.id, title: b.title, aliases: String(b.aliases || '').split('|').filter(Boolean), filePath: b.filePath, categoryPath: b.categoryPath || '' }));
     const meta = Object.fromEntries(db.prepare('SELECT key, value FROM meta').all().map((r) => [r.key, r.value]));
     const hasRefLinks = db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE name = 'ref_links'").all().length > 0;
-    return { books, meta, hasRefLinks };
+    const links = db.prepare('SELECT COUNT(*) AS n FROM links').get().n;
+    return { books, meta, hasRefLinks, links };
   } finally {
     db.close();
   }
@@ -107,10 +109,14 @@ async function buildPart({ part, fullFile, outFile, ids, extIds, full }) {
   });
   raw.exec('DELETE FROM book_units; DELETE FROM import_queue;');
   raw.exec('PRAGMA optimize; VACUUM;');
+  // The drawer looks links up from both ends ((book, line) of either side): both indexes must ship.
+  const linkIndexes = raw.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('idx_links_a', 'idx_links_b') ORDER BY name").all().map((r) => r.name);
+  if (linkIndexes.join() !== 'idx_links_a,idx_links_b') throw new Error(`${part}: links indexes missing (${linkIndexes.join() || 'none'})`);
+  const linkBytes = await indexer.linksTableBytes(db);
   raw.close();
   rm(outFile);
   fs.renameSync(tmp, outFile);
-  return { part, file: outFile, bytes: fs.statSync(outFile).size, ...counts };
+  return { part, file: outFile, bytes: fs.statSync(outFile).size, linkBytes, ...counts };
 }
 
 /**
@@ -139,6 +145,8 @@ async function splitLibrary(o) {
   const overlap = [...paths(o.extendedOut)].filter((p) => a.has(p)).length;
   if (overlap) throw new Error(`core and extended share ${overlap} book(s)`);
   if (core.books + extended.books !== full.books.length) throw new Error(`split lost books: ${core.books} + ${extended.books} != ${full.books.length}`);
+  // Every links row lives in exactly one database (the one owning its book_a).
+  if (core.links + extended.links !== full.links) throw new Error(`split lost links: ${core.links} + ${extended.links} != ${full.links}`);
   return { core, extended, overlap, version: full.meta.db_version, fullBooks: full.books.length };
 }
 
@@ -151,8 +159,9 @@ if (require.main === module) {
   splitLibrary({ fullDb: path.resolve(args.db), coreOut: path.resolve(args['core-out']), extendedOut: path.resolve(args['extended-out']) }).then(
     (r) => {
       const mb = (n) => (n / 1048576).toFixed(0);
-      console.log(`[split-library] core: ${r.core.books} books, ${r.core.paragraphs} paragraphs, ${mb(r.core.bytes)} MB`);
-      console.log(`[split-library] extended: ${r.extended.books} books, ${r.extended.paragraphs} paragraphs, ${mb(r.extended.bytes)} MB (no overlap)`);
+      const lk = (p) => `${p.links} links${p.linkBytes ? ` (${mb(p.linkBytes.total)} MB)` : ''}`;
+      console.log(`[split-library] core: ${r.core.books} books, ${r.core.paragraphs} paragraphs, ${lk(r.core)}, ${mb(r.core.bytes)} MB`);
+      console.log(`[split-library] extended: ${r.extended.books} books, ${r.extended.paragraphs} paragraphs, ${lk(r.extended)}, ${mb(r.extended.bytes)} MB (no overlap)`);
       if (args.stats) fs.writeFileSync(path.resolve(args.stats), JSON.stringify(r, null, 2) + '\n');
     },
     (e) => {
