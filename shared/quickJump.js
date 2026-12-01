@@ -23,6 +23,7 @@
 
 const { normalizeHebrew, stripHtml, decodeEntities } = require('./hebrew');
 const { sourcesOf, adapterForBook } = require('./sources');
+const { introSeifMarker } = require('./seifIntro');
 const dict = require('./hebrewTorahDict');
 const torah = require('./torahParshiot');
 const halacha = require('./halachaTopics');
@@ -365,13 +366,20 @@ async function findNode(db, bookId, keys, start, end, minLevel) {
 async function findInlineMarker(db, bookId, token, start, end) {
   const t = token.replace(/[.:]$/, '');
   const rows = await db.all(
-    `SELECT line_index FROM paragraphs
+    `SELECT line_index, clean_text FROM paragraphs
      WHERE book_id = ? AND line_index >= ? AND line_index < ? AND is_heading = 0
-       AND (clean_text LIKE ? OR clean_text LIKE ?)
-     ORDER BY line_index LIMIT 1`,
-    [bookId, start, end, `(${t})%`, `[${t}]%`],
+       AND (clean_text LIKE ? OR clean_text LIKE ? OR (clean_text LIKE '%ובו%' AND clean_text LIKE ?))
+     ORDER BY line_index LIMIT 12`,
+    [bookId, start, end, `(${t})%`, `[${t}]%`, `%: (${t})%`],
   );
-  return rows[0] ? rows[0].line_index : null;
+  for (const r of rows) {
+    const text = String(r.clean_text || '');
+    if (text.startsWith(`(${t})`) || text.startsWith(`[${t}]`)) return r.line_index;
+    // Siman summary + seif on one line: "... ובו ח סעיפים: (א) ...".
+    const intro = introSeifMarker(text);
+    if (intro && intro.key === t) return r.line_index;
+  }
+  return null;
 }
 
 async function resolveInBook(router, book, locTokens) {
@@ -925,6 +933,7 @@ module.exports = {
   loadBookIndex,
   resolveReference,
   resolveInBook,
+  findInlineMarker,
   tokenize,
   parseLocation,
   lookupBook,

@@ -295,6 +295,7 @@ function makeBaseIndex(units) {
 // ---------------------------------------------------------------------------
 
 // Pairing lives in ./pairing.js (calibrated on the full Otzaria library index).
+const { introSeifMarker } = require('./seifIntro');
 const { KNOWN_BASES, isCommentaryTitle, splitCommentaryTitle, pairCommentaries, pairCommentariesAsync, multiTargets, headingBookKey } = require('./pairing');
 
 /**
@@ -368,7 +369,12 @@ function inlineUnitWord(parentTitle, categoryPath) {
 const SEIF_MARKER_RE = /^\s*(?:[([]\s*([א-ת]{1,4})\s*[)\]]|סעיפ\s+(?!קטנ)([א-ת]{1,4})(?![א-ת])|([א-ת]{1,3})\s*[.:](?=\s|$))/;
 function seifMarkerKey(text) {
   const m = SEIF_MARKER_RE.exec(String(text || '').replace(/[\u200E\u200F]/g, ''));
-  const raw = m && (m[1] || m[2] || m[3]);
+  let raw = m && (m[1] || m[2] || m[3]);
+  // "... ובו ח סעיפים: (א) ..." (Siman summary + seif 1 on the same line).
+  if (!raw) {
+    const intro = introSeifMarker(String(text || '').replace(/[\u200E\u200F]/g, ''));
+    raw = intro && intro.key;
+  }
   if (!raw) return null;
   const key = normalizeHebrew(raw, { keepPunctuation: false });
   // Only canonical numerals count ("יא", "טו"), never a stray word.

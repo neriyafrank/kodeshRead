@@ -55,6 +55,7 @@ function lineHeightPx(fontSize, base, opts) {
 
 /** Hebrew numeral letters (no final forms: "(שם)" / "(ען)" are words, not numbers). */
 const NUMERAL_VALUE = { א: 1, ב: 2, ג: 3, ד: 4, ה: 5, ו: 6, ז: 7, ח: 8, ט: 9, י: 10, כ: 20, ל: 30, מ: 40, נ: 50, ס: 60, ע: 70, פ: 80, צ: 90, ק: 100, ר: 200, ש: 300, ת: 400 };
+const { introSeifMarker } = require('./seifIntro');
 const VERSE_RE = /^\s*\(([א-ת]{1,4})\)\s*/;
 
 const LETTERS_BY_VALUE = Object.entries(NUMERAL_VALUE).sort((a, b) => b[1] - a[1]);
@@ -100,7 +101,16 @@ function splitVerseMarker(prepared) {
   const src = String(prepared || '');
   const s = src[0] === RLM ? src.slice(1) : src;
   const m = VERSE_RE.exec(s);
-  if (!m || !hebrewNumeralValue(m[1]) || m[0].length >= s.length) return { marker: null, text: src };
+  if (!m) {
+    // "דיני ... ובו ח' סעיפים: (א) השוחט" -> margin "א", the summary stays, "(א)" is not duplicated.
+    const intro = introSeifMarker(s);
+    if (intro && hebrewNumeralValue(intro.key) && intro.rest) {
+      const joined = `${intro.prefix.replace(/\s*$/, '')} ${intro.rest}`.replace(/\s+(<\/[a-z]+>)/gi, '$1 ');
+      return { marker: intro.key, text: /[()[\]\d]/.test(joined) ? RLM + joined : joined };
+    }
+    return { marker: null, text: src };
+  }
+  if (!hebrewNumeralValue(m[1]) || m[0].length >= s.length) return { marker: null, text: src };
   let text = s.slice(m[0].length);
   if (/[()[\]\d]/.test(text)) text = RLM + text;
   return { marker: m[1], text };

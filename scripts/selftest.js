@@ -2875,6 +2875,43 @@ async function libraryCatalogTests() {
     }
   });
 
+  await check('inline seif א after the Siman summary ("ובו ח\' סעיפים: (א) ..."): reader, Quick Jump and refAlign; mid-sentence (א) is never a marker', async () => {
+    const typo = require('../shared/typography');
+    const { DatabaseSync } = require('node:sqlite');
+    const { findInlineMarker } = require('../shared/quickJump');
+    const raw = "דיני ברכת השחיטה. ובו ח' סעיפים: (א) השוחט בהמה";
+    const norm = normalizeHebrew(raw);
+    // 1. reader: margin "א", summary kept, "(א)" not duplicated
+    const a = typo.splitVerseMarker(raw);
+    assert.strictEqual(a.marker, 'א');
+    assert.ok(a.text.startsWith("דיני ברכת השחיטה. ובו ח' סעיפים:") && a.text.includes('השוחט בהמה') && !a.text.includes('(א)'), a.text);
+    const tagged = typo.splitVerseMarker("<b>ובו סעיף אחד:</b> (א) השוחט");
+    assert.strictEqual(tagged.marker, 'א');
+    assert.ok(tagged.text.includes('<b>ובו סעיף אחד:</b>') && !tagged.text.includes('(א)'), tagged.text);
+    // 2. standard marker still works
+    assert.deepStrictEqual(typo.splitVerseMarker('(ב) שחט בהמות'), { marker: 'ב', text: 'שחט בהמות' });
+    // 3. mid-sentence footnote / plain prose: no leading marker
+    for (const t of ['אמר רבי יוחנן (א) הלכה כדבריו', 'ובו משהו בלי סימן (א) כך', 'פירוש הדברים: (א) לא סעיף']) {
+      assert.strictEqual(typo.splitVerseMarker(t).marker, null, t);
+      assert.strictEqual(refAlign.seifMarkerKey(normalizeHebrew(t)), null, t);
+    }
+    // refAlign: seif key + unit boundaries (א is this line, not skipped to ב)
+    assert.strictEqual(refAlign.seifMarkerKey(norm), 'א');
+    assert.strictEqual(refAlign.seifMarkerKey('(ב) שחט בהמות'), 'ב');
+    const unit = { start: 10, end: 20, labels: [{ type: 'סימן', key: 'יט' }] };
+    const units = refAlign.inlineUnits([{ line: 11, text: norm }, { line: 12, text: '(ב) שחט' }, { line: 13, text: 'המשך' }], unit, { ordinal: false });
+    assert.deepStrictEqual([...units].map(([k, v]) => `${k}:${v.start}-${v.end}`), ['א:11-11', 'ב:12-20']);
+    // Quick Jump: "(א)" resolves to the summary line
+    const mem = new DatabaseSync(':memory:');
+    mem.exec('CREATE TABLE paragraphs (book_id INT, line_index INT, clean_text TEXT, is_heading INT DEFAULT 0)');
+    const ins = mem.prepare('INSERT INTO paragraphs VALUES (1, ?, ?, 0)');
+    ins.run(11, norm); ins.run(12, '(ב) שחט בהמות'); ins.run(13, 'אמר רבי (א) הלכה');
+    const db = { all: async (sql, params) => mem.prepare(sql).all(...params) };
+    assert.strictEqual(await findInlineMarker(db, 1, 'א', 10, 30), 11);
+    assert.strictEqual(await findInlineMarker(db, 1, 'ב', 10, 30), 12);
+    mem.close();
+  });
+
   await check('Shulchan Aruch: seif 1 is recognised inline after the siman heading and as its own paragraph; seif 2+ and commentaries / parallels stay aligned', async () => {
     const pipeline = require('../shared/pipeline');
     const pw = require('../shared/parallelWorks');
