@@ -26,7 +26,7 @@ export default function LibraryScreen() {
   const nav = useAppNav();
   const openBookInTab = useTabs((x) => x.openBook);
   const tabCount = useTabs((x) => x.tabs.length);
-  const { core, starter, userBookCount } = useLibrary();
+  const { core, starter, userBookCount, coreBookCount } = useLibrary();
   const onboardingDismissed = useLibrarySettings((x) => x.onboardingDismissed);
   // First launch: no core library yet. Stays until a library exists (or, once personal
   // books were imported, until the user hides it).
@@ -41,7 +41,8 @@ export default function LibraryScreen() {
   const goOnboarding = shouldShowOnboarding({
     seen: onboardingSeen,
     core,
-    starter,
+    // The starter database is always opened (empty) on a fresh install: only starter BOOKS count as a library.
+    starter: starter && coreBookCount > 0 ? starter : null,
     userBookCount,
     jobRunning,
     skip: !!(globalThis as { __KODESHREAD_SKIP_ONBOARDING__?: boolean }).__KODESHREAD_SKIP_ONBOARDING__,

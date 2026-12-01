@@ -7204,6 +7204,12 @@ async function navHistoryTests() {
     const store = src('src/state/libraryStore.ts');
     assert.ok(store.includes('onboardingSeen: false') && store.includes('setOnboardingSeen') && store.includes("name: 'kodeshread.librarySettings'"), 'completion flag persisted in the library settings store');
     const index = src('src/app/index.tsx');
+    // Regression: a fresh install opens an EMPTY starter DB; it must not count as a library, and a restored backup must not skip it.
+    assert.ok(/starter: starter && coreBookCount > 0 \? starter : null/.test(index), 'empty starter DB does not suppress onboarding');
+    assert.strictEqual(ob.shouldShowOnboarding({ seen: false, core: null, starter: null, userBookCount: 0, jobRunning: false }), true, 'no completion flag -> /onboarding');
+    assert.strictEqual(ob.shouldShowOnboarding({ seen: true, core: null, starter: null, userBookCount: 0, jobRunning: false }), false, 'completed -> home');
+    assert.strictEqual(ob.shouldShowOnboarding({ seen: false, core: null, starter: {}, userBookCount: 0 }), false, 'starter with books -> home');
+    assert.strictEqual(JSON.parse(src('app.json')).expo.android.allowBackup, false, 'Auto Backup must not restore onboardingSeen on a reinstall');
     assert.ok(index.includes('shouldShowOnboarding(') && index.includes('<Redirect href="/onboarding" />') && index.includes('__KODESHREAD_SKIP_ONBOARDING__'));
     assert.ok(src('src/app/_layout.tsx').includes('<Stack.Screen name="onboarding"'));
     const screen = src('src/app/onboarding.tsx');
