@@ -19,7 +19,7 @@ import { Directory, File, Paths } from 'expo-file-system';
 import { deleteDatabaseAsync, importDatabaseFromAssetAsync, openDatabaseAsync, type SQLiteDatabase } from 'expo-sqlite';
 import { Platform } from 'react-native';
 
-import { describeError, installFile } from '../../shared/coreFinalize';
+import { describeError, installFile, recoverInterruptedSwap, swapMarkerOf } from '../../shared/coreFinalize';
 import { READ_ONLY_PRAGMAS } from '../../shared/dbPragmas';
 import { ensureSchema, readMeta, SCHEMA_VERSION, type WriterDb } from '../../shared/indexer';
 import type { QueryAdapter } from '../../shared/quickJump';
@@ -50,6 +50,35 @@ export const CORE_TMP_DB = 'core_library.db.tmp';
  * Renamed to CORE_TMP_DB once complete, then installed like a download.
  */
 export const CORE_BUILD_DB = 'core_library.build.db';
+/**
+ * File operations of a swap in the SQLite directory (shared/coreFinalize.js installFile / recoverInterruptedSwap).
+ * Every File.move() is awaited (asynchronous in expo-file-system 58).
+ */
+const swapFs = {
+  exists: (name: string) => dbFile(name).exists,
+  remove: (name: string) => dbFile(name).delete(),
+  move: (from: string, to: string) => dbFile(from).move(dbFile(to), { overwrite: true }),
+  size: (name: string) => {
+    const f = dbFile(name);
+    return f.exists ? f.size : null;
+  },
+  writeText: (name: string, text: string) => dbFile(name).write(text),
+  readText: (name: string) => dbFile(name).text(),
+};
+
+/**
+ * A swap the app died in (or whose rename failed) is finished before the library is opened (its `<name>.swap`
+ * marker names the validated staged file). Never throws: a failure is logged and the next open retries.
+ */
+async function recoverSwap(to: string): Promise<void> {
+  try {
+    const r = await recoverInterruptedSwap(swapFs, { to });
+    if (r !== 'none') console.warn(`library install: interrupted swap of ${to} ${r === 'completed' ? 'completed' : 'cleaned up'}`);
+  } catch (e) {
+    console.warn(`library install: interrupted swap of ${to} could not be finished now (kept for the next launch)`, e);
+  }
+}
+
 /** Pre-Milestone-5 builds copied the bundled library here. */
 const LEGACY_DB = 'library.db';
 const WEB_SEED_VERSION_KEY = 'kodeshread.webSeedVersion';
@@ -65,11 +94,20 @@ export function dbFile(name: string): File {
   return new File(sqliteDir(), name);
 }
 
-/** Deletes a database file and its journal / WAL side files. */
+/** Deletes a database file and its journal / WAL side files (and a pending swap marker that names it as staged). */
 export function removeDbFiles(name: string): void {
   for (const suffix of ['', '-journal', '-wal', '-shm']) {
     const f = dbFile(name + suffix);
     if (f.exists) f.delete();
+  }
+  // A marker must never outlive its staged file: a later, partial download under the same name would be installed.
+  for (const target of [CORE_DB, EXTENDED_DB]) {
+    const m = dbFile(swapMarkerOf(target));
+    try {
+      if (m.exists && m.textSync().includes(JSON.stringify(name))) m.delete();
+    } catch {
+      // unreadable marker: recoverInterruptedSwap removes it on the next open
+    }
   }
 }
 
@@ -154,6 +192,8 @@ async function openReadOnly(name: string): Promise<SQLiteDatabase> {
  * install it. Anything else (an interrupted download) is deleted as before.
  */
 async function salvageOrRemoveStaging(): Promise<void> {
+  // A validated download whose install did not finish (marker still names it) is never thrown away.
+  if (dbFile(swapMarkerOf(CORE_DB)).exists) return;
   const tmp = dbFile(CORE_TMP_DB);
   if (tmp.exists && !dbFile(CORE_BUILD_DB).exists) {
     let local = false;
@@ -201,6 +241,7 @@ export async function openCoreDatabase(opts: { strict?: boolean } = {}): Promise
   const dir = sqliteDir();
   if (!dir.exists) dir.create({ intermediates: true, idempotent: true });
   await migrateLegacyDb();
+  await recoverSwap(CORE_DB);
   // A staging file left over from an interrupted download is never trusted. (An on-device build
   // waits in CORE_BUILD_DB with its checkpoint, see localIndexer.ts.)
   await salvageOrRemoveStaging();
@@ -257,20 +298,20 @@ async function openWebSeed(): Promise<{ db: SQLiteDatabase; info: CoreInfo } | n
  * CORE_TMP_DB (a download) or CORE_BUILD_DB (an on-device build, already sealed by
  * localIndexer.ts). Every sub-step is named (shared/coreFinalize.js):
  *   finalize:check_staged     the staged file exists
- *   finalize:close_db         `closeCore()` closes every connection to core_library.db (and drains
- *                             its readers), then a short pause lets the native handles go
+ *   finalize:close_db         `closeCore()` releases every outgoing connection (core, expansion, starter: drained,
+ *                             `mmap_size = 0`, WAL checkpoint, closed; shared/dbPragmas.js releaseForSwap), then a
+ *                             short pause lets the native handles go
  *   finalize:remove_sidecars  the OLD library's -wal / -shm / -journal are deleted
- *   finalize:swap_file        an awaited same-directory rename (never a copy of a 1GB+ file)
+ *   finalize:swap_file        `<to>.swap` intent marker, an awaited same-directory rename, verified by size; a failed
+ *                             move removes a truncated copy (expo's copy fallback) and keeps the staged file + marker
  *   finalize:reopen_db        `reopenCore()` opens and validates the new library
- * A rename inside one directory is atomic, so a crash leaves either the old or the new library.
+ * A crash or failure mid-swap is finished on the next open (recoverSwap, before anything opens the file).
  * If anything fails before the rename, the staged file is untouched (a build stays resumable).
  */
 export async function installStagedCore<T>(o: { from?: string; to?: string; closeCore: () => Promise<void>; reopenCore: () => Promise<T>; warn?: (w: { step: string; message: string }) => void }): Promise<T> {
   return installFile(
     {
-      exists: (name) => dbFile(name).exists,
-      remove: (name) => dbFile(name).delete(),
-      move: (from, to) => dbFile(from).move(dbFile(to), { overwrite: true }),
+      ...swapFs,
       closeCore: o.closeCore,
       reopenCore: o.reopenCore,
     },
@@ -296,7 +337,9 @@ export async function deleteCoreDatabase(): Promise<void> {
  */
 export async function openExtendedDatabase(): Promise<{ db: SQLiteDatabase; info: CoreInfo } | null> {
   if (isWeb) return null;
-  removeDbFiles(EXTENDED_TMP_DB); // a staging file left by an interrupted download is never trusted
+  await recoverSwap(EXTENDED_DB);
+  // A staging file left by an interrupted download is never trusted (unless its install is pending: marker).
+  if (!dbFile(swapMarkerOf(EXTENDED_DB)).exists) removeDbFiles(EXTENDED_TMP_DB);
   const file = dbFile(EXTENDED_DB);
   if (!file.exists) return null;
   let db: SQLiteDatabase | null = null;

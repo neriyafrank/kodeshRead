@@ -12,9 +12,11 @@ import { createRouter, EXTENDED_ID_BASE, USER_ID_BASE, USER_ROOT_NAME, type Libr
 import { openTimings, perfLog, runAfterRender } from '../lib/perf';
 import { useSearch } from '../state/searchStore';
 import { useTabs } from '../state/tabsStore';
-import { closeQuietly } from './dbUtils';
+import { closeQuietly, releasable, releaseDb, releaseQuietly } from './dbUtils';
 import { cleanupOrphanedStreamTempsOnStartup } from '../services/streamingDownload';
 import { readMeta } from '../../shared/indexer';
+import { diagnosticOf } from '../../shared/coreFinalize';
+import { releaseForSwap, type ReleaseWarning } from '../../shared/dbPragmas';
 import { deleteExtendedDatabase, deleteStarterDatabase, installStagedCore, installStagedExtended, isWeb, openCoreDatabase, openExtendedDatabase, openStarterDatabase, openUserDatabase, deleteCoreDatabase, starterDbExists, toAdapter, type CoreInfo } from './library';
 
 export interface Library {
@@ -93,6 +95,8 @@ interface CoreGate {
 
 const coreGates = new WeakMap<SQLiteDatabase, CoreGate>();
 
+const logHandoff = (w: ReleaseWarning) => console.warn(`library install: ${w.step} failed (ignored)`, w.message);
+
 function coreGate(db: SQLiteDatabase): CoreGate {
   const existing = coreGates.get(db);
   if (existing) return existing;
@@ -132,8 +136,9 @@ async function buildLibrary(core: Library['core'], user: SQLiteDatabase, starter
   const sources: LibrarySource[] = [];
   if (core) sources.push({ name: 'core', adapter: coreGate(core.db).adapter, idBase: 0 });
   if (core && extended) sources.push({ name: 'extended', adapter: coreGate(extended.db).adapter, idBase: EXTENDED_ID_BASE });
-  // Starter mode: the books opened from the cloud stand in for the core library (same ids as in it).
-  else if (starter) sources.push({ name: 'starter', adapter: toAdapter(starter), idBase: 0 });
+  // Starter mode: the books opened from the cloud stand in for the core library (same ids as in it). Gated like the
+  // core, so the starter -> full handoff can drain its readers before the connection is released.
+  else if (starter) sources.push({ name: 'starter', adapter: coreGate(starter).adapter, idBase: 0 });
   // Web preview only: after a page reload expo-sqlite's web storage can hand back the seeded
   // core database under the user database's name; querying it as "user" would list every
   // core book twice. A personal library always says kind = user.
@@ -158,6 +163,19 @@ async function buildLibrary(core: Library['core'], user: SQLiteDatabase, starter
     else coreBookCount++;
   }
   return { adapter, bookIndex, fts, core, extended: core ? extended : null, user, starter: core ? null : starter, coreBookCount, userBookCount, generation };
+}
+
+/**
+ * Deletes starter_library.db after the full library replaced it, only when its connection was really closed
+ * (`released`): the files of an open WAL database are never deleted under it. Otherwise it stays on disk and the next
+ * launch removes it (a core library is installed then). A delete failure is logged, never fatal.
+ */
+async function dropStarter(released: boolean): Promise<void> {
+  if (!released) {
+    console.warn('starter library kept on disk (its connection could not be closed): removed on the next launch');
+    return;
+  }
+  await deleteStarterDatabase().catch((err) => console.warn('starter library could not be removed', err));
 }
 
 /**
@@ -286,27 +304,45 @@ export function LibraryProvider({ fallback, children }: ProviderProps) {
         serial(async () => {
           const lib = current.current;
           if (!lib) return;
-          let closed = false;
+          // Handles of the outgoing library released for the swap (the failure path reopens exactly those).
+          const released = new Set<string>();
           try {
             await installStagedCore({
               from,
               closeCore: async () => {
-                if (!lib.core) return;
-                // No query may run on (or start against) the old file while it is replaced.
-                await coreGate(lib.core.db).drain(2000);
-                if (lib.extended) {
-                  await coreGate(lib.extended.db).drain(2000);
-                  await lib.extended.db.closeAsync();
+                // EVERY connection of the outgoing library (core + expansion on an update; the starter on the first
+                // install) is drained (no query runs on or starts against it), unmapped (mmap_size = 0), checkpointed
+                // when it is WAL (the starter), and explicitly closed BEFORE any file is renamed or deleted
+                // (shared/dbPragmas.js releaseForSwap). Core / expansion must close (else the swap stops here, nothing
+                // touched); the starter is another file: if it cannot be closed it is kept and removed on next launch.
+                try {
+                  const r = await releaseForSwap(
+                    [
+                      lib.core && { name: 'core', conn: releasable(lib.core.db), drain: () => coreGate(lib.core!.db).drain(2000) },
+                      lib.extended && { name: 'extended', conn: releasable(lib.extended.db), drain: () => coreGate(lib.extended!.db).drain(2000) },
+                      lib.starter && { name: 'starter', conn: releasable(lib.starter), checkpoint: true, optional: true, drain: () => coreGate(lib.starter!).drain(2000) },
+                    ],
+                    { warn: logHandoff },
+                  );
+                  r.closed.forEach((n) => released.add(n));
+                } catch (e) {
+                  ((e as { released?: string[] }).released ?? []).forEach((n) => released.add(n));
+                  throw e;
                 }
-                await lib.core.db.closeAsync();
-                closed = true;
               },
               reopenCore: async () => {
                 const core = await openCoreDatabase({ strict: true });
                 if (!core) throw new Error('core_library.db is not a valid library after the swap');
                 // The expansion of the OLD core is of another build: it is dropped and downloaded again (only that delta).
                 if (lib.extended) deleteExtendedDatabase();
-                const next = await buildLibrary(core, lib.user, null, ++generation.current);
+                let next: Library;
+                try {
+                  // A new generation: every per-library cache (catalog, TOC, commentary, daily study, prefetch) misses.
+                  next = await buildLibrary(core, lib.user, null, ++generation.current);
+                } catch (e) {
+                  await closeQuietly(core.db);
+                  throw e;
+                }
                 // Starter books (or an older, smaller library) -> the complete library: open tabs
                 // follow their books (same title + folder).
                 if (lib.starter || lib.core) remapTabs(lib.bookIndex, next.bookIndex);
@@ -314,28 +350,43 @@ export function LibraryProvider({ fallback, children }: ProviderProps) {
               },
               warn: (w) => console.warn(`library install: ${w.step} failed (ignored)`, w.message),
             });
-            // The full library replaced the cloud starter books: drop that database. Nothing else
-            // lives in it (tabs / settings are in AsyncStorage, personal books in user_library.db).
-            if (lib.starter) {
-              await closeQuietly(lib.starter);
-              await deleteStarterDatabase().catch((err) => console.warn('starter library could not be removed', err));
-            }
+            // The full library replaced the cloud starter books: drop that database (its connection was released
+            // before the swap). Nothing else lives in it (tabs / settings are in AsyncStorage, personal books in
+            // user_library.db).
+            if (lib.starter) await dropStarter(released.has('starter'));
           } catch (e) {
+            // Surfaced, never silent: the job shows this diagnostic ("finalize:<step> · message [code]").
+            console.error('library install failed:', diagnosticOf(e));
             // Republish whatever is installed now (the old library if the swap did not happen).
-            // A failed close left the old connection open: keep serving it through a new gate.
+            // A connection that was not released keeps serving through a new gate.
             let core: Library['core'] = null;
             let extended: Library['extended'] = null;
-            if (closed || !lib.core) {
+            if (released.has('core') || !lib.core) {
               core = await openCoreDatabase().catch(() => null);
               extended = core ? await openExtendedDatabase().catch(() => null) : null;
             } else {
               coreGates.delete(lib.core.db);
               core = lib.core;
-              extended = lib.extended;
-              if (extended) coreGates.delete(extended.db);
+              if (lib.extended && released.has('extended')) extended = await openExtendedDatabase().catch(() => null);
+              else if (lib.extended) {
+                coreGates.delete(lib.extended.db);
+                extended = lib.extended;
+              }
+            }
+            let starter: SQLiteDatabase | null = null;
+            if (lib.starter && !core) {
+              // Still no full library: back to the starter books (reopened if it was released for the swap).
+              if (released.has('starter')) starter = await openStarterDatabase().catch(() => null);
+              else {
+                coreGates.delete(lib.starter);
+                starter = lib.starter;
+              }
+            } else if (lib.starter) {
+              // The new file is in place (only the reopen failed and a second open worked): the starter is obsolete.
+              await dropStarter(released.has('starter') || (await releaseQuietly(lib.starter, { name: 'starter', checkpoint: true })));
             }
             try {
-              publish(await buildLibrary(core, lib.user, lib.starter, ++generation.current, extended));
+              publish(await buildLibrary(core, lib.user, starter, ++generation.current, extended));
             } catch (again) {
               console.warn('library could not be republished after a failed install', again);
             }
@@ -352,7 +403,7 @@ export function LibraryProvider({ fallback, children }: ProviderProps) {
               closeExtended: async () => {
                 if (!lib.extended) return;
                 await coreGate(lib.extended.db).drain(2000);
-                await lib.extended.db.closeAsync();
+                await releaseDb(lib.extended.db, { name: 'extended' }); // mmap_size = 0, then close (throws on failure)
                 closed = true;
               },
               reopenExtended: async () => {
@@ -382,12 +433,12 @@ export function LibraryProvider({ fallback, children }: ProviderProps) {
           if (!lib) return;
           if (lib.extended) {
             await coreGate(lib.extended.db).drain(2000);
-            await closeQuietly(lib.extended.db);
+            await releaseQuietly(lib.extended.db, { name: 'extended' });
           }
           deleteExtendedDatabase();
           if (lib.core) {
             await coreGate(lib.core.db).drain(2000);
-            await closeQuietly(lib.core.db);
+            await releaseQuietly(lib.core.db, { name: 'core' });
           }
           await deleteCoreDatabase();
           // Back to the instant cloud starter (a fresh, empty starter database).

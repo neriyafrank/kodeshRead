@@ -1178,6 +1178,8 @@ async function main() {
   await perfLayerTests();
   // 21. Book pack (books.pack + books-index.json): contiguous offsets, Range-style slice reads, row parity with library.db.
   await bookPackTests();
+  // 23. Library handoff (starter -> full, core update): released handles, verified swap, crash recovery, no heavy DDL.
+  await libraryHandoffTests();
 
   console.log(`\n${passes} passed, ${failures} failed`);
   process.exit(failures ? 1 : 0);
@@ -1986,7 +1988,8 @@ async function starterPackTests() {
       assert.ok(/starter: core \? null : starter/.test(ctx));
       const from = ctx.indexOf('installCore: (from?: string) =>', ctx.indexOf('const controller'));
       const install = ctx.slice(from, ctx.indexOf('removeCore: () =>', from));
-      assert.ok(install.indexOf('installStagedCore') < install.indexOf('deleteStarterDatabase'), 'the starter DB is deleted only after the swap succeeded');
+      assert.ok(install.indexOf('installStagedCore') < install.indexOf("if (lib.starter) await dropStarter(released.has('starter'))"), 'the starter DB is deleted only after the swap succeeded (and only once its connection was closed)');
+      assert.ok(/async function dropStarter\(released: boolean\)[\s\S]{0,400}deleteStarterDatabase\(\)/.test(ctx));
       assert.ok(install.includes('remapTabs(lib.bookIndex, next.bookIndex)') && install.includes('buildLibrary(core, lib.user, null,'));
       assert.ok(!/removeDbFiles\(USER_DB|deleteUserDatabase/.test(ctx + lib), 'user_library.db is never touched by the upgrade');
       assert.ok(/export const STARTER_DB = 'starter_library.db'/.test(lib));
@@ -7496,6 +7499,310 @@ async function navHistoryTests() {
       assert.ok(!/com\.kodeshread/.test(src(f)), `${f} has no old package id`);
     }
   });
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// 23. Library handoff: starter_library.db -> core_library.db (and core updates). Every connection of the outgoing
+//     library is drained, unmapped (mmap_size = 0), checkpointed (WAL) and closed before a file is renamed / deleted;
+//     the swap is verified (size) and journaled (<to>.swap) so a failure / crash never leaves a half-swapped state;
+//     opening a library never runs heavy CREATE INDEX DDL on a large database.
+// ---------------------------------------------------------------------------------------------
+
+async function libraryHandoffTests() {
+  const SAMPLE_DB = path.join(ROOT, 'assets/db/library.db');
+  if (!fs.existsSync(SAMPLE_DB)) return;
+  const cf = require('../shared/coreFinalize');
+  const dp = require('../shared/dbPragmas');
+  const sp = require('../shared/starterPacks');
+  const { exportStarterPacks } = require('./export-starter-packs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kodesh-handoff-'));
+  const CORE = 'core_library.db';
+  const STAGED = 'core_library.db.tmp';
+  const STARTER = 'starter_library.db';
+  const p = (n) => path.join(tmp, n);
+  const exists = (n) => fs.existsSync(p(n));
+  const nodeSqlite = () => {
+    const origEmit = process.emitWarning;
+    process.emitWarning = (w, ...r) => (String(w).includes('SQLite') ? undefined : origEmit.call(process, w, ...r));
+    const mod = require('node:sqlite');
+    process.emitWarning = origEmit;
+    return mod;
+  };
+  // A device-like file env (expo-file-system semantics: awaited move, overwriting, size, text files).
+  const fileEnv = (hooks = {}) => {
+    const events = [];
+    return {
+      events,
+      env: {
+        exists: (n) => exists(n),
+        remove: (n) => {
+          events.push(`remove ${n}`);
+          fs.unlinkSync(p(n));
+        },
+        move: async (from, to) => {
+          await new Promise((r) => setTimeout(r, 2));
+          if (hooks.move) return hooks.move(from, to);
+          fs.renameSync(p(from), p(to));
+          events.push(`move ${from} -> ${to}`);
+        },
+        size: (n) => (exists(n) ? fs.statSync(p(n)).size : null),
+        writeText: (n, t) => {
+          events.push(`mark ${n}`);
+          fs.writeFileSync(p(n), t);
+        },
+        readText: (n) => fs.readFileSync(p(n), 'utf8'),
+      },
+    };
+  };
+  try {
+    const packs = await exportStarterPacks({ dbFile: SAMPLE_DB, outDir: p('packs') });
+    const packOf = (slug) => sp.decodePack(new Uint8Array(fs.readFileSync(path.join(p('packs'), sp.packFileName(slug)))));
+
+    await check('library handoff: starter -> full over real files (production PRAGMAs, starter released before the swap, router switches to the full library)', async () => {
+      // The starter, opened like openStarterDatabase(): WAL, writable; one cloud book imported. Auto-checkpoint off so
+      // its -wal really holds the imported pages when the handoff starts.
+      const starter = openWritable(p(STARTER));
+      starter.raw.exec('PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; PRAGMA temp_store = MEMORY; PRAGMA foreign_keys = OFF;');
+      await indexer.ensureSchema(starter.w, { kind: 'starter' });
+      await sp.importStarterPack(starter.w, packOf('genesis'));
+      assert.ok(fs.statSync(p(STARTER + '-wal')).size > 0, 'the starter -wal holds the imported book');
+      const starterRouter = sources.createRouter([{ name: 'starter', adapter: starter.read, idBase: 0 }]);
+      const before = await loadBookIndex(starterRouter);
+      const genesis = [...before.books.values()].find((b) => b.title === 'בראשית');
+      assert.ok(genesis && before.books.size < 10, `starter mode: only the opened cloud book (+ its commentaries): ${before.books.size}`);
+      // The downloaded full library, staged and validated (core_library.db.tmp).
+      fs.copyFileSync(SAMPLE_DB, p(STAGED));
+      const stagedSize = fs.statSync(p(STAGED)).size;
+
+      // A reader query is still running on the starter when the install starts: the drain waits for it.
+      let inflight = true;
+      const running = new Promise((r) => setTimeout(() => ((inflight = false), r()), 20));
+      const sqlLog = [];
+      let starterOpen = true;
+      let walAtClose = null;
+      const starterConn = {
+        exec: async (sql) => {
+          sqlLog.push(sql);
+          starter.raw.exec(sql);
+        },
+        close: async () => {
+          assert.ok(!inflight, 'no query runs on the starter while it is closed');
+          walAtClose = fs.existsSync(p(STARTER + '-wal')) ? fs.statSync(p(STARTER + '-wal')).size : 0;
+          starter.raw.close();
+          starterOpen = false;
+        },
+      };
+      const released = new Set();
+      let generation = 1;
+      let published = null;
+      const { env, events } = fileEnv();
+      const result = await cf.installFile(
+        {
+          ...env,
+          closeCore: async () => {
+            const r = await dp.releaseForSwap([null, false, { name: 'starter', conn: starterConn, checkpoint: true, optional: true, drain: () => running }]);
+            r.closed.forEach((n) => released.add(n));
+            events.push('released ' + r.closed.join(','));
+          },
+          reopenCore: async () => {
+            assert.ok(!starterOpen, 'starter closed before the full library is opened');
+            const { DatabaseSync } = nodeSqlite();
+            const raw = new DatabaseSync(p(CORE), { readOnly: true });
+            raw.exec(dp.READ_ONLY_PRAGMAS);
+            const core = { all: async (sql, params) => raw.prepare(sql).all(...(params || [])), raw };
+            assert.strictEqual(Number(raw.prepare('PRAGMA mmap_size').get().mmap_size), dp.MMAP_BYTES, 'the full library is read through the production PRAGMAs');
+            assert.strictEqual(Number(raw.prepare('PRAGMA query_only').get().query_only), 1);
+            // buildLibrary(core, user, null, ++generation): the router has no starter source any more.
+            const router = sources.createRouter([{ name: 'core', adapter: core, idBase: 0 }]);
+            published = { router, core, generation: ++generation, index: await loadBookIndex(router) };
+            return published;
+          },
+        },
+        { from: STAGED, to: CORE, settleMs: 0 },
+      );
+      assert.strictEqual(result, published);
+      assert.deepStrictEqual(sqlLog, [dp.UNMAP_PRAGMA, dp.CHECKPOINT_PRAGMA], 'starter: mmap_size = 0, then wal_checkpoint(TRUNCATE), then close');
+      assert.strictEqual(walAtClose, 0, 'the starter WAL was folded in (TRUNCATE) before the close');
+      const at = (re) => events.findIndex((e) => re.test(e));
+      assert.ok(at(/^released starter/) < at(/^mark core_library\.db\.swap/) && at(/^mark/) < at(/^move core_library\.db\.tmp -> core_library\.db$/), events.join(', '));
+      assert.ok(!exists(STAGED) && !exists(cf.swapMarkerOf(CORE)), 'staged file consumed, swap marker removed');
+      assert.strictEqual(fs.statSync(p(CORE)).size, stagedSize, 'installed file == the validated download');
+      // The UI state: a new generation, the full library's books, the starter book keeps its id (tabs survive).
+      assert.strictEqual(published.generation, 2);
+      const full = published.index;
+      assert.ok(full.books.size > before.books.size && full.books.size === Number(published.core.raw.prepare('SELECT COUNT(*) AS n FROM books').get().n));
+      assert.strictEqual(full.books.get(genesis.id)?.title, 'בראשית', 'the starter book has the same id in the full library');
+      const shabbat = [...full.books.values()].find((b) => b.title === 'שבת');
+      assert.ok(shabbat && (await reader.fetchRange(published.router, shabbat.id, 1, 5)).length > 0, 'reader queries now go to the full library');
+      // dropStarter(released.has('starter')): its files are deleted only now, after its connection was closed.
+      assert.ok(released.has('starter'));
+      for (const sfx of ['', '-wal', '-shm', '-journal']) if (exists(STARTER + sfx)) fs.unlinkSync(p(STARTER + sfx));
+      assert.ok(!fs.readdirSync(tmp).some((f) => f.startsWith(STARTER)), 'no starter file left');
+      published.core.raw.exec(dp.UNMAP_PRAGMA);
+      published.core.raw.close();
+      fs.unlinkSync(p(CORE));
+    });
+
+    await check('library handoff: release order (unmap -> checkpoint -> close), optional starter kept on a failed close, required close failure stops the swap', async () => {
+      const log = [];
+      const conn = (name, { failExec, failClose } = {}) => ({
+        exec: async (sql) => {
+          log.push(`${name} ${sql}`);
+          if (failExec) throw new Error('not allowed');
+        },
+        close: async () => {
+          log.push(`${name} close`);
+          if (failClose) throw new Error('unable to close due to unfinalized statements');
+        },
+      });
+      const warns = [];
+      const r = await dp.releaseForSwap(
+        [
+          { name: 'core', conn: conn('core', { failExec: true }) },
+          { name: 'extended', conn: conn('extended') },
+          { name: 'starter', conn: conn('starter', { failClose: true }), checkpoint: true, optional: true },
+        ],
+        { warn: (w) => warns.push(w.step) },
+      );
+      assert.deepStrictEqual(r, { closed: ['core', 'extended'], kept: ['starter'] });
+      assert.deepStrictEqual(log, ['core PRAGMA mmap_size = 0;', 'core close', 'extended PRAGMA mmap_size = 0;', 'extended close', 'starter PRAGMA mmap_size = 0;', 'starter PRAGMA wal_checkpoint(TRUNCATE);', 'starter close']);
+      assert.deepStrictEqual(warns, ['release:core:unmap', 'release:starter:close'], 'a refused PRAGMA is a warning, never fatal');
+      let err = null;
+      try {
+        await dp.releaseForSwap([{ name: 'core', conn: conn('c2') }, { name: 'extended', conn: conn('e2', { failClose: true }) }, { name: 'starter', conn: conn('s2'), optional: true }]);
+      } catch (e) {
+        err = e;
+      }
+      assert.ok(err && err.handle === 'extended' && JSON.stringify(err.released) === '["core"]', String(err));
+      assert.ok(!log.includes('s2 close'), 'nothing after a failed required close is touched');
+      // installFile: a failed close never reaches the files.
+      fs.writeFileSync(p(STAGED), 'staged');
+      const { env, events } = fileEnv();
+      await assert.rejects(cf.installFile({ ...env, closeCore: () => dp.releaseForSwap([{ name: 'core', conn: conn('c3', { failClose: true }) }]), reopenCore: async () => null }, { from: STAGED, to: CORE, settleMs: 0 }), (e) => e.step === 'finalize:close_db');
+      assert.ok(!events.some((e) => /^(move|mark|remove)/.test(e)) && exists(STAGED), events.join(', '));
+      fs.unlinkSync(p(STAGED));
+    });
+
+    await check('library handoff: a failed / interrupted swap never leaves a half-swapped library (partial copy removed, marker finishes the install)', async () => {
+      const bytes = fs.readFileSync(SAMPLE_DB);
+      // (a) expo's copy fallback dies half way (ENOSPC): the truncated target is removed, the download stays, the marker
+      //     names it, and the next open completes the install.
+      fs.writeFileSync(p(STAGED), bytes);
+      const { env } = fileEnv({
+        move: async (from, to) => {
+          fs.writeFileSync(p(to), bytes.subarray(0, 4096));
+          throw Object.assign(new Error('write failed: ENOSPC (No space left on device)'), { code: 'ENOSPC' });
+        },
+      });
+      let err = null;
+      try {
+        await cf.installFile({ ...env, closeCore: async () => undefined, reopenCore: async () => 'never' }, { from: STAGED, to: CORE, settleMs: 0 });
+      } catch (e) {
+        err = e;
+      }
+      assert.ok(err instanceof cf.StepError && err.step === 'finalize:swap_file' && /ENOSPC/.test(cf.diagnosticOf(err)), String(err));
+      assert.ok(!exists(CORE), 'the truncated copy was removed');
+      assert.ok(exists(STAGED) && exists(cf.swapMarkerOf(CORE)), 'validated download + marker kept for the retry');
+      const ok = fileEnv().env;
+      assert.strictEqual(await cf.recoverInterruptedSwap(ok, { to: CORE }), 'completed');
+      assert.ok(exists(CORE) && !exists(STAGED) && !exists(cf.swapMarkerOf(CORE)));
+      assert.ok(fs.readFileSync(p(CORE)).equals(bytes), 'recovered library == the download');
+      // (b) the process died between the marker and the rename, next to an OLD library: the install is completed.
+      fs.writeFileSync(p(STAGED), bytes);
+      fs.writeFileSync(p(CORE), 'old library');
+      fs.writeFileSync(p(CORE + '-wal'), 'old wal');
+      fs.writeFileSync(p(cf.swapMarkerOf(CORE)), JSON.stringify({ from: STAGED, fromSize: bytes.length, toSize: 11 }));
+      assert.strictEqual(await cf.recoverInterruptedSwap(ok, { to: CORE }), 'completed');
+      assert.ok(fs.readFileSync(p(CORE)).equals(bytes) && !exists(CORE + '-wal') && !exists(STAGED));
+      // (c) the move had already happened: only the marker goes. Unreadable marker: removed, nothing else touched.
+      fs.writeFileSync(p(cf.swapMarkerOf(CORE)), JSON.stringify({ from: STAGED, fromSize: bytes.length, toSize: null }));
+      assert.strictEqual(await cf.recoverInterruptedSwap(ok, { to: CORE }), 'done');
+      fs.writeFileSync(p(cf.swapMarkerOf(CORE)), '{broken');
+      assert.strictEqual(await cf.recoverInterruptedSwap(ok, { to: CORE }), 'done');
+      assert.ok(exists(CORE) && !exists(cf.swapMarkerOf(CORE)));
+      assert.strictEqual(await cf.recoverInterruptedSwap(ok, { to: CORE }), 'none');
+      // (d) a move that "succeeds" with a wrong size is a failure, not an install.
+      fs.writeFileSync(p(STAGED), bytes);
+      const short = fileEnv({
+        move: async (from, to) => {
+          fs.writeFileSync(p(to), bytes.subarray(0, 100));
+          fs.unlinkSync(p(from));
+        },
+      }).env;
+      await assert.rejects(cf.installFile({ ...short, closeCore: async () => undefined, reopenCore: async () => 'never' }, { from: STAGED, to: CORE, settleMs: 0 }), (e) => e.step === 'finalize:swap_file' && /100 bytes after the move, expected/.test(e.diagnostic));
+      fs.unlinkSync(p(CORE));
+      // Device wiring: the app finishes a pending swap before opening a library and never deletes a staged file it names.
+      const lib = fs.readFileSync(path.join(ROOT, 'src/db/library.ts'), 'utf8');
+      assert.ok(/await migrateLegacyDb\(\);\s*await recoverSwap\(CORE_DB\);\s*\/\/ A staging file left over[\s\S]{0,200}await salvageOrRemoveStaging\(\);/.test(lib), 'openCoreDatabase: recover, then salvage');
+      assert.ok(lib.includes('if (dbFile(swapMarkerOf(CORE_DB)).exists) return;') && lib.includes('await recoverSwap(EXTENDED_DB);'));
+      assert.ok(/writeText: \(name: string, text: string\) => dbFile\(name\)\.write\(text\)/.test(lib) && /\.\.\.swapFs,\s*closeCore: o\.closeCore/.test(lib), 'installStagedCore journals and size-checks the swap');
+    });
+
+    await check('library handoff: no heavy CREATE INDEX on a large existing database at open (old index kept, open never fails), small ones still upgraded', async () => {
+      const { DatabaseSync } = nodeSqlite();
+      const mk = async (name, nodes, scriptVersion) => {
+        const db = openWritable(p(name));
+        db.raw.exec('PRAGMA foreign_keys = OFF;'); // like the app's writable connections
+        await indexer.ensureSchema(db.w, { kind: 'starter' });
+        db.raw.exec('DROP INDEX idx_toc_book_line; DROP INDEX idx_toc_book_ref; CREATE INDEX idx_toc_book_parent_ref ON toc_nodes(book_id, parent_id, ref_key);');
+        db.raw.prepare("INSERT INTO toc_nodes (id, book_id, parent_id, level, title, ref_key, start_line) VALUES (?, 1, NULL, 2, 'פרק', 'א', 1)").run(nodes);
+        if (scriptVersion) db.raw.prepare("UPDATE meta SET value = ? WHERE key = 'script_version'").run(String(scriptVersion));
+        return db;
+      };
+      const tocIndexes = (db) => db.raw.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_toc_%' ORDER BY name").all().map((r) => r.name);
+      const big = await mk('big.db', indexer.READ_INDEX_MAX_TOC_NODES + 1);
+      let ddl = [];
+      const spy = { ...big.w, exec: (sql) => (ddl.push(sql), big.w.exec(sql)) };
+      assert.strictEqual(await indexer.ensureReadIndexes(spy), 'skipped-large');
+      assert.strictEqual(await indexer.ensureSchema(spy, { kind: 'starter' }), false);
+      assert.ok(!ddl.some((q) => /CREATE INDEX|DROP INDEX/i.test(q)), ddl.join('; '));
+      assert.deepStrictEqual(tocIndexes(big), ['idx_toc_book_parent_ref'], 'a large database keeps its older index');
+      big.raw.close();
+      // An older-schema writable database whose index DDL fails (e.g. out of space): the migration / open still succeeds.
+      const old = await mk('old.db', 10, 5);
+      const failing = { ...old.w, exec: (sql) => (/CREATE INDEX IF NOT EXISTS idx_toc/.test(sql) ? Promise.reject(new Error('database or disk is full')) : old.w.exec(sql)) };
+      assert.strictEqual(await indexer.ensureSchema(failing, { kind: 'starter' }), false);
+      assert.deepStrictEqual(tocIndexes(old), ['idx_toc_book_parent_ref'], 'nothing dropped when the new indexes could not be built');
+      old.raw.close();
+      const small = await mk('small.db', 10);
+      assert.strictEqual(await indexer.ensureReadIndexes(small.w), 'added');
+      assert.deepStrictEqual(tocIndexes(small), ['idx_toc_book_line', 'idx_toc_book_ref']);
+      small.raw.close();
+      // The downloaded core / extended libraries are opened read-only and never reach the schema code; a read-only
+      // connection could not run the DDL anyway.
+      const lib = fs.readFileSync(path.join(ROOT, 'src/db/library.ts'), 'utf8');
+      const body = (name) => lib.slice(lib.indexOf(`export async function ${name}(`), lib.indexOf('\n}\n', lib.indexOf(`export async function ${name}(`)));
+      for (const fn of ['openCoreDatabase', 'openExtendedDatabase']) {
+        assert.ok(body(fn).includes('openReadOnly(') && !body(fn).includes('ensureSchema'), `${fn}: read-only, no schema DDL`);
+      }
+      const ro = new DatabaseSync(SAMPLE_DB, { readOnly: true });
+      ro.exec(require('../shared/dbPragmas').READ_ONLY_PRAGMAS);
+      assert.throws(() => ro.exec('CREATE INDEX IF NOT EXISTS x ON toc_nodes(book_id)'), /readonly|read-only|query_only/i);
+      ro.close();
+    });
+
+    await check('library handoff: LibraryContext releases every outgoing handle before the swap, bumps the generation, recovers the starter on failure', () => {
+      const ctx = fs.readFileSync(path.join(ROOT, 'src/db/LibraryContext.tsx'), 'utf8');
+      const from = ctx.indexOf('installCore: (from?: string) =>', ctx.indexOf('const controller'));
+      const install = ctx.slice(from, ctx.indexOf('installExtended: () =>', from));
+      assert.ok(/closeCore: async \(\) => \{[\s\S]*?releaseForSwap\(/.test(install), 'closeCore releases through shared/dbPragmas.js');
+      assert.ok(install.includes("name: 'core', conn: releasable(lib.core.db), drain: () => coreGate(lib.core!.db).drain(2000)"));
+      assert.ok(install.includes("name: 'extended', conn: releasable(lib.extended.db)"));
+      assert.ok(install.includes("name: 'starter', conn: releasable(lib.starter), checkpoint: true, optional: true, drain: () => coreGate(lib.starter!).drain(2000)"), 'the starter is drained, checkpointed and closed BEFORE the swap');
+      assert.ok(/else if \(starter\) sources\.push\(\{ name: 'starter', adapter: coreGate\(starter\)\.adapter/.test(ctx), 'starter queries go through a drainable gate');
+      assert.ok(install.includes('next = await buildLibrary(core, lib.user, null, ++generation.current)') && install.indexOf('remapTabs(') < install.indexOf('publish(next)'), 'new generation, tabs remapped, then published');
+      assert.ok(install.includes("console.error('library install failed:', diagnosticOf(e))") && /throw e;\s*\}\s*\}\),\s*$/.test(install), 'a failed install is logged with its step diagnostic and rethrown (job shows it)');
+      assert.ok(install.includes("if (released.has('starter')) starter = await openStarterDatabase()"), 'no full library after a failure: the released starter is reopened');
+      assert.ok(!/lib\.(core|extended)\.db\.closeAsync\(\)/.test(ctx), 'no raw closeAsync of a library connection (always released: mmap_size = 0 first)');
+      const utils = fs.readFileSync(path.join(ROOT, 'src/db/dbUtils.ts'), 'utf8');
+      assert.ok(utils.includes('releaseConnection(releasable(db)') && utils.includes('exec: (sql) => db.execAsync(sql), close: () => db.closeAsync()'));
+      const appJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'app.json'), 'utf8'));
+      assert.strictEqual(appJson.expo.android.versionCode, 2, 'versionCode unchanged');
+    });
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 }
 
 main();

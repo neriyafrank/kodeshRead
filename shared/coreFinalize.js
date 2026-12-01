@@ -296,6 +296,11 @@ async function sealBuild(env, opts) {
 
 // --- 4. swap into core_library.db ----------------------------------------------------------
 
+/** Intent marker of a swap in progress (`<to>.swap`, JSON { from, fromSize, toSize }); see installFile. */
+const swapMarkerOf = (to) => `${to}.swap`;
+
+const sizeOf = async (env, name) => (env.size ? env.size(name) : null);
+
 /**
  * Installs the staged / built file `from` as `to` (both in the same SQLite directory).
  *
@@ -303,11 +308,22 @@ async function sealBuild(env, opts) {
  *   exists(name): boolean | Promise<boolean>
  *   remove(name): void | Promise<void>
  *   move(from, to): Promise<void>        an awaited, overwriting same-directory rename
- *   closeCore(): Promise<void>           closes (and drains) every connection to `to`
+ *   closeCore(): Promise<void>           releases (drains, unmaps, closes) every connection to `to`
  *   reopenCore(): Promise<unknown>       opens and validates the installed library
+ *   size?(name): number | null | Promise  bytes of a file (null: missing). With it the swap is verified by size
+ *   writeText?(name, text) / readText?(name)  with them a `<to>.swap` intent marker covers a crash mid-swap
  *   sleep?(ms)
  * }
  * @param o { from, to, settleMs = 150, warn }
+ *
+ * The swap step never leaves a half-swapped state behind:
+ *  - expo-file-system's File.move(overwrite) deletes the old target first and, when the rename fails, falls back to
+ *    a COPY + delete: on a 1.4GB library that copy can run out of space and leave a truncated `to`. A failed move
+ *    whose staged file still exists therefore removes such a partial `to` (anything that is not the old library,
+ *    by size) and reports `finalize:swap_file`; the staged file stays for the next attempt.
+ *  - after the move `to` must exist with exactly the staged file's size and `from` must be gone.
+ *  - the marker written before the move lets recoverInterruptedSwap() finish a swap the process died in (or whose
+ *    rename failed): the validated staged file is never thrown away while the marker names it.
  */
 async function installFile(env, o) {
   const from = o.from;
@@ -326,9 +342,29 @@ async function installFile(env, o) {
     for (const s of SIDE_SUFFIXES) if (await env.exists(to + s)) await env.remove(to + s);
   });
   await step(STEPS.swapFile, async () => {
-    await env.move(from, to);
+    const fromSize = await sizeOf(env, from);
+    const toSize = (await env.exists(to)) ? await sizeOf(env, to) : null;
+    const marker = swapMarkerOf(to);
+    if (env.writeText) await env.writeText(marker, JSON.stringify({ from, fromSize, toSize }));
+    try {
+      await env.move(from, to);
+    } catch (e) {
+      // A copy fallback that died half way: drop the truncated target, keep the staged file (retryable).
+      if ((await env.exists(from)) && (await env.exists(to)) && (toSize == null || (await sizeOf(env, to)) !== toSize)) {
+        await Promise.resolve(env.remove(to)).catch(() => undefined);
+      }
+      // The marker stays while the (validated) staged file does: the next open of `to` finishes the install
+      // (recoverInterruptedSwap) instead of throwing a verified download away. Without a staged file it means nothing.
+      if (env.writeText && !(await env.exists(from)) && (await env.exists(marker))) await Promise.resolve(env.remove(marker)).catch(() => undefined);
+      throw e;
+    }
     if (!(await env.exists(to))) throw new Error(`${to} missing after the move`);
     if (await env.exists(from)) throw new Error(`${from} still present after the move`);
+    if (fromSize != null) {
+      const got = await sizeOf(env, to);
+      if (got !== fromSize) throw new Error(`${to} has ${got} bytes after the move, expected ${fromSize}`);
+    }
+    if (env.writeText && (await env.exists(marker))) await env.remove(marker);
   });
   // Side files of the staged name have no main file any more.
   await softStep(
@@ -339,6 +375,37 @@ async function installFile(env, o) {
     o.warn,
   );
   return step(STEPS.reopenDb, () => env.reopenCore());
+}
+
+/**
+ * Runs before `to` is opened (app launch / reopen): finishes a swap the process died in, from the `<to>.swap` marker
+ * installFile writes right before its move. The marker exists only for a staged file that was already validated
+ * (downloads: quick_check + meta; builds: sealed), so completing the install is always what was asked for:
+ *   'none'       no marker
+ *   'completed'  the staged file was still there: whatever `to` is (the old library, nothing, a truncated copy) is
+ *                replaced by the rename that was interrupted
+ *   'done'       the move had already happened: only the marker is removed
+ * A missing / unreadable marker is just removed; a failing rename throws (files stay, the next open retries).
+ */
+async function recoverInterruptedSwap(env, o) {
+  const marker = swapMarkerOf(o.to);
+  if (!(await env.exists(marker))) return 'none';
+  let from = null;
+  try {
+    const rec = JSON.parse(String(await env.readText(marker)));
+    from = rec && typeof rec.from === 'string' && rec.from !== o.to ? rec.from : null;
+  } catch {
+    from = null;
+  }
+  let result = 'done';
+  if (from && (await env.exists(from))) {
+    for (const s of ['', ...SIDE_SUFFIXES]) if (await env.exists(o.to + s)) await env.remove(o.to + s);
+    await env.move(from, o.to);
+    for (const s of SIDE_SUFFIXES) if (await env.exists(from + s)) await Promise.resolve(env.remove(from + s)).catch(() => undefined);
+    result = 'completed';
+  }
+  await env.remove(marker);
+  return result;
 }
 
 /**
@@ -374,4 +441,6 @@ module.exports = {
   verifiedCheckpoint,
   sealBuild,
   installFile,
+  recoverInterruptedSwap,
+  swapMarkerOf,
 };

@@ -90,7 +90,26 @@ export function installFile<T>(
     move: (from: string, to: string) => Promise<void>;
     closeCore: () => Promise<void>;
     reopenCore: () => Promise<T>;
+    /** Bytes of a file (null when missing): the swap is verified by size. */
+    size?: (name: string) => number | null | Promise<number | null>;
+    /** With both, a `<to>.swap` intent marker covers a crash / failure mid-swap (recoverInterruptedSwap). */
+    writeText?: (name: string, text: string) => void | Promise<void>;
+    readText?: (name: string) => string | Promise<string>;
     sleep?: (ms: number) => Promise<void>;
   },
   o: { from: string; to: string; settleMs?: number; warn?: (w: FinalizeWarning) => void },
 ): Promise<T>;
+
+/** `<to>.swap`: the intent marker of a swap in progress. */
+export function swapMarkerOf(to: string): string;
+
+/** Finishes a swap the process died in (or whose rename failed), before `to` is opened. */
+export function recoverInterruptedSwap(
+  env: {
+    exists: (name: string) => boolean | Promise<boolean>;
+    remove: (name: string) => void | Promise<void>;
+    move: (from: string, to: string) => Promise<void>;
+    readText: (name: string) => string | Promise<string>;
+  },
+  o: { to: string },
+): Promise<'none' | 'completed' | 'done'>;

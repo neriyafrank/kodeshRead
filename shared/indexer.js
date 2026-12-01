@@ -314,7 +314,7 @@ async function migrateSchema(db) {
   await db.exec(IMPORT_QUEUE_SCHEMA);
   // v4 -> v5: the covering (start, end) indexes replace the start-only ones.
   await db.exec('DROP INDEX IF EXISTS idx_ref_links_base; DROP INDEX IF EXISTS idx_ref_links_comm;');
-  await ensureReadIndexes(db);
+  await ensureReadIndexes(db).catch(() => undefined); // an optimization only: never fails a migration / an open
 }
 
 /** The TOC read-path indexes of the current SCHEMA (see there), added to a writable library that predates them. */
@@ -324,16 +324,32 @@ const READ_INDEXES = {
 };
 
 /**
+ * Largest toc_nodes table (by its highest id, an O(log n) read) that ensureReadIndexes upgrades in place. A personal
+ * or starter library has a few thousand TOC nodes (milliseconds); a full-library build file has millions, and two
+ * CREATE INDEX sorts over them on a phone (temp B-trees in memory, a write lock on a 1GB+ file) can stall or kill
+ * the open. Such a database keeps its older index (every TOC query works with it, and the app's per-generation JS
+ * TOC cache answers Quick Jump / daily study); new indexes come only from a fresh build (CI / SCHEMA).
+ */
+const READ_INDEX_MAX_TOC_NODES = 50000;
+
+/**
  * Adds missing READ_INDEXES (one read of sqlite_master when nothing is missing: no DDL / write lock on a normal launch)
- * and drops the superseded (book_id, parent_id, ref_key) index once they exist. Writable databases only (user /
- * starter / builds): the downloaded core and extended libraries are opened read-only and get them from their build.
+ * and drops the superseded (book_id, parent_id, ref_key) index once they exist. Writable SMALL databases only (user /
+ * starter): the downloaded core and extended libraries are opened read-only and never reach this, and a large
+ * database is left unchanged (READ_INDEX_MAX_TOC_NODES). Returns 'current' | 'added' | 'skipped-large'.
+ * Callers treat it as an optimization: ensureSchema / migrateSchema never fail an open because of it.
  */
 async function ensureReadIndexes(db) {
   const have = new Set((await db.all("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_toc_%'", [])).map((r) => r.name));
   const missing = Object.keys(READ_INDEXES).filter((n) => !have.has(n));
-  if (!missing.length && !have.has('idx_toc_book_parent_ref')) return;
+  if (!missing.length && !have.has('idx_toc_book_parent_ref')) return 'current';
+  if (missing.length) {
+    const top = await db.all('SELECT MAX(id) AS n FROM toc_nodes', []);
+    if (Number((top[0] && top[0].n) || 0) > READ_INDEX_MAX_TOC_NODES) return 'skipped-large';
+  }
   for (const n of missing) await db.exec(READ_INDEXES[n]);
   await db.exec('DROP INDEX IF EXISTS idx_toc_book_parent_ref');
+  return 'added';
 }
 
 // ---------------------------------------------------------------------------
@@ -1576,6 +1592,8 @@ module.exports = {
   EXTENDED_ID_BASE,
   USER_ROOT_NAME,
   ensureSchema,
+  ensureReadIndexes,
+  READ_INDEX_MAX_TOC_NODES,
   readMeta,
   writeMeta,
   sanitizeDisplay,

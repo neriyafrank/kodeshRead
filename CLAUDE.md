@@ -78,6 +78,16 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > and deleting its `-wal` / `-shm`. Every `File.move()` must be awaited (async in expo-file-system 58).
 > Failures carry `JobResult.diagnostic` (`ErrorDetails.tsx`, "העתק פרטי שגיאה").
 
+> **Library handoff (starter -> full, core update):** every connection of the outgoing library (core, extended, AND the starter on the
+> first install) is drained (`coreGate`, the starter source is gated too), released (`shared/dbPragmas.js` `releaseForSwap` /
+> `releaseConnection`: `PRAGMA mmap_size = 0`, `wal_checkpoint(TRUNCATE)` for the WAL starter, explicit close; a core / extended close
+> failure stops the swap before any file is touched, a starter that cannot close is kept and removed on next launch) BEFORE the swap
+> (`LibraryContext.installCore`, `dropStarter`). `coreFinalize.installFile` writes a `<to>.swap` marker, verifies the moved file's size,
+> removes a truncated copy left by expo's copy fallback and keeps the validated staged file; `recoverInterruptedSwap` (run by
+> `openCoreDatabase` / `openExtendedDatabase` first) finishes a swap that crashed or failed. `indexer.ensureReadIndexes` never runs
+> `CREATE INDEX` on a database with more than `READ_INDEX_MAX_TOC_NODES` TOC nodes and never fails an open / migration; the downloaded
+> core / extended DBs are opened read-only and never reach schema DDL. Self-tested (section 23 `library handoff:`).
+
 > **Commentary drawer priority & accordion:** `shared/commentaryRank.js` orders linked commentaries
 > (⭐ pins from `src/state/commentaryStore.ts` -> base text -> per-corpus canonical core lists -> Otzaria era
 > folders תרגומים/ראשונים/אחרונים/מחברי זמננו -> alphabetical), assigns tier badges, picks the default-open
