@@ -1157,6 +1157,7 @@ async function main() {
   await refAlignTests();
   await commentaryLinksPhase1aTests();
   await commentaryDrawerPerfTests();
+  await commentaryProgressiveTests();
   await otzariaLinksIngestionTests();
   await otzariaSampleTests();
   await otzariaIndexTests();
@@ -4317,6 +4318,251 @@ function legacyCommentaryReference() {
 }
 
 /**
+ * Progressive (viewport-first) commentary drawer (shared/commentaryLoad.js) + the chip bar's RTL layout
+ * (CommentaryPane.tsx): the first frame reads every commentator's header but the text of the top open cards only,
+ * the rest arrives in the background, and the finished result is EXACTLY the full load (entries + parallels -> groups);
+ * no vocalization detection on this path; the chip strip starts flush at the right edge after every paragraph step.
+ */
+async function commentaryProgressiveTests() {
+  const { DatabaseSync } = require('node:sqlite');
+  const load = require('../shared/commentaryLoad');
+  const parallelWorks = require('../shared/parallelWorks');
+  const { ensureCommentaryFixture } = require('./perf/synthCommentary');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kodeshread-progressive-'));
+  /** node:sqlite adapter that records its statements. */
+  const recorded = (file) => {
+    const raw = new DatabaseSync(file, { readOnly: true });
+    const a = { sql: [], rows: 0, all: async (sql, params) => { a.sql.push(sql); const r = raw.prepare(sql).all(...(params || [])); a.rows += r.length; return r; }, close: () => raw.close() };
+    return a;
+  };
+  /** What the drawer showed before (one full load): entries + parallel works -> groups. */
+  const fullGroups = async (db, bookId, line) =>
+    commentary.mergeParallelGroups(
+      commentary.groupLinkedEntries(await commentary.fetchLinkedEntries(db, bookId, line)),
+      commentary.parallelGroups(await parallelWorks.findParallels(db, bookId, line).catch(() => null)),
+    );
+  /** Runs one session to the end, recording the snapshots it emitted. */
+  const runSession = async (db, bookId, line, extra) => {
+    const s = load.createCommentaryLoad(db, bookId, line, { parallels: () => parallelWorks.findParallels(db, bookId, line), ...(extra || {}) });
+    const snaps = [];
+    s.subscribe(() => snaps.push(s.snapshot()));
+    await s.start();
+    return { s, snaps, first: snaps.find((x) => x.ready), done: s.snapshot() };
+  };
+  try {
+    const fx = ensureCommentaryFixture(tmp, { scale: 'small', rebuild: true });
+    const core = recorded(fx.core);
+    const ext = recorded(fx.extended);
+    const router = () => sources.createRouter([
+      { name: 'core', adapter: core, idBase: 0 },
+      { name: 'extended', adapter: ext, idBase: indexer.EXTENDED_ID_BASE },
+    ]);
+    const BASE = fx.baseId;
+    const total = (await core.all('SELECT total_lines FROM books WHERE id = ?', [BASE]))[0].total_lines;
+    const verse = (c, v) => 2 + (c - 1) * (fx.verses + 1) + v;
+    const commBooks = [...(await core.all('SELECT id, total_lines FROM books WHERE id <> ?', [BASE])), ...(await ext.all('SELECT id, total_lines FROM books'))];
+
+    await check('progressive drawer: once complete, the groups == the full load on every base line and commentary line (core + extended, 30+ commentators, intros, coarse, exact links, truncation)', async () => {
+      const lib = router();
+      for (let line = 1; line <= total; line++) {
+        const { done } = await runSession(lib, BASE, line, { batchBooks: 1 + (line % 5) });
+        assert.ok(done.complete, `line ${line} complete`);
+        assert.deepStrictEqual(done.groups, await fullGroups(lib, BASE, line), `base line ${line}`);
+      }
+      for (const b of commBooks.slice(0, 6)) {
+        for (let line = 1; line <= Math.min(b.total_lines, 12); line++) {
+          assert.deepStrictEqual((await runSession(lib, b.id, line)).done.groups, await fullGroups(lib, b.id, line), `book ${b.id} line ${line}`);
+        }
+      }
+    });
+
+    await check('progressive drawer: the first frame has EVERY commentator (headers in final order) but the text of the 2-3 prioritized books only', async () => {
+      const lib = router();
+      const line = verse(1, 3);
+      const before = core.rows + ext.rows;
+      const { s, first, done } = await runSession(lib, BASE, line, { context: { title: 'בראשית' } });
+      const final = done.groups;
+      assert.ok(final.length >= 15, `${final.length} commentators`);
+      assert.ok(first && first.ready && !first.complete, 'a ready, incomplete first snapshot was emitted');
+      const loadedFirst = first.groups.filter((g) => !g.pending);
+      assert.ok(loadedFirst.length >= 1 && loadedFirst.length <= load.FIRST_BOOKS, `${loadedFirst.length} books with text in the first frame`);
+      assert.deepStrictEqual(new Set(loadedFirst.map((g) => g.bookId)), new Set(s.stats().firstBooks));
+      // Same commentators, same order, same headers (name, link type, block, scope) as the finished result: nothing
+      // re-sorts or relabels when the text arrives. (Parallel works come later; the fixture has none.)
+      const ranked = (gs) => rank.rankCommentaries(gs, { context: { title: 'בראשית' } }).map((g) => [g.bookId, g.key, g.displayName]);
+      assert.deepStrictEqual(ranked(first.groups), ranked(final));
+      const head = (g) => ({ bookId: g.bookId, bookTitle: g.bookTitle, name: g.name, categoryPath: g.categoryPath, linkType: g.linkType, rank: g.rank, block: g.block });
+      assert.deepStrictEqual(first.groups.map(head), final.map(head));
+      for (const g of first.groups) assert.strictEqual(g.pending ? g.entries.length : -1, g.pending ? 0 : -1);
+      // The default priority = the top cards the drawer opens (commentaryRank default expansion, in rank order).
+      const r = rank.rankCommentaries(final, { context: { title: 'בראשית' } });
+      const open = rank.defaultExpandedKeys(r);
+      assert.deepStrictEqual(s.stats().firstBooks, r.filter((g) => open.has(g.key)).slice(0, load.FIRST_BOOKS).map((g) => g.bookId));
+      assert.ok(core.rows + ext.rows > before);
+    });
+
+    await check('progressive drawer: phase 1 reads a fraction of the text of a full load, in a bounded number of statements', async () => {
+      const line = verse(2, 2);
+      await commentary.fetchLinkedEntries(router(), BASE, verse(2, 1)); // partner spans of a fresh router are cached the same way
+      const lib = router();
+      await commentary.fetchLinkedEntries(lib, BASE, verse(2, 1));
+      const q0 = core.sql.length + ext.sql.length;
+      const r0 = core.rows + ext.rows;
+      let phase1 = null;
+      const s = load.createCommentaryLoad(lib, BASE, line, { yieldFn: async () => void (phase1 = { q: core.sql.length + ext.sql.length - q0, rows: core.rows + ext.rows - r0 }) });
+      await s.start();
+      const all = { q: core.sql.length + ext.sql.length - q0, rows: core.rows + ext.rows - r0 };
+      const full0 = core.rows + ext.rows;
+      await commentary.fetchLinkedEntries(router(), BASE, line);
+      const fullRows = core.rows + ext.rows - full0;
+      assert.ok(phase1 && phase1.q <= 12, `${phase1 && phase1.q} statements before the first frame (2 databases)`);
+      const textRows = (sqls) => sqls.filter((q) => /display_text/.test(q)).length;
+      assert.ok(textRows(core.sql.slice(-all.q)) >= 1);
+      assert.ok(phase1.rows < fullRows, `first frame read ${phase1.rows} rows, a full load ${fullRows}`);
+      assert.ok(all.q <= phase1.q + 8, `the background part is batched (${all.q - phase1.q} statements)`);
+    });
+
+    await check('progressive drawer: stepping away pauses at the next statement; stepping back resumes and completes; want() reads a pending book at once', async () => {
+      const lib = router();
+      const line = verse(3, 2);
+      let live = true;
+      let yieldRelease;
+      const s = load.createCommentaryLoad(lib, BASE, line, { isStale: () => !live, yieldFn: () => new Promise((resolve) => (yieldRelease = resolve)) });
+      const started = s.start();
+      while (!yieldRelease) await new Promise((resolve) => setImmediate(resolve));
+      const first = s.snapshot();
+      assert.ok(first.ready && !first.complete);
+      // A pending (collapsed / off-screen) commentator picked from the chip bar while phase 2 waits: read now.
+      const pending = first.groups.find((g) => g.pending);
+      assert.ok(pending, 'there is a pending commentator');
+      await s.want([pending.bookId]);
+      assert.ok(s.isLoaded(pending.bookId) && !s.snapshot().groups.find((g) => g.bookId === pending.bookId).pending, 'picked commentator loaded ahead of the queue');
+      live = false; // the reader stepped to another paragraph
+      yieldRelease();
+      await started;
+      assert.strictEqual(s.snapshot().status, 'paused', 'phase 2 stopped at its next statement');
+      assert.ok(s.snapshot().groups.some((g) => g.pending), 'the rest is not read while the paragraph is not wanted');
+      live = true; // stepped back
+      await s.start();
+      assert.strictEqual(s.snapshot().status, 'complete');
+      assert.deepStrictEqual(s.snapshot().groups, await fullGroups(lib, BASE, line));
+      // The drawer's per-library cache keeps the session (stepping back is instant), replaces a failed one.
+      const cache = load.createCommentaryLoadCache({ maxEntries: 2 });
+      assert.strictEqual(cache.ensure(lib, 'a', () => s), s);
+      assert.strictEqual(cache.ensure(lib, 'a', () => assert.fail('cached')), s);
+      const failing = load.createCommentaryLoad({ all: async () => { throw new Error('boom'); } }, 1, 1);
+      await failing.start();
+      assert.strictEqual(failing.snapshot().status, 'failed');
+      assert.strictEqual(cache.ensure(lib, 'b', () => failing), failing);
+      const fresh = load.createCommentaryLoad(lib, BASE, line);
+      assert.strictEqual(cache.ensure(lib, 'b', () => fresh), fresh, 'a failed session is replaced on the next open');
+      assert.strictEqual(cache.peek({}, 'a'), undefined, 'another library generation sees nothing');
+    });
+
+    await check('progressive drawer: a chip selection is the first frame (selected books only); a paragraph with parallel works only reads them in phase 1', async () => {
+      const lib = router();
+      const line = verse(1, 2);
+      const final = await fullGroups(lib, BASE, line);
+      const pick = final[final.length - 1].bookId; // the lowest-ranked commentator
+      const { first, s } = await runSession(lib, BASE, line, { prioritize: () => ({ first: [pick] }) });
+      assert.deepStrictEqual(first.groups.filter((g) => !g.pending).map((g) => g.bookId), [pick]);
+      assert.deepStrictEqual(s.snapshot().groups, final);
+    });
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+
+  await check('progressive drawer: sample library (Bavli שורה N, parallels מקבילים, Shulchan Aruch, Chumash) == the full load on every linked line', async () => {
+    const db = openDb(path.join(ROOT, 'assets', 'db', 'library.db'));
+    try {
+      let withParallels = 0;
+      for (const b of await db.all('SELECT id, title, total_lines FROM books', [])) {
+        const counts = await commentary.fetchLinkCounts(db, b.id, 1, b.total_lines);
+        for (const line of [...counts.keys(), 1, 2, 3, 4]) {
+          const { first, done, s } = await runSession(db, b.id, line, { context: { title: b.title } });
+          const full = await fullGroups(db, b.id, line);
+          assert.deepStrictEqual(done.groups, full, `${b.title} line ${line}`);
+          if (full.some((g) => g.linkType === 'parallel')) {
+            withParallels++;
+            // Only parallel works here: they are the first frame (never an empty drawer first).
+            if (full.every((g) => g.linkType === 'parallel')) assert.ok(s.stats().parallelsInFirst && first.groups.length === full.length, `${b.title} ${line}`);
+          }
+        }
+      }
+      assert.ok(withParallels > 0, 'the sample has parallel works (משנה שבת / שבת)');
+    } finally {
+      db.close();
+    }
+  });
+
+  await check('progressive drawer: no vocalization (niqqud / te\'amim) detection on the drawer path', () => {
+    // Module graph of the drawer's data path: shared/vocalization.js (detectVocalization / scanBookVocalization*) is
+    // never loaded by it.
+    const visit = (file, seen) => {
+      if (seen.has(file)) return seen;
+      seen.add(file);
+      const src = fs.readFileSync(file, 'utf8');
+      for (const m of src.matchAll(/require\('(\.\/[^']+)'\)/g)) visit(require.resolve(path.join(path.dirname(file), m[1])), seen);
+      return seen;
+    };
+    const graph = [...visit(require.resolve('../shared/commentaryLoad'), new Set())].map((f) => path.basename(f));
+    for (const m of ['commentary.js', 'commentaryRank.js', 'parallelWorks.js']) assert.ok(graph.includes(m) || m === 'parallelWorks.js', `${m} in the graph`);
+    assert.ok(!graph.includes('vocalization.js'), `vocalization.js reached from the drawer path: ${graph.join(', ')}`);
+    const pane = fs.readFileSync(path.join(ROOT, 'src', 'components', 'reader', 'CommentaryPane.tsx'), 'utf8');
+    assert.ok(!/vocalization|useBookVocalization|hasNikud|hasTaamim|detectVocalization|scanBookVocalization/i.test(pane.replace(/\/\/.*|\/\*[\s\S]*?\*\//g, '')), 'CommentaryPane imports no vocalization detection');
+    assert.ok(!/[֑-ׇ]\]|NIKUD_GLOB|TAAMIM_GLOB/.test(fs.readFileSync(path.join(ROOT, 'shared', 'commentaryLoad.js'), 'utf8')), 'no mark scan in the loader');
+  });
+
+  await check('chip bar: native RTL strip (no reversed LTR strip kept at its end by scrollToEnd); reset to the start edge on every paragraph', () => {
+    const pane = fs.readFileSync(path.join(ROOT, 'src', 'components', 'reader', 'CommentaryPane.tsx'), 'utf8');
+    const bar = pane.slice(pane.indexOf('testID="commentary-chipstrip"'), pane.indexOf('testID="commentary-help"'));
+    assert.ok(bar.length > 200, 'chip strip found');
+    assert.ok(!/onContentSizeChange|scrollToEnd|nativeDir\('ltr'\)|setWebDir\(n, 'ltr'\)|\.reverse\(\)|minWidth/.test(bar), 'no LTR + reverse + scrollToEnd / minWidth state');
+    assert.ok(/setWebDir\(n, 'rtl'\)/.test(bar) && bar.indexOf('commentary-chip-all') < bar.indexOf('chips.map'), 'RTL strip, הכל first (the right / start edge)');
+    assert.ok(/scrollToRtlStart\(pillsRef\.current\);\s*\}, \[key\]\)/.test(pane), 'back to the start edge on every paragraph');
+    assert.ok(/flexGrow: 1[^}]*justifyContent: 'flex-start'[^}]*flexDirection: 'row'/.test(pane), 'a short row fills the strip in one layout pass (flex-start = right in RTL)');
+    const dir = fs.readFileSync(path.join(ROOT, 'src', 'lib', 'direction.ts'), 'utf8');
+    assert.ok(/Platform\.OS === 'android'\) view\.scrollToEnd/.test(dir), 'Android: the RTL start is the max physical scrollX');
+
+    // Model of Android's ReactHorizontalScrollView (RN 0.88, views/scroll/ReactHorizontalScrollView.kt +
+    // ReactHorizontalScrollViewManager.scrollToEnd): Fabric runs a view command BEFORE the pending layout of the same
+    // frame is mounted; HorizontalScrollView.scrollTo clamps to the CURRENT child width; a child that only shrinks does
+    // not re-clamp scrollX; an RTL content view keeps its distance from the right edge (adjustPositionForContentChangeRTL).
+    const V = 400; // strip width
+    const strip = (rtl) => ({ rtl, w: 0, x: 0 });
+    const clamp = (s, x) => Math.max(0, Math.min(x, Math.max(0, s.w - V)));
+    const layout = (s, w) => {
+      const old = s.w;
+      s.w = Math.max(w, V); // a short row fills the strip (minWidth before, flexGrow now)
+      if (s.rtl) s.x = clamp(s, w - (old - s.x)); // adjustPositionForContentChangeRTL
+    };
+    const scrollToEnd = (s) => (s.x = clamp(s, s.w));
+    /** Right edge of the first chip (הכל) in viewport coordinates; V = flush with the strip's right edge. */
+    const allRight = (s) => s.w - s.x; // both layouts put הכל at the content's right end (LTR: the last of reversed chips)
+    // Old: onContentSizeChange -> scrollToEnd runs against the old (wider) child, then the narrower row is mounted and
+    // scrollX stays. New: scrollToRtlStart, in either order (the RTL adjustment keeps the distance from the right edge).
+    const step = (s, w, commandFirst = true) => (commandFirst ? (scrollToEnd(s), layout(s, w)) : (layout(s, w), scrollToEnd(s)));
+    const legacy = strip(false);
+    layout(legacy, 900);
+    scrollToEnd(legacy);
+    assert.strictEqual(allRight(legacy), V, 'old strip: flush after open');
+    step(legacy, 600);
+    assert.strictEqual(V - allRight(legacy), 300, 'old strip after a shorter list: a 300px blank gap right of הכל (the bug)');
+    const fixed = strip(true);
+    layout(fixed, 900);
+    assert.strictEqual(allRight(fixed), V, 'RTL strip: flush on open, no scroll command needed');
+    for (const [w, first] of [[600, true], [1200, false], [300, true], [900, true], [450, false]]) {
+      step(fixed, w, first);
+      assert.strictEqual(allRight(fixed), V, `RTL strip flush after a step to width ${w}`);
+    }
+    // A user swipe toward the end (physical left), then a step: back at the start.
+    fixed.x = 0;
+    step(fixed, 700);
+    assert.strictEqual(allRight(fixed), V);
+  });
+}
+
+/**
  * Commentary drawer performance (shared/commentary.js batched lookups) + book-scoped commentator selection
  * (shared/commentaryRank.js scopeSelection): the optimized lookups return EXACTLY what the pre-optimization code
  * returned (exact links over coarse blocks, no chapter-intro bleed, coarse badges, truncation, both directions, core +
@@ -4476,9 +4722,9 @@ async function commentaryDrawerPerfTests() {
     const readerSrc = fs.readFileSync(path.join(ROOT, 'src/components/reader/BookReader.tsx'), 'utf8');
     assert.ok(store.includes('selectionBookId') && store.includes('rescope:'), 'the selection remembers its book');
     assert.ok(pane.includes('scopeSelection(') && pane.includes('rescope(bookId'), 'the pane scopes it to the shown book');
-    assert.ok(pane.includes('data.bookId === bookId && !loading'), 'decided on the new book\'s own paragraph, never on the old one');
+    assert.ok(pane.includes('data.bookId === bookId && keysKnown') && pane.includes('!!data && !loading'), 'decided on the new book\'s own paragraph, never on the old one');
     assert.ok(pane.includes('testID="commentary-show-all-here"') && pane.includes('הצג את כל המפרשים לפסקה זו') && pane.includes('testID="commentary-override-note"'), 'per-paragraph show-all');
-    assert.ok(pane.includes('isStale') && pane.includes('isStaleError(e)'), 'abandoned loads');
+    assert.ok(pane.includes('isStale: () => !this.live.has(k)'), 'abandoned loads pause (shared/commentaryLoad.js)');
     assert.ok(pane.includes('prefetchLines') && readerSrc.includes('prefetchLines={prefetchLines}'), '‹ › neighbours prefetched');
     assert.ok(pane.includes('entryHtml(e, showNikkud, showCantillation)'), 'prepared entry HTML memoized');
   });
@@ -9875,7 +10121,10 @@ async function parallelWorksTests() {
   // ---- 4. UI wiring + CI scripts -----------------------------------------------------------------
   await check('UI wiring: the drawer separates מקבילים / תרגומים from מפרשים (kind pills, dashed parallel chips, section, prominent פתח בספר) in the compact layout', () => {
     const pane = fs.readFileSync(path.join(ROOT, 'src/components/reader/CommentaryPane.tsx'), 'utf8');
-    for (const id of ['findParallels', 'mergeParallelGroups', 'parallelGroups', 'commentary-chip-parallel', 'parallel-group', 'parallel-group-name', 'parallel-section', 'parallel-open', 'parallel-focus-row', 'parallel-block', 'מקבילים', 'ספרים עצמאיים']) assert.ok(pane.includes(id), id);
+    // (mergeParallelGroups / parallelGroups run in shared/commentaryLoad.js, the drawer's progressive loader.)
+    const loader = fs.readFileSync(path.join(ROOT, 'shared/commentaryLoad.js'), 'utf8');
+    assert.ok(loader.includes('mergeParallelGroups') && loader.includes('parallelGroups'), 'parallel groups merged by the loader');
+    for (const id of ['findParallels', 'createCommentaryLoad', 'commentary-chip-parallel', 'parallel-group', 'parallel-group-name', 'parallel-section', 'parallel-open', 'parallel-focus-row', 'parallel-block', 'מקבילים', 'ספרים עצמאיים']) assert.ok(pane.includes(id), id);
     assert.ok(!pane.includes('commentary-kind-') && !pane.includes('KIND_LABELS') && !pane.includes('setKindFilter'), 'no פרשנים / תרגומים / מקבילים category buttons in the chip strip');
     assert.ok(pane.includes("testID={par ? 'commentary-chip-parallel' : 'commentary-chip'}"), 'parallels and targumim are plain chips');
     assert.ok(/header: \{[^}]*height: 36/.test(pane), 'compact 36px title bar');

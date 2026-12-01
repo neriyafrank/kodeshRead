@@ -69,6 +69,8 @@ export interface CommentaryGroup {
   } | null;
   /** Parallel works only: the family, the work and the parallel unit's label ("או"ח סימן יב"). */
   parallel?: { family: string; work: string; label: string; order: number };
+  /** Progressive drawer: a header-only group whose text is not loaded yet (`entries` is empty). */
+  pending?: boolean;
 }
 
 export const MAX_BLOCK_LINES: number;
@@ -91,7 +93,22 @@ export function fetchLinkCounts(db: LibraryDb, bookId: number, from: number, to:
 export function attachLinkCounts<T extends { line_index: number }>(rows: T[], counts: Map<number, number>): (T & { link_count: number })[];
 export function fetchLinkedEntries(db: LibraryDb, bookId: number, line: number, opts?: LoadOptions): Promise<LinkedEntry[]>;
 export function commentatorName(title: string): string;
-export function groupLinkedEntries(entries: LinkedEntry[]): CommentaryGroup[];
+export function groupLinkedEntries(entries: LinkedEntry[], pending?: CommentaryGroup[]): CommentaryGroup[];
+/** What is linked to one paragraph, before any text is read (shared/commentaryLoad.js loads its books progressively). */
+export interface LinkedPlan {
+  bookId: number;
+  line: number;
+  /** Linked book ids, in first-appearance order. */
+  ids: number[];
+  /** With `opts.meta`: title + folder per linked book (a missing book is absent). */
+  meta: Map<number, { book_title: string; category_path: string | null }> | null;
+}
+export function planLinkedEntries(db: LibraryDb, bookId: number, line: number, opts?: LoadOptions & { meta?: boolean }): Promise<LinkedPlan>;
+/** Entries of the plan's books in `want` (all when null), exactly as a full fetchLinkedEntries lists them. */
+export function loadPlanEntries(db: LibraryDb, plan: LinkedPlan, want: Iterable<number> | Set<number> | null, opts?: LoadOptions): Promise<LinkedEntry[]>;
+/** Header-only (`pending`) groups of the plan's books not in `except`. */
+export function pendingGroups(plan: LinkedPlan | null, except?: Set<number>): CommentaryGroup[];
+export function checkpoint(opts?: LoadOptions): void;
 /** Drawer groups of parallel works (one per parallel book, linkType 'parallel'). */
 export function parallelGroups(result: import('./parallelWorks').ParallelResult | null | undefined): CommentaryGroup[];
 /** Commentary groups + parallel groups (a parallel book also aligned via ref_links is shown once, as parallel). */

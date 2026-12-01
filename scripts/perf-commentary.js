@@ -144,6 +144,37 @@ async function main() {
       return `${ranked.length} commentators, ${ranked.reduce((n, g) => n + g.entries.length, 0)} entries`;
     });
   }
+  // 1b. Progressive drawer (shared/commentaryLoad.js): the work before the FIRST frame (every header + the top open cards'
+  //     text), vs the full load above. Older checkouts without the module skip it.
+  let progressive = null;
+  try {
+    progressive = app('commentaryLoad');
+  } catch {
+    /* older checkout */
+  }
+  if (progressive) {
+    for (const [label, line] of [
+      ['פרק א פסוק א', verse(1, 1)],
+      ['פרק כה פסוק יב', verse(25, 12)],
+    ]) {
+      await measure(`open drawer @${label}: first frame (progressive, cold)`, async () => {
+        const lib = openLibrary(fx);
+        let first = null;
+        const s = progressive.createCommentaryLoad(lib.router, BASE, line, {
+          parallels: () => parallel.findParallels(lib.router, BASE, line),
+          context: { title: 'בראשית' },
+          yieldFn: async () => {
+            first = s.snapshot();
+            throw Object.assign(new Error('stale commentary load'), { name: 'StaleLoadError', stale: true }); // stop: first frame only
+          },
+        });
+        await s.start();
+        lib.close();
+        const g = first.groups;
+        return `${g.length} headers, text of ${g.filter((x) => !x.pending).length} (${g.reduce((n, x) => n + x.entries.length, 0)} entries)`;
+      });
+    }
+  }
   // 2. Stepping › through 15 verses, one at a time (each awaited, like a reader taking a beat per verse).
   await measure('step › 15 verses (sequential, warm connection)', async () => {
     const lib = openLibrary(fx);

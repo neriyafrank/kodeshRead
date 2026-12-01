@@ -56,6 +56,25 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > commentators / verse, 2.7M link rows; `--code=` / `--compare=` / `--explain`). Self-tested (`drawer perf:` vs the pre-optimization
 > reference, `commentator filter:`), `e2e:commentary`.
 
+> **Progressive commentary drawer + RTL chip bar (no schema change):** `shared/commentary.js` `fetchLinkedEntries` = `planLinkedEntries`
+> (link rows, units, coarse checks, scope kinds; with `opts.meta` the linked books' titles; no paragraph text) + `loadPlanEntries(plan,
+> bookIds)` (text of any subset; every rule works within one book, so any partition == one full load); `pendingGroups` = header-only
+> groups (`pending: true`, merged by `groupLinkedEntries(entries, pending)`). `shared/commentaryLoad.js` `createCommentaryLoad` = the
+> drawer's session: phase 1 = plan + text of the `prioritize(skeleton)` books only (CommentaryPane `firstFramePriority`: the chip
+> selection, else the top `FIRST_FRAME_BOOKS` = 2 open cards; same-name duplicates too; parallels too when a parallel chip is selected or
+> the paragraph has nothing else), one snapshot; then `yieldFn` (next painted frame; e2e `__KODESHREAD_COMMENTARY_DELAY_MS__`), parallel
+> works + the rest in `batchBooks` batches; `want(ids)` (chip tap / card opened) reads at once; `isStale` PAUSES (plan + loaded kept,
+> `start()` resumes); complete == mergeParallelGroups(groupLinkedEntries(full), parallelGroups(findParallels)). Sessions cached per
+> library generation (`readerCaches.commentaryLoads`, `createCommentaryLoadCache`; a failed one is replaced). `CommentaryPane`: cards in a
+> virtualized `FlatList` (`initialNumToRender` 4), pending cards show `commentary-card-loading` (never an empty state before `complete`),
+> 12 chips on the drawer's first frame (rest after it painted), scopeSelection only once the selection's keys are known. No vocalization
+> detection on the drawer path. Chip bar = a native-RTL horizontal ScrollView (chips in priority order, `הכל` first, contentContainer
+> `flexGrow: 1`), reset with `lib/direction.scrollToRtlStart` on every paragraph (Android: `scrollToEnd` = max physical scrollX, kept by
+> `adjustPositionForContentChangeRTL`; web / iOS: x 0). The old LTR strip with reversed chips kept at its end by `onContentSizeChange ->
+> scrollToEnd` drifted on Android/Fabric (the command runs before the shorter row is mounted, scrollX is never re-clamped when only the
+> content shrinks: blank gap right of `הכל`). Self-tested (`progressive drawer:`, `chip bar:` incl. a model of the Android scroll view),
+> `e2e:commentary` (chip geometry over 9 -> 8 -> 9 chips, first frame), `perf:commentary` (`first frame (progressive, cold)` rows).
+
 > **Streaming ingestion (schema v6):** `shared/pipeline.js` runs scan -> books -> links -> finalize. The scan
 > persists folders/files breadth-first in the SQLite `import_queue` (one folder per transaction, non-text files
 > counted in `skipped_count`, never read); books are written one per transaction (lines, TOC, FTS and the

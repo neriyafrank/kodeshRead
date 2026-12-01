@@ -569,7 +569,12 @@ try {
     const openDrawer = async (minGroups) => {
       await tid('para-3').waitFor({ timeout: 20000 });
       if (!(await page.locator('[data-testid="commentary-pane"]').count())) await tid('para-3').click();
-      await page.waitForFunction((n) => document.querySelectorAll('[data-testid="commentary-group"]').length >= n, minGroups, { timeout: 10000 });
+      // The card list is virtualized (only the cards near the visible area are mounted): count the title's "מפרשים (N)".
+      await page.waitForFunction(
+        (n) => [...document.querySelectorAll('[data-testid="commentary-title"]')].some((t) => Number((/מפרשים \((\d+)\)/.exec(t.innerText) || [])[1] || 0) >= n) && document.querySelector('[data-testid="commentary-group"]'),
+        minGroups,
+        { timeout: 10000 },
+      );
     };
     const pinOf = (name) =>
       page.locator('[data-testid="commentary-group"]', { has: page.locator(`[data-testid="commentary-group-name"]:text-is('${name}')`) }).locator('[data-testid="commentary-pin"]');
@@ -1076,7 +1081,7 @@ try {
     console.log('\ne2e reader: all passed');
   } catch (e) {
     await shot('failure');
-    console.error('✗', e.message);
+    console.error('✗', e.message); if (process.env.E2E_STACK) console.error(e.stack);
     if (errors.length) console.error('console errors:', errors.slice(0, 5));
     process.exitCode = 1;
   } finally {

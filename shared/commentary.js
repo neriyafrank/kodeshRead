@@ -457,20 +457,17 @@ function blockEntries(found) {
 }
 
 /**
- * Every entry linked to one paragraph, with the linked paragraph's text and book:
- *  - the aligned blocks (all paragraphs of the unit, `block` set), at most MAX_BLOCK_LINES lines each: a longer block
- *    carries `block.truncated` + `continueBookId` / `continueLine` (the drawer's "המשך בספר");
- *  - a COARSE block (its base range holds more than one body paragraph: a chapter / siman / amud) is marked `block.coarse` with
- *    `block.scope` ("ברמת הפרק" ...). When the same commentary also has line-exact `links` rows for this paragraph,
- *    those exact lines are shown INSTEAD of its coarse block (exact links win);
- *  - then the explicit line links that are not already inside a (kept) block of the same book, once each.
+ * Step 1 of fetchLinkedEntries (no paragraph text is read): which commentary / base books are linked to one paragraph,
+ * with their aligned units, coarse checks and scope kinds, and the explicit links outside every kept block.
+ * `opts.meta` (progressive drawer, shared/commentaryLoad.js): also read each linked book's title + folder (one
+ * statement per owning database), so the chip bar and the card headers can be drawn before any text is loaded.
  *
- * Batched: a constant number of statements per installed database (link rows, units, coarse checks, block texts,
- * explicit-link texts), independent of how many commentators a paragraph has. `opts.isStale()` (optional) is checked
- * between the steps: a load the drawer no longer wants rejects with a StaleLoadError (isStaleError) instead of
- * queueing more SQLite work.
+ * The plan is the whole decision of what is shown; `loadPlanEntries(db, plan, bookIds)` then reads the text of any
+ * subset of its books. Every rule (exact links beat a coarse block, a line shown once per book, an explicit link inside
+ * a kept block is marked `direct` there) works within ONE book, so loading the books in any partition yields, per book,
+ * exactly the entries of a single full load.
  */
-async function fetchLinkedEntries(db, bookId, line, opts) {
+async function planLinkedEntries(db, bookId, line, opts) {
   checkpoint(opts);
   // Explicit link rows live in the database of one of their books (any installed database may hold them); the
   // linked paragraph is read from the database that owns the OTHER book. Units are looked up at the same time.
@@ -497,20 +494,68 @@ async function fetchLinkedEntries(db, bookId, line, opts) {
   units.forEach((u, i) => {
     const coarse = coarseSet.has(i);
     if (coarse && exactBooks.has(u.otherBookId)) return;
-    kept.push({ u, i, coarse, end: Math.min(u.otherEnd, u.otherStart + MAX_BLOCK_LINES - 1) });
+    kept.push({ u, i, coarse, end: Math.min(u.otherEnd, u.otherStart + MAX_BLOCK_LINES - 1), kind: null });
   });
   // An explicit link inside a kept block of its book is shown by that block (marked `direct`): only the others need
   // their own text.
   const inKeptBlock = (r) => kept.some(({ u }) => u.otherBookId === r.book_id && r.line >= u.otherStart && r.line <= u.otherEnd);
   const loose = refs.filter((r) => !inKeptBlock(r));
-  const [rowsByUnit, kinds, texts] = await Promise.all([
-    blockRows(db, kept.map((k) => ({ u: k.i, bookId: k.u.otherBookId, start: k.u.otherStart, end: k.end })), opts),
+  const ids = [];
+  const idSeen = new Set();
+  for (const id of [...kept.map((k) => k.u.otherBookId), ...loose.map((r) => r.book_id)]) {
+    if (idSeen.has(id)) continue;
+    idSeen.add(id);
+    ids.push(id);
+  }
+  const [kinds, meta] = await Promise.all([
     Promise.all(kept.map((k) => (k.coarse ? coarseKind(db, ranges[k.i].bookId, ranges[k.i].start, ranges[k.i].end, k.u.refKey) : null))),
-    loose.length ? explicitLinkTexts(db, loose, opts) : new Map(),
+    opts && opts.meta ? bookMeta(db, ids, opts) : null,
   ]);
-  const explicit = new Set(refs.map((r) => r.book_id + ':' + r.line));
+  kept.forEach((k, n) => (k.kind = kinds[n]));
+  return { bookId, line, refs, kept, loose, ids, meta, explicit: new Set(refs.map((r) => r.book_id + ':' + r.line)) };
+}
+
+/** Title + folder of linked books, batched: one statement per owning database. -> Map id -> { book_title, category_path }. */
+async function bookMeta(db, ids, opts) {
+  const out = new Map();
+  checkpoint(opts);
+  const jobs = [];
+  for (const [a, list] of byOwner(db, ids, (id) => id)) {
+    for (const part of chunked(list, 1)) {
+      jobs.push(
+        a
+          .all(
+            `SELECT b.id AS id, b.title AS book_title, c.path AS category_path FROM books b LEFT JOIN categories c ON c.id = b.category_id
+              WHERE b.id IN (${part.map(() => '?').join(', ')})`,
+            part,
+          )
+          .then((rows) => {
+            for (const r of rows) out.set(r.id, { book_title: r.book_title, category_path: r.category_path });
+          }),
+      );
+    }
+  }
+  await Promise.all(jobs);
+  return out;
+}
+
+/**
+ * Step 2 of fetchLinkedEntries: the entries of the plan's books in `want` (Set / array of book ids; all of them when
+ * omitted), in the order a full load lists them. Batched: one block statement + one explicit-link statement per owning
+ * database for the whole subset.
+ */
+async function loadPlanEntries(db, plan, want, opts) {
+  const wantSet = want == null ? null : want instanceof Set ? want : new Set(want);
+  const keptW = wantSet ? plan.kept.filter((k) => wantSet.has(k.u.otherBookId)) : plan.kept;
+  const looseW = wantSet ? plan.loose.filter((r) => wantSet.has(r.book_id)) : plan.loose;
+  if (!keptW.length && !looseW.length) return [];
+  const [rowsByUnit, texts] = await Promise.all([
+    blockRows(db, keptW.map((k) => ({ u: k.i, bookId: k.u.otherBookId, start: k.u.otherStart, end: k.end })), opts),
+    looseW.length ? explicitLinkTexts(db, looseW, opts) : new Map(),
+  ]);
+  const explicit = plan.explicit;
   const lineLinks = [];
-  for (const r of loose) {
+  for (const r of looseW) {
     const t = texts.get(r.book_id + ':' + r.line);
     if (t) lineLinks.push({ book_id: r.book_id, book_title: t.book_title, category_path: t.category_path, display_text: t.display_text, toc_path: t.toc_path, line: r.line, link_type: r.link_type });
   }
@@ -519,14 +564,9 @@ async function fetchLinkedEntries(db, bookId, line, opts) {
   const out = [];
   const seen = new Set();
   const blocks = [];
-  kept.forEach(({ u, i, coarse, end }, n) => {
+  for (const { u, i, coarse, end, kind } of keptW) {
     const rows = blockEntries(rowsByUnit.get(i) || []);
-    const block = { refKey: u.refKey, start: u.otherStart, end: u.otherEnd, role: u.role };
-    if (coarse) {
-      block.coarse = true;
-      block.scope = scopeLabel(kinds[n]);
-    }
-    if (u.otherEnd > end) Object.assign(block, { truncated: true, continueBookId: u.otherBookId, continueLine: end + 1 });
+    const block = blockOf(u, coarse, end, kind);
     blocks.push({ bookId: u.otherBookId, ...block });
     for (const r of rows) {
       const k = r.book_id + ':' + r.line;
@@ -537,7 +577,7 @@ async function fetchLinkedEntries(db, bookId, line, opts) {
       // `direct`: an Otzaria link file also points at exactly this paragraph.
       out.push({ ...r, link_type: u.role === 'base' ? u.link_type || 'commentary' : 'source', block, direct: explicit.has(k) });
     }
-  });
+  }
   for (const r of lineLinks) {
     const k = r.book_id + ':' + r.line;
     if (seen.has(k) || blocks.some((b) => b.bookId === r.book_id && r.line >= b.start && r.line <= b.end)) continue;
@@ -545,6 +585,75 @@ async function fetchLinkedEntries(db, bookId, line, opts) {
     out.push({ ...r, direct: true });
   }
   return out;
+}
+
+/** The `block` of a kept unit's entries (coarse scope, truncation). */
+function blockOf(u, coarse, end, kind) {
+  const block = { refKey: u.refKey, start: u.otherStart, end: u.otherEnd, role: u.role };
+  if (coarse) {
+    block.coarse = true;
+    block.scope = scopeLabel(kind);
+  }
+  if (u.otherEnd > end) Object.assign(block, { truncated: true, continueBookId: u.otherBookId, continueLine: end + 1 });
+  return block;
+}
+
+/**
+ * Header-only groups of a plan's books (no text read yet; needs a plan made with `opts.meta`): `pending: true`,
+ * `entries: []`, the name / folder / link type / rank / block a loaded group of that book will most likely have (the
+ * loaded group is authoritative: a book whose block turns out empty has no group at all). `except`: book ids already
+ * loaded (skipped).
+ */
+function pendingGroups(plan, except) {
+  const out = [];
+  if (!plan || !plan.meta) return out;
+  for (const id of plan.ids) {
+    if (except && except.has(id)) continue;
+    const m = plan.meta.get(id);
+    if (!m) continue; // a missing book has nothing to show
+    let linkType;
+    let rank = Infinity;
+    let block = null;
+    for (const k of plan.kept) {
+      if (k.u.otherBookId !== id) continue;
+      const t = k.u.role === 'base' ? k.u.link_type || 'commentary' : 'source';
+      if (linkType === undefined) linkType = t;
+      rank = Math.min(rank, typeRank(t));
+      if (!block) {
+        const { refKey, start, end, coarse, scope, truncated, continueBookId, continueLine } = blockOf(k.u, k.coarse, k.end, k.kind);
+        block = { refKey, start, end };
+        if (coarse) Object.assign(block, { coarse, scope });
+        if (truncated) Object.assign(block, { truncated, continueBookId, continueLine });
+      }
+    }
+    for (const r of plan.loose) {
+      if (r.book_id !== id) continue;
+      if (linkType === undefined) linkType = r.link_type;
+      rank = Math.min(rank, typeRank(r.link_type));
+    }
+    out.push({ bookId: id, bookTitle: m.book_title, name: commentatorName(m.book_title), categoryPath: m.category_path || null, linkType: linkType || null, rank, entries: [], block, pending: true });
+  }
+  return out;
+}
+
+/**
+ * Every entry linked to one paragraph, with the linked paragraph's text and book:
+ *  - the aligned blocks (all paragraphs of the unit, `block` set), at most MAX_BLOCK_LINES lines each: a longer block
+ *    carries `block.truncated` + `continueBookId` / `continueLine` (the drawer's "המשך בספר");
+ *  - a COARSE block (its base range holds more than one body paragraph: a chapter / siman / amud) is marked `block.coarse` with
+ *    `block.scope` ("ברמת הפרק" ...). When the same commentary also has line-exact `links` rows for this paragraph,
+ *    those exact lines are shown INSTEAD of its coarse block (exact links win);
+ *  - then the explicit line links that are not already inside a (kept) block of the same book, once each.
+ *
+ * Batched: a constant number of statements per installed database (link rows, units, coarse checks, block texts,
+ * explicit-link texts), independent of how many commentators a paragraph has. `opts.isStale()` (optional) is checked
+ * between the steps: a load the drawer no longer wants rejects with a StaleLoadError (isStaleError) instead of
+ * queueing more SQLite work. = planLinkedEntries + loadPlanEntries of every book (the drawer loads the books
+ * progressively instead: shared/commentaryLoad.js).
+ */
+async function fetchLinkedEntries(db, bookId, line, opts) {
+  const plan = await planLinkedEntries(db, bookId, line, opts && opts.meta ? { ...opts, meta: false } : opts);
+  return loadPlanEntries(db, plan, null, opts);
 }
 
 /** Display order of link types: commentaries first, then translations, then the rest; parallel works last. */
@@ -567,9 +676,10 @@ function commentatorName(title) {
  * commentaries before translations before cross-references, then in library order.
  * A group built from an aligned unit carries `block` ({ refKey, start, end }): the
  * whole range to open / highlight in the commentary book. The drawer re-orders groups by
- * commentator priority (shared/commentaryRank.js).
+ * commentator priority (shared/commentaryRank.js). `pending` (optional, pendingGroups): header-only groups of books
+ * not loaded yet, merged in (a loaded group of the same book wins).
  */
-function groupLinkedEntries(entries) {
+function groupLinkedEntries(entries, pending) {
   const groups = new Map();
   for (const e of entries) {
     let g = groups.get(e.book_id);
@@ -597,6 +707,8 @@ function groupLinkedEntries(entries) {
   }
   const out = [...groups.values()];
   for (const g of out) g.entries.sort((a, b) => a.line - b.line);
+  // Progressive drawer: header-only groups of books whose text is not loaded yet take their place in the same order.
+  if (pending) for (const p of pending) if (!groups.has(p.bookId)) out.push(p);
   out.sort((a, b) => a.rank - b.rank || a.bookId - b.bookId);
   return dedupeCommentaryGroups(out);
 }
@@ -710,4 +822,4 @@ function mergeParallelGroups(groups, parallels) {
   return [...(groups || []).filter((g) => !ids.has(g.bookId)), ...(parallels || [])];
 }
 
-module.exports = { MAX_BLOCK_LINES, StaleLoadError, isStaleError, scopeLabel, parallelGroups, mergeParallelGroups, fetchUnitLinks, fetchLinkCounts, attachLinkCounts, fetchLinkedEntries, commentatorName, groupLinkedEntries, dedupeCommentaryGroups, clearRefCache };
+module.exports = { MAX_BLOCK_LINES, StaleLoadError, isStaleError, checkpoint, scopeLabel, parallelGroups, mergeParallelGroups, fetchUnitLinks, fetchLinkCounts, attachLinkCounts, fetchLinkedEntries, planLinkedEntries, loadPlanEntries, pendingGroups, commentatorName, groupLinkedEntries, dedupeCommentaryGroups, clearRefCache };

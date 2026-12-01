@@ -5,10 +5,12 @@
  *
  *  - TOC: the built tree (+ the grouped topics view) of the last books whose table of contents was opened, so
  *    re-opening the drawer, switching tabs and coming back is instant (no spinner, no tree rebuild).
- *  - Commentary: the linked entries + parallel works of the last paragraphs shown in the drawer, so stepping
- *    ‹ / › back, closing and reopening, or follow mode returning to a paragraph is instant.
+ *  - Commentary: the progressive loads (shared/commentaryLoad.js) of the last paragraphs shown in the drawer and
+ *    their ‹ › neighbours, so stepping back, closing and reopening, or follow mode returning to a paragraph is
+ *    instant (a load paused by stepping away resumes where it stopped).
  */
+import { createCommentaryLoadCache } from '../../shared/commentaryLoad';
 import { createQueryCache } from '../../shared/queryCache';
 
 export const tocCache = createQueryCache<unknown>({ maxEntries: 24 });
-export const commentaryCache = createQueryCache<unknown>({ maxEntries: 48 });
+export const commentaryLoads = createCommentaryLoadCache({ maxEntries: 48 });

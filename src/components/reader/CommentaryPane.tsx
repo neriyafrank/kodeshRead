@@ -35,9 +35,10 @@
  * - ‹ / › step to the previous / next paragraph with commentaries (the text follows).
  * - The link toggle makes the drawer follow the reading line while scrolling.
  */
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
+  FlatList,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -49,16 +50,18 @@ import {
 } from 'react-native';
 
 import { formatCopy } from '../../../shared/copyFormat';
-import { fetchLinkedEntries, groupLinkedEntries, isStaleError, mergeParallelGroups, parallelGroups, type CommentaryGroup, type LinkedEntry } from '../../../shared/commentary';
+import type { CommentaryGroup, LinkedEntry } from '../../../shared/commentary';
+import { createCommentaryLoad, type CommentaryLoad, type CommentarySnapshot } from '../../../shared/commentaryLoad';
 import { defaultExpandedKeys, filterCommentaries, kindCounts, rankCommentaries, scopeSelection, selectCommentaries, type Ranked } from '../../../shared/commentaryRank';
-import { findParallels, type ParallelResult } from '../../../shared/parallelWorks';
+import { findParallels } from '../../../shared/parallelWorks';
 import { prepareDisplayText } from '../../../shared/reader';
 import type { LibraryDb } from '../../../shared/sources';
 import { lineHeightPx } from '../../../shared/typography';
 import { useLibrary } from '../../db/LibraryContext';
 import { readerFont } from '../../fonts';
-import { alignRight, inputAlignRight, nativeDir, setWebDir } from '../../lib/direction';
-import { commentaryCache } from '../../services/readerCaches';
+import { alignRight, inputAlignRight, scrollToRtlStart, setWebDir } from '../../lib/direction';
+import { runAfterRender } from '../../lib/perf';
+import { commentaryLoads } from '../../services/readerCaches';
 import { useCommentaryPrefs } from '../../state/commentaryStore';
 import { COMMENTARY_RATIO, useSettings } from '../../state/settingsStore';
 import { radius, spacing, useAppTheme, type Palette } from '../../theme';
@@ -68,21 +71,78 @@ import { SlidersIcon } from '../Icons';
 import { RichText } from '../RichText';
 
 type RankedGroup = Ranked<CommentaryGroup>;
-type CommentaryData = { key: string; bookId: number; groups: CommentaryGroup[]; coordinate: string | null };
+type ListRow = { kind: 'section' } | { kind: 'card'; g: RankedGroup };
+
+/** Cards whose text the first frame reads: the top of the drawer (an open card usually fills the visible area). */
+const FIRST_FRAME_BOOKS = 2;
+/** Chips mounted on the drawer's first frame (about one screen width); the rest are added after it painted. */
+const FIRST_FRAME_CHIPS = 12;
 
 /**
- * Loads one paragraph's drawer data (linked entries + parallel works -> groups). `isStale()`: the drawer no longer
- * wants this paragraph (the reader stepped on): the lookup stops at its next statement (shared/commentary.js).
+ * Resolves once the frame that is being rendered has painted (phase 2 of a load never competes with it).
+ * e2e: `globalThis.__KODESHREAD_COMMENTARY_DELAY_MS__` holds phase 2 back that long (the first frame can be inspected).
  */
-function loadParagraph(adapter: LibraryDb, bookId: number, line: number, isStale: () => boolean) {
-  return async (): Promise<CommentaryData> => {
-    const [entries, par] = await Promise.all([
-      fetchLinkedEntries(adapter, bookId, line, { isStale }),
-      // Parallel works (shared/parallelWorks.js): resolved from the TOCs; never blocks the commentaries.
-      findParallels(adapter, bookId, line).catch((): ParallelResult | null => null),
-    ]);
-    return { key: `${bookId}:${line}`, bookId, groups: mergeParallelGroups(groupLinkedEntries(entries), parallelGroups(par)), coordinate: par?.coordinate?.label ?? null };
-  };
+const afterFrame = () =>
+  new Promise<void>((resolve) =>
+    runAfterRender(() => {
+      const hold = (globalThis as { __KODESHREAD_COMMENTARY_DELAY_MS__?: number }).__KODESHREAD_COMMENTARY_DELAY_MS__;
+      if (hold && hold > 0) setTimeout(resolve, hold);
+      else resolve();
+    }),
+  );
+
+interface FramePrefs {
+  bookId: number;
+  bookTitle?: string;
+  pinned: string[];
+  selection: string[];
+  expanded: Record<string, boolean>;
+}
+
+/**
+ * One drawer's load bookkeeping, outside React state (read by the loads while they run, never during render): which
+ * paragraphs are still wanted (the shown one + its ‹ › neighbours; any other load pauses at its next statement) and the
+ * drawer state a new paragraph's first frame depends on.
+ */
+class DrawerLoads {
+  private live = new Set<string>();
+  constructor(private prefs: FramePrefs) {}
+  setLive(keys: string[]) {
+    this.live = new Set(keys);
+  }
+  setPrefs(prefs: FramePrefs) {
+    this.prefs = prefs;
+  }
+  /** The (cached, per library generation) progressive load of one paragraph. */
+  session(adapter: LibraryDb, bookId: number, line: number): CommentaryLoad {
+    const k = `${bookId}:${line}`;
+    return commentaryLoads.ensure(adapter, k, () =>
+      createCommentaryLoad(adapter, bookId, line, {
+        isStale: () => !this.live.has(k),
+        // Parallel works (shared/parallelWorks.js): resolved from the TOCs, after the commentaries' first frame.
+        parallels: () => findParallels(adapter, bookId, line),
+        prioritize: (skeleton) => firstFramePriority(skeleton, this.prefs),
+        parallelsFirst: () => this.prefs.selection.some((x) => x.startsWith('parallel:')),
+        yieldFn: afterFrame,
+      }),
+    );
+  }
+}
+
+/**
+ * Which books' text a paragraph's FIRST frame needs (shared/commentaryLoad.js phase 1): the active chip selection, else
+ * the cards that will be open at the top of the drawer (⭐ pins + the default top cards, the user's own open / close
+ * choices), at most FIRST_FRAME_BOOKS; the rest (collapsed cards, off-screen ones, parallels) loads after that frame.
+ * Rank order is the background order too.
+ */
+function firstFramePriority(skeleton: CommentaryGroup[], p: FramePrefs) {
+  const ranked = rankCommentaries(skeleton, { pinned: p.pinned, context: { title: p.bookTitle } });
+  const order = ranked.map((g) => g.bookId);
+  const chosen = p.selection.length ? selectCommentaries(ranked, p.selection) : [];
+  if (chosen.length) return { first: chosen.map((g) => g.bookId), order };
+  const open = defaultExpandedKeys(ranked);
+  const first = ranked.filter((g) => p.expanded[g.key] ?? open.has(g.key)).slice(0, FIRST_FRAME_BOOKS);
+  return { first: first.map((g) => g.bookId), order };
 }
 
 /** Prepared HTML of an entry per vocalization setting (entries are cached objects: ‹ › back never re-prepares). */
@@ -97,6 +157,7 @@ function entryHtml(e: LinkedEntry, showNikkud: boolean, showCantillation: boolea
 }
 
 const GRABBER_HEIGHT = 12;
+const rowKey = (r: ListRow) => (r.kind === 'section' ? 'parallel-section' : String(r.g.bookId));
 
 /** Committed drawer height for a reader area (the text area above is shrunk by this). */
 export function commentaryPaneHeight(areaHeight: number, ratio: number): number {
@@ -153,78 +214,70 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
   const rescope = useCommentaryPrefs((x) => x.rescope);
 
   // --- data --------------------------------------------------------------------
-  // Cached per library generation (src/services/readerCaches.ts): stepping back to a paragraph, or reopening the
-  // drawer on it, renders at once; a paragraph being loaded twice (rapid taps / follow mode) shares one read.
+  // Progressive, viewport-first loads (shared/commentaryLoad.js), cached per library generation
+  // (src/services/readerCaches.ts): the first frame reads which commentators there are (chip bar, counts, every card
+  // header) + the text of the top open cards only; collapsed / off-screen cards and the parallel works follow after
+  // that frame painted. Stepping back to a paragraph, or reopening the drawer on it, renders at once.
   const key = `${bookId}:${line}`;
-  const [loaded, setLoaded] = useState<CommentaryData | null>(null);
-  const [failure, setFailure] = useState<{ key: string; message: string } | null>(null);
-  // A cached paragraph renders straight from the cache (no effect round trip); otherwise the last loaded one stays
-  // on screen, dimmed, until the new one arrives.
-  const data = (commentaryCache.peek(adapter, key) as CommentaryData | undefined) ?? loaded;
-  const error = failure?.key === key ? failure.message : null;
   // Paragraphs the drawer still wants: the shown one + its ‹ › neighbours. A load of any other paragraph (rapid
-  // stepping) is abandoned at its next SQL statement instead of delaying the paragraph the user is on now.
+  // stepping) pauses at its next SQL statement instead of delaying the paragraph the user is on now (and resumes
+  // where it stopped if the user steps back).
   const neighbourKeys = (prefetchLines ?? []).filter((l) => l !== line).map((l) => `${bookId}:${l}`);
   const neighbourSig = neighbourKeys.join(',');
-  const live = useRef(new Set<string>());
+  const [loads] = useState(() => new DrawerLoads({ bookId, bookTitle, pinned, selection: storedSelection, expanded: expandedOverrides }));
   useEffect(() => {
-    live.current = new Set([key, ...(neighbourSig ? neighbourSig.split(',') : [])]);
-  }, [key, neighbourSig]);
+    loads.setPrefs({ bookId, bookTitle, pinned, selection: storedSelection, expanded: expandedOverrides });
+  });
+  useEffect(() => {
+    loads.setLive([key, ...(neighbourSig ? neighbourSig.split(',') : [])]);
+  }, [loads, key, neighbourSig]);
   useEffect(
-    () => () => {
-      live.current = new Set(); // closed: nothing in flight is wanted any more
-    },
-    [],
+    () => () => loads.setLive([]), // closed: nothing in flight is wanted any more
+    [loads],
   );
+  const session = useMemo(() => loads.session(adapter, bookId, line), [loads, adapter, bookId, line]);
+  const snap = useSyncExternalStore(session.subscribe, session.snapshot, session.snapshot);
   useEffect(() => {
-    if (commentaryCache.peek(adapter, key)) return;
-    let alive = true;
-    const run = () =>
-      commentaryCache.get(adapter, key, loadParagraph(adapter, bookId, line, () => !live.current.has(key))).then(
-        // Only the paragraph still shown: a slower read of an earlier paragraph never replaces it.
-        (next) => alive && setLoaded(next as CommentaryData),
-        (e: unknown) => {
-          if (!alive) return;
-          // Abandoned while it was not wanted, and wanted again now (‹ › back and forth): load it afresh.
-          if (isStaleError(e)) return void (live.current.has(key) && run());
-          setFailure({ key, message: e instanceof Error ? e.message : String(e) });
-        },
-      );
-    run();
-    return () => {
-      alive = false;
-    };
-  }, [adapter, bookId, line, key]);
+    void session.start(); // a paused load (stepped away and back) resumes where it stopped
+  }, [session]);
+  // Until this paragraph's first frame is ready, the last shown one stays on screen, dimmed (state kept from an earlier
+  // render: React's "store information from previous renders" pattern).
+  const [lastReady, setLastReady] = useState<CommentarySnapshot | null>(null);
+  if (snap.ready && lastReady !== snap) setLastReady(snap);
+  const data = snap.ready ? snap : lastReady;
+  const error = snap.status === 'failed' ? (snap.error instanceof Error ? snap.error.message : String(snap.error)) : null;
   const loading = data?.key !== key;
+  const complete = !loading && !!data?.complete;
   const groups = data?.groups;
-  // Once this paragraph is shown, its ‹ › neighbours load in the background (one at a time): the next step is instant.
+  // Once this paragraph is complete, its ‹ › neighbours load in the background (one at a time): the next step is instant.
   useEffect(() => {
-    if (loading || !neighbourSig) return;
+    if (!complete || !neighbourSig) return;
     let alive = true;
     void (async () => {
       for (const k of neighbourSig.split(',')) {
         if (!alive) return;
-        if (commentaryCache.has(adapter, k)) continue;
-        const l = Number(k.slice(k.indexOf(':') + 1));
-        await commentaryCache.get(adapter, k, loadParagraph(adapter, bookId, l, () => !live.current.has(k))).catch(() => undefined);
+        await loads.session(adapter, bookId, Number(k.slice(k.indexOf(':') + 1))).start();
       }
     })();
     return () => {
       alive = false;
     };
-  }, [adapter, bookId, loading, neighbourSig]);
+  }, [complete, neighbourSig, loads, adapter, bookId]);
 
   // --- priority, filter, expansion ------------------------------------------------
   const ranked = useMemo(() => rankCommentaries(groups ?? [], { pinned, context: { title: bookTitle } }), [groups, pinned, bookTitle]);
   const [query, setQuery] = useState('');
   // Chip-bar selection: sticky across the verses of one book; on another book only the commentators that exist there
   // are kept, none = הכל (shared/commentaryRank.js scopeSelection, decided on the first paragraph shown in that book).
+  // Decided once every key is known: the first frame already knows every commentator; a selected parallel work is
+  // read in that frame too (parallelsFirst), otherwise the parallels need not be known.
+  const keysKnown = !!data && !loading && (data.parallelsLoaded || !storedSelection.some((k) => k.startsWith('parallel:')));
   const scoped = useMemo(
     () =>
-      data && data.bookId === bookId && !loading
+      data && data.bookId === bookId && keysKnown
         ? scopeSelection({ selection: storedSelection, bookId: selectionBookId }, bookId, ranked.map((g) => g.key))
         : { selection: storedSelection, bookId: selectionBookId, changed: false },
-    [data, bookId, loading, storedSelection, selectionBookId, ranked],
+    [data, bookId, keysKnown, storedSelection, selectionBookId, ranked],
   );
   const selection = scoped.selection;
   useEffect(() => {
@@ -254,6 +307,16 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
   // Chosen commentators read open, stacked one after another; הכל keeps the smart default.
   const isExpanded = (g: RankedGroup) => expandedOverrides[g.key] ?? (selecting || defaults.has(g.key));
   const allExpanded = visible.length > 0 && visible.every(isExpanded);
+  // Cards the USER opened whose text is not read yet (a card header tapped, a chip picked, a name filter): read them
+  // now, ahead of the background queue (the card shows a small spinner meanwhile, never an empty state). Cards open by
+  // default come first in the background order anyway (right after the first frame).
+  const openPending = visible
+    .filter((g) => g.pending && (selecting || !!query.trim() || expandedOverrides[g.key] === true) && (focusMode || isExpanded(g)))
+    .map((g) => g.bookId)
+    .join(',');
+  useEffect(() => {
+    if (openPending) void session.want(openPending.split(',').map(Number));
+  }, [openPending, session]);
   const toggleAll = () => setExpanded(Object.fromEntries(visible.map((g) => [g.key, !allExpanded])));
   const filtering = !!query.trim();
   const showTools = ranked.length >= TOOLS_MIN_GROUPS || !!query;
@@ -268,6 +331,8 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
   const panelOn = toolsOpen;
   const [helpOpen, setHelpOpen] = useState(false);
   const onChip = (g: RankedGroup, gesture: 'tap' | 'longpress') => {
+    // Not read yet (an off-screen commentator): read it now, ahead of the background queue.
+    if (g.pending) void session.want([g.bookId]);
     setAllHere(null);
     selectChip(g.key, gesture, bookId);
     setExpanded({ [g.key]: true });
@@ -284,16 +349,35 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
   };
 
   // --- scrolling ---------------------------------------------------------------------
-  const scrollRef = useRef<ScrollViewInstance>(null);
+  const listRef = useRef<FlatList<ListRow>>(null);
   // Back to the top of the list whenever the drawer moves to another paragraph or selection.
   useEffect(() => {
-    scrollRef.current?.scrollTo({ y: 0, animated: false });
+    listRef.current?.scrollToOffset({ offset: 0, animated: false });
   }, [key, selection]);
 
-  // Chip bar: LTR strip with reversed items, so the first (top-priority) chip sits at the right
-  // edge on every platform; kept scrolled to that edge.
+  // Chip bar: a horizontal strip in the app's own RTL direction, chips in priority order, so הכל + the top
+  // commentator sit at the right (start) edge and a longer / shorter list of the next paragraph only changes the LEFT
+  // end. (It used to be an LTR strip with reversed chips kept at its END by `scrollToEnd` on every content-size
+  // change: on Android / Fabric that command can run before the shrunken chip row is mounted, and HorizontalScrollView
+  // never clamps scrollX when only its content shrinks, so a shorter list kept the old offset: a blank gap right of
+  // הכל, chips clipped on the left.) Back to the start on every paragraph (lib/direction scrollToRtlStart).
   const pillsRef = useRef<ScrollViewInstance | null>(null);
-  const [pillsWidth, setPillsWidth] = useState(0);
+  useEffect(() => {
+    scrollToRtlStart(pillsRef.current);
+  }, [key]);
+  // First frame of the drawer: only the chips about one screen wide are mounted; the rest join after it painted
+  // (at the left end: nothing visible moves).
+  const [allChips, setAllChips] = useState(false);
+  const manyChips = ranked.length > FIRST_FRAME_CHIPS;
+  useEffect(() => {
+    if (allChips || !manyChips) return;
+    let alive = true;
+    runAfterRender(() => alive && setAllChips(true));
+    return () => {
+      alive = false;
+    };
+  }, [allChips, manyChips]);
+  const chips = allChips ? ranked : ranked.slice(0, FIRST_FRAME_CHIPS);
 
   // --- resizing ------------------------------------------------------------------
   const [dragHeight, setDragHeight] = useState<number | null>(null);
@@ -413,6 +497,18 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
     </Pressable>
   );
 
+  // Rows of the virtualized card list: the parallel works get their own section header before the first of them.
+  const rows = useMemo(() => {
+    const out: ListRow[] = [];
+    visible.forEach((g, i) => {
+      if (g.isParallel && !focusMode && (i === 0 || !visible[i - 1].isParallel)) out.push({ kind: 'section' });
+      out.push({ kind: 'card', g });
+    });
+    return out;
+  }, [visible, focusMode]);
+  // Cells re-render with the pane (expansion, copy marks, typography): only the mounted ones exist.
+  const renderTick = {};
+
   // `focus`: one commentator isolated in the chip bar -> no card chrome and no repeated name;
   // just a slim location + actions row above the text.
   const renderCard = (g: RankedGroup, focus: boolean) => {
@@ -436,7 +532,7 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
               </>
             ) : (
               <Text style={s.focusLabel} numberOfLines={1}>
-                {g.entries.length} קטעים
+                {g.pending ? '…' : `${g.entries.length} קטעים`}
               </Text>
             )}
             {pinButton(g)}
@@ -450,7 +546,7 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
               accessibilityRole="button"
               aria-expanded={open}
               accessibilityState={{ expanded: open }}
-              accessibilityLabel={par ? `${g.displayName}, ספר מקביל, ${label}` : g.kind === 'targum' || g.isSource ? `${g.displayName}, ${g.tier}, ${g.entries.length}` : `${g.displayName}, ${g.entries.length}`}
+              accessibilityLabel={par ? `${g.displayName}, ספר מקביל, ${label}` : [g.displayName, g.kind === 'targum' || g.isSource ? g.tier : null, g.pending ? null : g.entries.length].filter((x) => x != null).join(', ')}
               testID={par ? 'parallel-group-header' : 'commentary-group-header'}
             >
               <Text style={s.chevron}>{open ? '⌄' : '‹'}</Text>
@@ -472,13 +568,16 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
                 <View style={{ flex: 1 }} />
               )}
               {par ? null : scopeBadge(g)}
-              {par ? null : <Text style={s.groupCount}>{g.entries.length}</Text>}
+              {par || g.pending ? null : <Text style={s.groupCount}>{g.entries.length}</Text>}
             </Pressable>
             {pinButton(g)}
             {openButton(g)}
           </View>
         )}
-        {open
+        {open && g.pending ? (
+          // Read right after the first frame (or at once, when opened / picked): a small spinner, never an empty card.
+          <ActivityIndicator style={s.cardLoading} size="small" color={c.accent} testID="commentary-card-loading" />
+        ) : open
           ? g.entries.map((e) => (
               <Pressable
                 key={`${e.book_id}:${e.line}`}
@@ -576,21 +675,33 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
         <ScrollView
           ref={(n) => {
             pillsRef.current = n;
-            setWebDir(n, 'ltr');
+            setWebDir(n, 'rtl');
           }}
           horizontal
           showsHorizontalScrollIndicator={false}
-          style={[s.pillsScroll, nativeDir('ltr')]}
-          contentContainerStyle={[s.pills, nativeDir('ltr'), { minWidth: pillsWidth }]}
-          onLayout={(e) => setPillsWidth(Math.round(e.nativeEvent.layout.width))}
-          onContentSizeChange={() => pillsRef.current?.scrollToEnd({ animated: false })}
+          style={s.pillsScroll}
+          contentContainerStyle={s.pills}
           keyboardShouldPersistTaps="handled"
           testID="commentary-chipbar"
         >
-          {ranked
-            .slice()
-            .reverse()
-            .map((g) => {
+          <Pressable
+            key="all"
+            onPress={() => {
+              setAllHere(null);
+              clearSelection();
+              setPanel('auto');
+            }}
+            style={[s.pill, s.pillCore, !selection.length && s.pillOn]}
+            accessibilityRole="button"
+            aria-pressed={!selection.length}
+            accessibilityState={{ selected: !selection.length }}
+            testID="commentary-chip-all"
+          >
+            <Text style={[s.pillText, s.pillTextCore, !selection.length && s.pillTextOn]} numberOfLines={1}>
+              הכל
+            </Text>
+          </Pressable>
+          {chips.map((g) => {
               const on = selection.includes(g.key);
               const par = !!g.isParallel;
               return (
@@ -613,26 +724,7 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
                   </Text>
                 </Pressable>
               );
-            })
-            .concat(
-              <Pressable
-                key="all"
-                onPress={() => {
-                  setAllHere(null);
-                  clearSelection();
-                  setPanel('auto');
-                }}
-                style={[s.pill, s.pillCore, !selection.length && s.pillOn]}
-                accessibilityRole="button"
-                aria-pressed={!selection.length}
-                accessibilityState={{ selected: !selection.length }}
-                testID="commentary-chip-all"
-              >
-                <Text style={[s.pillText, s.pillTextCore, !selection.length && s.pillTextOn]} numberOfLines={1}>
-                  הכל
-                </Text>
-              </Pressable>,
-            )}
+            })}
         </ScrollView>
         <Pressable
           onPress={() => setHelpOpen((v) => !v)}
@@ -718,8 +810,9 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
 
       {error ? (
         <Text style={s.message}>{error}</Text>
-      ) : loading && !data ? (
-        <ActivityIndicator style={{ marginTop: spacing.lg }} color={c.accent} />
+      ) : (loading && !data) || (!visible.length && !complete) ? (
+        // Nothing to show YET (first frame, or a filter whose commentators are still being read): never an empty state.
+        <ActivityIndicator style={{ marginTop: spacing.lg }} color={c.accent} testID="commentary-loading" />
       ) : !ranked.length ? (
         <Text style={s.message}>אין מפרשים לפסקה זו</Text>
       ) : !visible.length ? (
@@ -768,28 +861,36 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
             <Text style={s.linkText}>חזרה לסינון</Text>
           </Pressable>
         ) : null}
-        <ScrollView
-          ref={scrollRef}
+        {/* Virtualized: only the cards around the visible area are mounted (a busy verse has 60-90 commentators);
+            the rest mount in small batches after the first frame / while scrolling. */}
+        <FlatList
+          ref={listRef}
+          data={rows}
+          keyExtractor={rowKey}
+          renderItem={({ item }) =>
+            item.kind === 'section' ? (
+              // Parallel works are independent books, not commentators: their own labelled section.
+              <View style={s.sectionRow} testID="parallel-section">
+                <Text style={s.sectionTitle} numberOfLines={1}>
+                  {`⇄ מקבילים${data?.coordinate ? ' · ' + data.coordinate : ''}`}
+                </Text>
+                {hasOwn ? <Text style={s.sectionHint}>ספרים עצמאיים</Text> : null}
+              </View>
+            ) : (
+              renderCard(item.g, focusMode)
+            )
+          }
+          extraData={renderTick}
+          initialNumToRender={4}
+          maxToRenderPerBatch={4}
+          updateCellsBatchingPeriod={40}
+          windowSize={9}
+          removeClippedSubviews={false}
           style={{ flex: 1, opacity: loading ? 0.5 : 1 }}
           contentContainerStyle={s.scroll}
           keyboardShouldPersistTaps="handled"
           testID="commentary-list"
-        >
-          {visible.map((g, i) => (
-            <Fragment key={g.bookId}>
-              {g.isParallel && !focusMode && (i === 0 || !visible[i - 1].isParallel) ? (
-                // Parallel works are independent books, not commentators: their own labelled section.
-                <View style={s.sectionRow} testID="parallel-section">
-                  <Text style={s.sectionTitle} numberOfLines={1}>
-                    {`⇄ מקבילים${data?.coordinate ? ' · ' + data.coordinate : ''}`}
-                  </Text>
-                  {hasOwn ? <Text style={s.sectionHint}>ספרים עצמאיים</Text> : null}
-                </View>
-              ) : null}
-              {renderCard(g, focusMode)}
-            </Fragment>
-          ))}
-        </ScrollView>
+        />
         </>
       )}
       {copyToast.toast}
@@ -912,7 +1013,8 @@ const createStyles = (c: Palette) =>
     overrideText: { flex: 1, fontSize: 12, color: c.text, ...alignRight },
     hintText: { fontSize: 12, color: c.text, ...alignRight },
     pillsScroll: { flexGrow: 1, flexShrink: 1, backgroundColor: c.surface },
-    pills: { gap: spacing.xs, paddingHorizontal: spacing.sm, paddingVertical: 3, alignItems: 'center', justifyContent: 'flex-end', flexDirection: 'row' },
+    // RTL row (the app's direction): flex-start = the right edge; flexGrow fills a short row in the same layout pass.
+    pills: { flexGrow: 1, gap: spacing.xs, paddingHorizontal: spacing.sm, paddingVertical: 3, alignItems: 'center', justifyContent: 'flex-start', flexDirection: 'row' },
     pill: {
       height: 28,
       maxWidth: 150,
@@ -940,6 +1042,7 @@ const createStyles = (c: Palette) =>
     cardHeader: { flexDirection: 'row', alignItems: 'center', backgroundColor: c.surfaceMuted, height: 34, paddingEnd: spacing.xs, gap: 2 },
     cardFocus: { backgroundColor: c.surface },
     cardParallel: { borderStyle: 'dashed', borderColor: c.accent },
+    cardLoading: { marginVertical: spacing.sm },
     sectionRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, height: 22, paddingHorizontal: spacing.sm, marginTop: spacing.xs },
     sectionTitle: { flex: 1, fontSize: 12, fontWeight: '700', color: c.accent, ...alignRight },
     sectionHint: { fontSize: 11, color: c.textMuted },

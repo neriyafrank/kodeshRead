@@ -753,6 +753,101 @@ try {
     await page.waitForFunction(() => document.querySelector('[data-testid="scope-button"]').innerText.includes('כל הספרייה'));
     step('scope picker: הספר הפתוח + מפרשיו (9 books) -> badge "נבחרו 9 ספרים" + נקה');
 
+    // --- chip bar alignment across paragraphs (RTL start edge, no blank gap right of הכל) --------------------------
+    // Geometry of the strip: הכל must be the right-most chip, flush with the strip's right padding (8px), on open and
+    // after every step, whatever the number of chips (8 -> 7 -> 8 here) and wherever the user had swiped the strip.
+    const chipAlign = () =>
+      page.evaluate(() => {
+        const bar = document.querySelector('[data-testid="commentary-chipbar"]');
+        const all = document.querySelector('[data-testid="commentary-chip-all"]');
+        const br = bar.getBoundingClientRect();
+        const ar = all.getBoundingClientRect();
+        const chips = [...bar.querySelectorAll('[data-testid^="commentary-chip"]')].map((e) => e.getBoundingClientRect());
+        return {
+          n: chips.length,
+          gap: br.right - ar.right,
+          rightMost: Math.max(...chips.map((r) => r.right)),
+          allRight: ar.right,
+          scrollLeft: bar.scrollLeft,
+          overflow: bar.scrollWidth > bar.clientWidth + 1,
+        };
+      });
+    const assertFlush = async (label) => {
+      const a = await chipAlign();
+      assert.ok(Math.abs(a.rightMost - a.allRight) < 0.5, `${label}: הכל is the right-most chip (${JSON.stringify(a)})`);
+      assert.ok(a.gap >= 0 && a.gap <= 9, `${label}: הכל flush with the right edge, no blank gap (${a.gap}px)`);
+      assert.ok(Math.abs(a.scrollLeft) < 1, `${label}: strip at its start (scrollLeft ${a.scrollLeft})`);
+      return a;
+    };
+    const chipCount = (n) => page.waitForFunction((k) => document.querySelectorAll('[data-testid="commentary-chipbar"] [data-testid^="commentary-chip"]').length === k, n, { timeout: 10000 });
+    await page.evaluate(() => localStorage.removeItem('kodeshread.commentary'));
+    await openBereshit();
+    await tid('para-7').last().click();
+    await chipCount(9); // הכל + 8 commentators
+    const at7 = await assertFlush('open on פסוק ה (8 commentators)');
+    assert.ok(at7.overflow, 'the 9 chips overflow the 400px strip (the case that used to drift)');
+    // Swipe the strip to its far (left) end and scroll the cards down, then step to a verse with ONE commentator less.
+    const swipe = () =>
+      page.evaluate(() => {
+        const bar = document.querySelector('[data-testid="commentary-chipbar"]');
+        bar.scrollLeft = -bar.scrollWidth;
+        const list = document.querySelector('[data-testid="commentary-list"]');
+        list.scrollTop = 10000;
+        return { chips: bar.scrollLeft, list: list.scrollTop };
+      });
+    const swiped = await swipe();
+    assert.ok(swiped.chips < -20, `the strip was swiped away from its start (${swiped.chips})`);
+    await tid('commentary-next').click();
+    await chipCount(8); // הכל + 7
+    await page.waitForTimeout(150);
+    await assertFlush('stepped › to 7 commentators');
+    assert.strictEqual(await page.evaluate(() => document.querySelector('[data-testid="commentary-list"]').scrollTop), 0, 'the card list is back at y = 0 after the step');
+    await swipe();
+    await tid('commentary-prev').click();
+    await chipCount(9);
+    await page.waitForTimeout(150);
+    await assertFlush('stepped ‹ back to 8 commentators');
+    assert.deepStrictEqual(await chipTexts(), ['הכל', ...PRIORITY], 'same chips, same order after the round trip');
+    await shot('6b-chipbar-after-steps');
+    step('chip bar: הכל stays flush at the right (RTL start) edge on every ‹ › step (9 -> 8 -> 9 chips, swiped strip reset), card list back at the top');
+
+    // --- progressive first frame (shared/commentaryLoad.js): phase 2 held back 2.5 s by the e2e hook ----------------
+    await page.evaluate(() => localStorage.removeItem('kodeshread.commentary'));
+    await page.goto(BASE + '/', { timeout: 180000 });
+    await tid('quick-jump-input').last().waitFor({ timeout: 180000 });
+    await page.evaluate(() => (globalThis.__KODESHREAD_COMMENTARY_DELAY_MS__ = 2500));
+    await tid('quick-jump-input').last().fill('בראשית א');
+    await page.locator('[data-testid="quick-jump-result"]', { hasText: 'בראשית' }).last().click();
+    await tid('para-3').last().waitFor({ timeout: 20000 });
+    const t0 = Date.now();
+    await tid('para-3').last().click();
+    // First frame: every commentator is known (title count, chips, card headers), only the top open cards have text.
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid="commentary-group"]').length === 8, null, { timeout: 2000 });
+    assert.ok((await tid('commentary-title').innerText()).includes('מפרשים (8)'), await tid('commentary-title').innerText());
+    assert.deepStrictEqual(await chipTexts(), ['הכל', ...PRIORITY], 'the whole chip bar on the first frame');
+    assert.deepStrictEqual(await expandedFlags(), [true, true, true, false, false, false, false, false], 'same default expansion as a full load');
+    assert.ok((await card('אונקלוס').locator('[data-testid^="commentary-entry"]').count()) > 0, 'card 1 has its text');
+    assert.strictEqual(await card('רש"י').locator('[data-testid^="commentary-entry"]').count(), 2, 'card 2 has its text');
+    assert.strictEqual(await card('רמב"ן').locator('[data-testid="commentary-card-loading"]').count(), 1, 'card 3 (below the first two) loads after the first frame: a small spinner');
+    assert.strictEqual(await tid('commentary-empty').count(), 0, 'never an empty state');
+    assert.ok(!(await tid('commentary-pane').innerText()).includes('אין מפרשים'), 'never "אין מפרשים"');
+    // A commentator that has not been read yet, picked from the chip bar: read at once (ahead of phase 2), no empty state.
+    const tPick = Date.now();
+    await tid('commentary-chip').filter({ hasText: 'גור אריה' }).click();
+    await tid('commentary-focus-row').waitFor({ timeout: 2000 });
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid^="commentary-entry"]').length > 0, null, { timeout: 2000 });
+    const pickMs = Date.now() - tPick;
+    assert.ok((await tid('commentary-list').innerText()).includes('לא היה צריך להתחיל את התורה'), 'גור אריה text shown');
+    assert.ok(Date.now() - t0 < 2500, `picked commentator shown before phase 2 started (${Date.now() - t0} ms after the tap on the verse)`);
+    assert.strictEqual(await tid('commentary-empty').count(), 0, 'no empty state for a not-yet-read commentator');
+    await tid('commentary-chip-all').click();
+    // Phase 2: the rest arrives (card 3 gets its text), the result is the full one.
+    await card('רמב"ן').locator('[data-testid^="commentary-entry"]').first().waitFor({ timeout: 6000 });
+    assert.strictEqual(await tid('commentary-card-loading').count(), 0);
+    assert.deepStrictEqual(await groupNames(), PRIORITY);
+    await page.evaluate(() => (globalThis.__KODESHREAD_COMMENTARY_DELAY_MS__ = 0));
+    step(`progressive drawer: first frame = 8 headers + chips + 2 open cards' text; a picked unread commentator in ${pickMs} ms; the rest after the frame`);
+
     // --- Parallel works (מקבילים): Bavli שבת פרק א <-> משנה שבת פרק א, both directions ------------
     await page.evaluate(() => localStorage.removeItem('kodeshread.commentary'));
     await page.goto(BASE + '/', { timeout: 180000 });

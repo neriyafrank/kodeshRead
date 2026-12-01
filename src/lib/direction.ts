@@ -66,3 +66,18 @@ export const inputAlignRight = { textAlign: 'right', writingDirection: 'rtl' } a
  * its order inside a Hebrew line instead of being reshuffled by the bidi algorithm.
  */
 export const isolateLtr = (text: string) => text.replace(/\d[\d.,]*(?: ?(?:GB|MB|KB|%))?/g, (m) => `\u2066${m}\u2069`);
+
+/**
+ * Horizontal strips laid out in the app's native RTL direction (the commentary chip bar): the first item sits at the
+ * right edge, appended / removed items change only the LEFT end, so nothing has to be scrolled to keep the start in
+ * view. `scrollToRtlStart` brings such a strip back to its start (right) edge after the user swiped it:
+ *  - Android (forceRTL): the content view is RTL, so the start is the MAXIMUM physical scrollX; `scrollToEnd` clamps to
+ *    it. ReactHorizontalScrollView.adjustPositionForContentChangeRTL keeps that distance from the right edge (0) when
+ *    the content later shrinks / grows, even if this command runs before the new content layout is mounted.
+ *  - web (dir="rtl" document) and iOS: scroll offset 0 is the right edge.
+ */
+export function scrollToRtlStart(view: { scrollTo: (o: { x: number; y: number; animated: boolean }) => void; scrollToEnd: (o: { animated: boolean }) => void } | null | undefined) {
+  if (!view) return;
+  if (Platform.OS === 'android') view.scrollToEnd({ animated: false });
+  else view.scrollTo({ x: 0, y: 0, animated: false });
+}
