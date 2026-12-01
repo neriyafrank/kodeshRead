@@ -2,14 +2,15 @@
  * Reader toolbar toggles: "טעמים" (cantillation) and "ניקוד" (vowel points), persisted in
  * the settings store. Hiding ניקוד also hides טעמים (trope without vowels is unreadable),
  * so טעמים then shows as off; tapping it brings both back. Hiding טעמים alone keeps clean
- * vocalized text.
+ * vocalized text. Each pill shows only when the open book has those marks (`hasNikud` / `hasTaamim`, detected on the
+ * raw text); the saved preferences are never touched.
  */
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useSettings } from '../../state/settingsStore';
 import { radius, spacing, useThemedStyles, type Palette } from '../../theme';
 
-export function VocalizationToggles() {
+export function VocalizationToggles({ hasNikud, hasTaamim }: { hasNikud: boolean; hasTaamim: boolean }) {
   const s = useThemedStyles(createStyles);
   const showNikkud = useSettings((x) => x.showNikkud);
   const showCantillation = useSettings((x) => x.showCantillation);
@@ -30,16 +31,17 @@ export function VocalizationToggles() {
     </Pressable>
   );
 
+  if (!hasNikud && !hasTaamim) return null;
   return (
     <View style={s.row}>
-      {pill(
+      {hasTaamim && pill(
         'טעמים',
         cantillationOn,
         () => (showNikkud ? set({ showCantillation: !showCantillation }) : set({ showNikkud: true, showCantillation: true })),
         'הצגת טעמי המקרא',
         'toggle-cantillation',
       )}
-      {pill('ניקוד', showNikkud, () => set({ showNikkud: !showNikkud }), 'הצגת ניקוד', 'toggle-nikkud')}
+      {hasNikud && pill('ניקוד', showNikkud, () => set({ showNikkud: !showNikkud }), 'הצגת ניקוד', 'toggle-nikkud')}
     </View>
   );
 }

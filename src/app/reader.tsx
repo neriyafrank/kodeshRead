@@ -18,6 +18,7 @@ import { BookReader } from '../components/reader/BookReader';
 import { TabStrip } from '../components/reader/TabStrip';
 import { TabSwitcher } from '../components/reader/TabSwitcher';
 import { TocDrawer } from '../components/reader/TocDrawer';
+import { useBookVocalization } from '../db/useBookVocalization';
 import { VocalizationToggles } from '../components/reader/VocalizationToggles';
 import { selectActiveTab, useTabs } from '../state/tabsStore';
 import { radius, spacing, useThemedStyles, type Palette } from '../theme';
@@ -28,6 +29,7 @@ export default function ReaderWorkspace() {
   const insets = useSafeAreaInsets();
   const nav = useAppNav();
   const activeTab = useTabs(selectActiveTab);
+  const vocal = useBookVocalization(activeTab?.bookId);
   const requestJump = useTabs((x) => x.requestJump);
   const [tocOpen, setTocOpen] = useState(false);
   const [appearanceOpen, setAppearanceOpen] = useState(false);
@@ -76,7 +78,7 @@ export default function ReaderWorkspace() {
           <SearchIcon size={19} />
         </Pressable>
         <View style={s.flex} />
-        <VocalizationToggles />
+        <VocalizationToggles hasNikud={vocal.hasNikud} hasTaamim={vocal.hasTaamim} />
         <Pressable
           onPress={() => setAppearanceOpen(true)}
           hitSlop={6}
@@ -128,7 +130,7 @@ export default function ReaderWorkspace() {
           }}
         />
       ) : null}
-      <AppearanceSheet visible={appearanceOpen} onClose={() => setAppearanceOpen(false)} bookId={activeTab?.bookId} />
+      <AppearanceSheet visible={appearanceOpen} onClose={() => setAppearanceOpen(false)} hasNikud={vocal.hasNikud} hasTaamim={vocal.hasTaamim} />
       <TabSwitcher visible={switcherOpen} onClose={() => setSwitcherOpen(false)} />
     </View>
   );

@@ -1167,6 +1167,7 @@ async function main() {
   await streamingDownloadTests();
   // 20. Responsiveness: query cache, race / double-tap guards, coalesced persistence, one-pass filters, Quick Jump warm-up.
   await responsivenessTests();
+  await vocalizationTests();
   // 21. Book pack (books.pack + books-index.json): contiguous offsets, Range-style slice reads, row parity with library.db.
   await bookPackTests();
 
@@ -9755,4 +9756,47 @@ async function bookPackTests() {
     sdb.close();
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+}
+
+
+/** Reader toggles: nikud / taamim detection on raw text (shared/vocalization.js). */
+async function vocalizationTests() {
+  const v = require('../shared/vocalization');
+  const detect = (...lines) => v.detectVocalization(lines);
+
+  await check('vocalization: Tanakh text with nikud + taamim', async () => {
+    assert.deepStrictEqual(detect('וַיִּקְרָ֨א אֱלֹהִ֤ים ׀ לָאוֹר֙ י֔וֹם'), { hasNikud: true, hasTaamim: true });
+  });
+  await check('vocalization: nikud only (no taamim)', async () => {
+    assert.deepStrictEqual(detect('מִשְׁנָה רִאשׁוֹנָה: מֵאֵימָתַי קוֹרִין'), { hasNikud: true, hasTaamim: false });
+  });
+  await check('vocalization: plain text; maqaf / paseq / sof pasuq are NOT nikud', async () => {
+    assert.deepStrictEqual(detect('משה\u05BEרבנו אמר\u05C3 כך\u05C0 וכך\u05C6'), { hasNikud: false, hasTaamim: false });
+    assert.deepStrictEqual(detect('<h2>הלכות שבת</h2>', 'פרק א (א)'), { hasNikud: false, hasTaamim: false });
+    assert.deepStrictEqual(detect(), { hasNikud: false, hasTaamim: false });
+  });
+  await check('vocalization: marks only after unvocalized heading / intro lines', async () => {
+    assert.deepStrictEqual(detect('<h1>ספר</h1>', 'מבוא בלי ניקוד', 'בְּרֵאשִׁ֖ית בָּרָ֣א'), { hasNikud: true, hasTaamim: true });
+    assert.deepStrictEqual(detect('כותרת', 'שורה ללא', 'אָמַר'), { hasNikud: true, hasTaamim: false });
+  });
+  await check('vocalization: chunked scan passes unvocalized lines, exits early, handles end of book', async () => {
+    const lines = Array.from({ length: 1000 }, (_, i) => (i === 700 ? 'בֵּ֖ית' : 'שורה פשוטה'));
+    let queries = 0;
+    const db = {
+      forBook: () => ({
+        all: async (_sql, [, from, to]) => {
+          queries++;
+          return lines.slice(from - 1, to).map((display_text) => ({ display_text }));
+        },
+      }),
+    };
+    const found = [];
+    assert.deepStrictEqual(await v.scanBookVocalization(db, 1, { chunk: 100, onFound: (p) => found.push(p) }), { hasNikud: true, hasTaamim: true });
+    assert.strictEqual(queries, 8, 'stopped right after the chunk with both marks');
+    assert.strictEqual(found.length, 1);
+    queries = 0;
+    lines.fill('שורה פשוטה');
+    assert.deepStrictEqual(await v.scanBookVocalization(db, 1, { chunk: 100 }), { hasNikud: false, hasTaamim: false });
+    assert.strictEqual(queries, 11, 'scans to the end (+1 empty chunk) when nothing is found');
+  });
 }
