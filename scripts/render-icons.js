@@ -61,7 +61,7 @@ async function render() {
   try {
     for (const [png, source, size] of OUTPUTS) {
       const page = await browser.newPage({ viewport: { width: size, height: size }, deviceScaleFactor: 1 });
-      const body = fs.readFileSync(path.join(SRC, source), 'utf8').replace(/<\?xml[^>]*>\s*/, '').replace(/width="1024" height="1024" viewBox/, `width="${size}" height="${size}" viewBox`);
+      const body = fs.readFileSync(path.join(SRC, source), 'utf8').replace(/<\?xml[^>]*>\s*/, '').replace(/(<svg[^>]*?)\swidth="1024"\sheight="1024"/, `$1 width="${size}" height="${size}"`);
       await page.setContent(`<!doctype html><html><body style="margin:0;background:transparent">${body}</body></html>`);
       await page.screenshot({ path: path.join(ASSETS, png), omitBackground: true, clip: { x: 0, y: 0, width: size, height: size } });
       await page.close();
@@ -106,7 +106,10 @@ for p in sys.argv[1:]:
                 d = math.hypot(x + 0.5 - w / 2, y + 0.5 - h / 2)
                 if d > far: far = d
     colours = len(set(rgba.resize((64, 64)).get_flattened_data()))
-    out[p.split('/')[-1]] = { 'size': [w, h], 'mode': im.mode, 'bbox': bbox, 'far': round(far, 1), 'colours': colours,
+    lum = rgba.convert('L')
+    art = lum.point(lambda v: 255 if v > 110 else 0).getbbox()
+    margin = None if art is None else [art[0], art[1], w - art[2], h - art[3]]
+    out[p.split('/')[-1]] = { 'art_margin': margin, 'size': [w, h], 'mode': im.mode, 'bbox': bbox, 'far': round(far, 1), 'colours': colours,
       'opaque_pixels': sum(1 for v in a.get_flattened_data() if v > 8) }
 print(json.dumps(out))
 `, OUTPUTS.map((o) => path.join(ASSETS, o[0])));
@@ -118,6 +121,11 @@ print(json.dumps(out))
     if (opaque && i.mode !== 'RGB') fail.push(`${png}: mode ${i.mode}, expected RGB (no alpha)`);
     if (!opaque && i.mode !== 'RGBA') fail.push(`${png}: mode ${i.mode}, expected RGBA (transparent)`);
     if (i.colours < 3) fail.push(`${png}: looks empty (${i.colours} colours)`);
+    if (opaque && size >= 512) {
+      // The mark (colour differs from the navy background) must keep >= 18% padding on every side.
+      const m = i.art_margin;
+      if (m === null || Math.min(...m) < size * 0.18) fail.push(`${png}: art margins ${JSON.stringify(m)} < 18% of ${size}px (clipped or too tight)`);
+    }
     if (!opaque) {
       if (i.far > SAFE_RADIUS - 8) fail.push(`${png}: art reaches ${i.far}px from the centre (safe circle ${SAFE_RADIUS.toFixed(1)}px)`);
       if (i.opaque_pixels < 1024 * 1024 * 0.08) fail.push(`${png}: too little art (${i.opaque_pixels} px)`);
