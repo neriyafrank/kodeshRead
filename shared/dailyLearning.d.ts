@@ -78,3 +78,11 @@ export function computeDailyLearning(date?: Date, opts?: { il?: boolean }): Lear
 export function findLibraryBooks(db: LibraryDb, paths: string[]): Promise<Map<string, { id: number; title: string; totalLines: number }>>;
 export function resolveTarget(db: LibraryDb, book: { id: number; totalLines: number }, loc: TargetLocation): Promise<{ line: number; exact: boolean; path: string[] }>;
 export function resolveDailyLearning(db: LibraryDb, schedule: LearningSchedule): Promise<ResolvedSchedule>;
+/** Resolved schedules per (library, generation, date, location): `peek` is synchronous (instant return to Home). */
+export interface DailyLearningCache {
+  load(db: LibraryDb, generation: number, date: Date, il: boolean): Promise<ResolvedSchedule>;
+  peek(db: LibraryDb, generation: number, date: Date, il: boolean): ResolvedSchedule | null;
+  clear(): void;
+  readonly size: number;
+}
+export function createDailyLearningCache(opts?: { max?: number; resolve?: (db: LibraryDb, date: Date, il: boolean) => Promise<ResolvedSchedule> }): DailyLearningCache;

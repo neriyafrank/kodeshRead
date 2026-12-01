@@ -1028,23 +1028,51 @@ const FILLER_WORDS = new Set(['הלכות', 'הלכת', 'מסכת', 'ספר', '�
  *   canonicalForms(['שולחנ','ערוכ','אורח','חיימ']) -> ['שלחנ ערכ ארח חמ', ...]
  * @param {{ typed?: boolean }} [opts] typed: `tokens` are raw user input (keeps gershayim / geresh).
  */
+/**
+ * Spelling options of one token (its abbreviation expansions + itself), memoized: the Quick Jump abbreviation index
+ * expands ~60,000 aliases whose words repeat heavily, and every expansion normalized + sorted the dictionary hits
+ * again (~70% of the index build). Pure function of (raw, typed) over the static dictionary; bounded.
+ */
+const tokenOptionCache = new Map();
+function tokenOptions(raw, typed) {
+  const k = (typed ? '1' : '0') + raw;
+  let options = tokenOptionCache.get(k);
+  if (options === undefined) {
+    // Typed input (raw tokens): a truncation only expands with its geresh ("בר'" yes, "בר" no).
+    const exp = expandAbbreviation(raw, { truncNeedsMark: typed }).slice(0, 3);
+    const t = typed ? normKey(raw) : raw;
+    options = t ? uniq([...(exp.length ? exp : []), t]).slice(0, 3).map((o) => o.split(' ')) : null;
+    if (tokenOptionCache.size > 50000) tokenOptionCache.clear();
+    tokenOptionCache.set(k, options);
+  }
+  return options;
+}
+
+const skeletonCache = new Map();
+function skeletonCached(word) {
+  let sk = skeletonCache.get(word);
+  if (sk === undefined) {
+    sk = skeleton(word);
+    if (skeletonCache.size > 50000) skeletonCache.clear();
+    skeletonCache.set(word, sk);
+  }
+  return sk;
+}
+
 function canonicalForms(tokens, max, opts) {
   const limit = max || 8;
   const typed = !!(opts && opts.typed);
   let variants = [[]];
   for (const raw of tokens) {
-    // Typed input (raw tokens): a truncation only expands with its geresh ("בר'" yes, "בר" no).
-    const exp = expandAbbreviation(raw, { truncNeedsMark: typed }).slice(0, 3);
-    const t = typed ? normKey(raw) : raw;
-    if (!t) continue;
-    const options = uniq([...(exp.length ? exp : []), t]).slice(0, 3);
+    const options = tokenOptions(raw, typed);
+    if (!options) continue;
     const next = [];
-    for (const v of variants) for (const o of options) if (next.length < limit * 2) next.push(v.concat(o.split(' ')));
+    for (const v of variants) for (const o of options) if (next.length < limit * 2) next.push(v.concat(o));
     variants = next;
   }
   const out = [];
   for (const v of variants) {
-    const sk = v.map(skeleton);
+    const sk = v.map(skeletonCached);
     out.push(sk.join(' '));
     const noFiller = sk.filter((x) => !FILLER_WORDS.has(x));
     if (noFiller.length && noFiller.length !== sk.length) out.push(noFiller.join(' '));

@@ -20,6 +20,7 @@ import { deleteDatabaseAsync, importDatabaseFromAssetAsync, openDatabaseAsync, t
 import { Platform } from 'react-native';
 
 import { describeError, installFile } from '../../shared/coreFinalize';
+import { READ_ONLY_PRAGMAS } from '../../shared/dbPragmas';
 import { ensureSchema, readMeta, SCHEMA_VERSION, type WriterDb } from '../../shared/indexer';
 import type { QueryAdapter } from '../../shared/quickJump';
 import { closeQuietly } from './dbUtils';
@@ -139,9 +140,9 @@ async function migrateLegacyDb(): Promise<void> {
 
 async function openReadOnly(name: string): Promise<SQLiteDatabase> {
   const db = await openDatabaseAsync(name);
-  // Read-only fast path: no consistency checks at startup, 16MB page cache per connection (the
-  // catalog and book index scan a few thousand rows once), temp tables in memory.
-  await db.execAsync('PRAGMA query_only = ON; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16384;');
+  // Read-only fast path (shared/dbPragmas.js): no consistency checks at startup, 16MB page cache per connection,
+  // temp tables in memory, memory-mapped reads.
+  await db.execAsync(READ_ONLY_PRAGMAS);
   return db;
 }
 

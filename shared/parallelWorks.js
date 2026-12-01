@@ -541,6 +541,14 @@ function bookSegments(db, entry) {
 
 /** The family member record of a book (null: not a parallel work). */
 async function parallelMember(db, bookId, opts) {
+  // memberOf() depends on the book's own title + folder only: with the book at hand (the reader passes its book-index
+  // entry) no library-wide family index is built on open (that read and classified every book: ~0.3 s on desktop V8).
+  const book = opts && opts.book;
+  if (book && book.title) {
+    const id = Number(bookId);
+    if (id >= USER_ID_BASE || book.personal) return null;
+    return memberOf({ id, title: book.title, categoryPath: book.categoryPath || '' });
+  }
   const idx = await familyIndex(db, opts && opts.books);
   const e = idx.byId.get(Number(bookId));
   return e ? e.member : null;

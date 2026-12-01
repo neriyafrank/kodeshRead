@@ -123,11 +123,29 @@ function rawTokens(input) {
 const canonCache = new WeakMap();
 const canonBuilding = new WeakMap();
 
-function addCanonical(m, alias, list) {
+/**
+ * Adds the canonical keys of one alias. Duplicate books per key are checked linearly while the key has few books (the
+ * common case, no allocation) and through a Set (`ids`, only while building) once it has many: the former linear
+ * `cur.some(...)` check alone was quadratic for keys shared by hundreds of books.
+ */
+const LINEAR_DEDUPE = 8;
+function addCanonical(m, alias, list, ids) {
   for (const key of dict.canonicalForms(alias.split(' '))) {
-    const cur = m.get(key) || [];
-    for (const c of list) if (!cur.some((x) => x.book.id === c.book.id)) cur.push({ book: c.book, exactTitle: false });
-    m.set(key, cur);
+    let cur = m.get(key);
+    if (!cur) {
+      cur = [];
+      m.set(key, cur);
+    }
+    let seen = ids.get(key);
+    for (const c of list) {
+      if (seen ? seen.has(c.book.id) : cur.some((x) => x.book.id === c.book.id)) continue;
+      cur.push({ book: c.book, exactTitle: false });
+      if (seen) seen.add(c.book.id);
+      else if (cur.length > LINEAR_DEDUPE) {
+        seen = new Set(cur.map((x) => x.book.id));
+        ids.set(key, seen);
+      }
+    }
   }
 }
 
@@ -136,7 +154,8 @@ function canonicalIndex(index) {
   let m = canonCache.get(index);
   if (m) return m;
   m = new Map();
-  for (const [alias, list] of index.byAlias) addCanonical(m, alias, list);
+  const ids = new Map();
+  for (const [alias, list] of index.byAlias) addCanonical(m, alias, list, ids);
   canonCache.set(index, m);
   return m;
 }
@@ -152,9 +171,10 @@ function canonicalIndexAsync(index, pause) {
   if (!p) {
     p = (async () => {
       const m = new Map();
+      const ids = new Map();
       let n = 0;
       for (const [alias, list] of index.byAlias) {
-        addCanonical(m, alias, list);
+        addCanonical(m, alias, list, ids);
         if (pause && ++n % 300 === 0) await pause();
       }
       if (!canonCache.has(index)) canonCache.set(index, m);
@@ -251,6 +271,68 @@ function refOptions(tokens, i) {
   return opts;
 }
 
+// --- in-memory TOC of a book (resolveInBook) -------------------------------------------------------------------------
+
+/** Books up to this many lines get their whole TOC read once (a few hundred to a few thousand nodes). */
+const TOC_MEMO_MAX_LINES = 30000;
+/** Books kept per library generation (router). */
+const TOC_MEMO_BOOKS = 32;
+const tocMemo = new WeakMap(); // router / adapter -> Map(bookId -> Promise<nodes[]>) (LRU by insertion order)
+
+/**
+ * The TOC nodes of a book sorted by (start_line, level), read with ONE query and kept per library generation (the
+ * router object; a new library / import is a new router), or null for very large books (their TOC can hold tens of
+ * thousands of nodes: those keep the indexed per-step queries). resolveInBook used to issue rangeEnd + findNode per
+ * location token and per spelling option (up to ~6 queries per candidate book, 30 for "שבת ב:", repeated on every
+ * keystroke); with the TOC in memory a lookup is one query per book, and none for the next keystrokes.
+ */
+function memoToc(owner, db, book) {
+  if (!owner || typeof owner !== 'object' || !(book.totalLines > 0) || book.totalLines > TOC_MEMO_MAX_LINES) return null;
+  let m = tocMemo.get(owner);
+  if (!m) {
+    m = new Map();
+    tocMemo.set(owner, m);
+  }
+  let p = m.get(book.id);
+  if (p) {
+    m.delete(book.id);
+    m.set(book.id, p);
+    return p;
+  }
+  p = db
+    .all('SELECT id, parent_id, level, title, ref_key, start_line FROM toc_nodes WHERE book_id = ?', [book.id])
+    .then((rows) => rows.slice().sort((a, b) => a.start_line - b.start_line || a.level - b.level || a.id - b.id));
+  m.set(book.id, p);
+  p.catch(() => {
+    if (m.get(book.id) === p) m.delete(book.id);
+  });
+  while (m.size > TOC_MEMO_BOOKS) m.delete(m.keys().next().value);
+  return p;
+}
+
+/** rangeEnd over an in-memory TOC (same rule as the SQL: first later node at the same or a shallower level). */
+function rangeEndIn(nodes, node, totalLines) {
+  if (!node) return totalLines + 1;
+  for (const n of nodes) if (n.start_line > node.start_line && n.level <= node.level) return n.start_line;
+  return totalLines + 1;
+}
+
+/** findNode over an in-memory TOC (same filter, order, LIMIT 8 and key priority as the SQL). */
+function findNodeIn(nodes, keys, start, end, minLevel) {
+  const want = new Set(keys);
+  const rows = nodes
+    .filter((n) => want.has(n.ref_key) && n.start_line >= start && n.start_line < end && n.level > minLevel)
+    .sort((a, b) => a.level - b.level || a.start_line - b.start_line)
+    .slice(0, 8);
+  if (!rows.length) return null;
+  const lvl = rows[0].level;
+  for (const k of keys) {
+    const hit = rows.find((r) => r.level === lvl && r.ref_key === k);
+    if (hit) return hit;
+  }
+  return rows[0];
+}
+
 async function rangeEnd(db, bookId, node, totalLines) {
   if (!node) return totalLines + 1;
   const r = await db.all(
@@ -294,6 +376,10 @@ async function findInlineMarker(db, bookId, token, start, end) {
 
 async function resolveInBook(router, book, locTokens) {
   const db = adapterForBook(router, book.id);
+  const tocP = locTokens.length ? memoToc(router, db, book) : null;
+  const toc = tocP ? await tocP : null;
+  const end_ = (node) => (toc ? rangeEndIn(toc, node, book.totalLines) : rangeEnd(db, book.id, node, book.totalLines));
+  const find = (keys, start, end, minLevel) => (toc ? findNodeIn(toc, keys, start, end, minLevel) : findNode(db, book.id, keys, start, end, minLevel));
   const path = [];
   let node = null;
   let targetLine = 1;
@@ -302,7 +388,7 @@ async function resolveInBook(router, book, locTokens) {
   let toks = locTokens.slice();
   while (i < toks.length) {
     const start = node ? node.start_line : 0;
-    const end = await rangeEnd(db, book.id, node, book.totalLines);
+    const end = await end_(node);
     const minLevel = node ? node.level : 0;
     const keys = toks.map((t) => t.key);
     const opts = refOptions(keys, i);
@@ -313,7 +399,7 @@ async function resolveInBook(router, book, locTokens) {
     }
     let matched = null;
     for (const opt of opts) {
-      const hit = await findNode(db, book.id, [opt.key], start, end, minLevel);
+      const hit = await find([opt.key], start, end, minLevel);
       if (hit) {
         matched = { hit, opt };
         break;
@@ -648,16 +734,76 @@ const exactEdition = (c) => c.exactTitle || (tosefta.isToseftaBook(c.book) && to
  * A Tosefta hit also brings the other edition(s) of the same tractate ("תוספתא ברכות" -> + "תוספתא ברכות (ליברמן)"): the
  * edition label is not part of the name typed, and both editions stay separate candidates (Lieberman first, see above).
  */
+const editionStem = (t) => String(t || '').replace(/\s*\([^)]*\)\s*$/, '').trim();
+const toseftaListCache = new WeakMap();
+/** The library's base Tosefta books (index order) with their edition-free names, once per book index. */
+function toseftaBooks(index) {
+  let list = toseftaListCache.get(index.books);
+  if (!list) {
+    list = [];
+    for (const b of index.books.values()) if (tosefta.isToseftaBook(b)) list.push({ book: b, stem: editionStem(b.title) });
+    toseftaListCache.set(index.books, list);
+  }
+  return list;
+}
+
 function withOtherEditions(index, candidates) {
-  const stem = (t) => String(t || '').replace(/\s*\([^)]*\)\s*$/, '').trim();
-  const wanted = new Set(candidates.filter((c) => tosefta.isToseftaBook(c.book)).map((c) => stem(c.book.title)));
+  const wanted = new Set(candidates.filter((c) => tosefta.isToseftaBook(c.book)).map((c) => editionStem(c.book.title)));
   if (!wanted.size) return candidates;
   const have = new Set(candidates.map((c) => c.book.id));
   const extra = [];
-  for (const b of index.books.values()) {
-    if (!have.has(b.id) && tosefta.isToseftaBook(b) && wanted.has(stem(b.title))) extra.push({ book: b, exactTitle: false });
+  for (const { book: b, stem } of toseftaBooks(index)) {
+    if (!have.has(b.id) && wanted.has(stem)) extra.push({ book: b, exactTitle: false });
   }
   return extra.length ? [...candidates, ...extra] : candidates;
+}
+
+// --- prefix lookup (book names still being typed) ------------------------------------------------------------------
+
+const prefixBuckets = new WeakMap();
+const bucketOf = (k) => (k.length >= 2 ? k.slice(0, 2) : k);
+/**
+ * The keys of `map` grouped by their first two characters (one-character keys by themselves), each bucket in the map's
+ * insertion order with the keys' insertion ordinals. Built once per map in one pass (no sort).
+ */
+function bucketsOf(map) {
+  let b = prefixBuckets.get(map);
+  if (!b) {
+    b = new Map();
+    let o = 0;
+    for (const k of map.keys()) {
+      const id = bucketOf(k);
+      let e = b.get(id);
+      if (!e) {
+        e = { keys: [], ords: [] };
+        b.set(id, e);
+      }
+      e.keys.push(k);
+      e.ords.push(o++);
+    }
+    prefixBuckets.set(map, b);
+  }
+  return b;
+}
+
+/**
+ * Keys of `map` starting with any of `prefixes`, in the map's INSERTION order (the order the former linear scan
+ * visited them in, so the suggestions and their tie order are unchanged): only the bucket(s) of each prefix's first
+ * letters are scanned instead of every alias (~60,000) / canonical key (~100,000) on each keystroke.
+ */
+function keysWithPrefix(map, prefixes) {
+  const b = bucketsOf(map);
+  const hits = new Map();
+  for (const p of prefixes) {
+    if (!p) continue;
+    const ids = p.length >= 2 ? [p.slice(0, 2)] : [...b.keys()].filter((id) => id.startsWith(p));
+    for (const id of ids) {
+      const e = b.get(id);
+      if (!e) continue;
+      for (let i = 0; i < e.keys.length; i++) if (e.keys[i].startsWith(p)) hits.set(e.keys[i], e.ords[i]);
+    }
+  }
+  return [...hits].sort((x, y) => x[1] - y[1]).map((e) => e[0]);
 }
 
 async function resolveBookReference(db, index, input, opts) {
@@ -692,8 +838,8 @@ async function resolveBookReference(db, index, input, opts) {
     const q = tokens.join(' ');
     const seen = new Set();
     const out = [];
-    for (const [alias, list] of index.byAlias) {
-      if (!alias.startsWith(q)) continue;
+    for (const alias of keysWithPrefix(index.byAlias, [q])) {
+      const list = index.byAlias.get(alias);
       for (const c of list) {
         if (seen.has(c.book.id)) continue;
         seen.add(c.book.id);
@@ -702,8 +848,9 @@ async function resolveBookReference(db, index, input, opts) {
     }
     if (!out.length) {
       const qs = dict.canonicalForms(words.map((w) => w.raw), 8, { typed: true });
-      for (const [key, list] of canonicalIndex(index)) {
-        if (!qs.some((k) => key.startsWith(k))) continue;
+      const canon = canonicalIndex(index);
+      for (const key of keysWithPrefix(canon, qs)) {
+        const list = canon.get(key);
         for (const c of list) {
           if (seen.has(c.book.id)) continue;
           seen.add(c.book.id);
@@ -765,11 +912,24 @@ async function resolveBookReference(db, index, input, opts) {
  */
 async function warmQuickJump(index, pause) {
   if (index.ensureAliases && !index.aliasesReady) await index.ensureAliases(pause);
-  await canonicalIndexAsync(index, pause);
-  for (const build of [chumashBooks, rambamBooks, topicBooks]) {
+  const canon = await canonicalIndexAsync(index, pause);
+  for (const build of [chumashBooks, rambamBooks, topicBooks, toseftaBooks, () => bucketsOf(index.byAlias), () => bucketsOf(canon)]) {
     build(index);
     if (pause) await pause();
   }
 }
 
-module.exports = { warmQuickJump, rambamBooks, loadBookIndex, resolveReference, resolveInBook, tokenize, parseLocation, lookupBook, rawTokens };
+module.exports = {
+  warmQuickJump,
+  rambamBooks,
+  loadBookIndex,
+  resolveReference,
+  resolveInBook,
+  tokenize,
+  parseLocation,
+  lookupBook,
+  rawTokens,
+  TOC_MEMO_MAX_LINES,
+  // Self-test hooks: the in-memory TOC rules must equal their SQL counterparts; prefix lookup must equal a linear scan.
+  _internals: { findNode, rangeEnd, findNodeIn, rangeEndIn, keysWithPrefix, canonicalIndex },
+};

@@ -3,14 +3,14 @@
  * the books of the open library and resolved to exact lines (chapter / verse, daf, mishnah, perek)
  * through their TOC headings and inline markers.
  *
- * Results are cached per (library generation, date, ארץ ישראל / חו"ל), so re-opening the Library
- * screen's card does not resolve again. A book missing from the library (the small sample DB has
+ * Results are cached per (library generation, date, ארץ ישראל / חו"ל) (shared/dailyLearning.js
+ * createDailyLearningCache), so re-opening the Library screen renders the resolved cards on its first frame. A book missing from the library (the small sample DB has
  * no Mishnah or Rambam) comes back `available: false` and is shown greyed out, never thrown.
  */
 import { useCallback, useEffect, useState } from 'react';
 import { AppState } from 'react-native';
 
-import { computeDailyLearning, detectIl, resolveDailyLearning, type ResolvedSchedule, type ResolvedTarget } from '../../shared/dailyLearning';
+import { createDailyLearningCache, detectIl, type ResolvedSchedule, type ResolvedTarget } from '../../shared/dailyLearning';
 import type { LibraryDb } from '../../shared/sources';
 import { useLibrary } from '../db/LibraryContext';
 import { useTabs } from '../state/tabsStore';
@@ -58,29 +58,26 @@ export function useToday(): Date {
   return day;
 }
 
-const cache = new Map<string, Promise<ResolvedSchedule>>();
+/** Per (library generation, date, location); `peek` lets a re-mounted Home card render the cards on its first frame. */
+const cache = createDailyLearningCache({ max: 8 });
 
 /** Today's schedule resolved against the library (cached). */
 export function loadDailyLearning(db: LibraryDb, generation: number, date: Date, il: boolean): Promise<ResolvedSchedule> {
-  const key = `${generation}|${dateKey(date)}|${il ? 'il' : 'diaspora'}`;
-  let hit = cache.get(key);
-  if (!hit) {
-    if (cache.size > 8) cache.clear();
-    // Inside the promise: a calendar error becomes the card's error state, never an exception thrown into an effect.
-    hit = Promise.resolve().then(() => resolveDailyLearning(db, computeDailyLearning(date, { il })));
-    cache.set(key, hit);
-    hit.catch(() => cache.delete(key));
-  }
-  return hit;
+  return cache.load(db, generation, date, il);
 }
 
 export function useDailyLearning(): { schedule: ResolvedSchedule | null; error: string | null } {
   const { adapter, generation } = useLibrary();
   const il = deviceIsIsrael();
   const day = useToday();
-  const [state, setState] = useState<{ key: string; schedule: ResolvedSchedule | null; error: string | null }>({ key: '', schedule: null, error: null });
   const key = `${generation}|${dateKey(day)}|${il}`;
+  // Returning to Home: the resolved schedule is read synchronously (no "טוען…" frame, no second render, no query).
+  const [state, setState] = useState<{ key: string; schedule: ResolvedSchedule | null; error: string | null }>(() => {
+    const hit = cache.peek(adapter, generation, day, il);
+    return { key: hit ? key : '', schedule: hit, error: null };
+  });
   useEffect(() => {
+    if (state.key === key && state.schedule && cache.peek(adapter, generation, day, il) === state.schedule) return;
     let alive = true;
     loadDailyLearning(adapter, generation, day, il).then(
       (schedule) => alive && setState({ key, schedule, error: null }),
@@ -89,6 +86,7 @@ export function useDailyLearning(): { schedule: ResolvedSchedule | null; error: 
     return () => {
       alive = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [adapter, generation, day, il, key]);
   // Keep showing the previous schedule while a new one (other location / day) resolves.
   return { schedule: state.schedule, error: state.key === key ? state.error : null };

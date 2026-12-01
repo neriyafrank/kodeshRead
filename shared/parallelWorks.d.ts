@@ -70,7 +70,12 @@ export function displayName(member: ParallelMember | null, title: string): strin
 export function segmentsFromUnits(member: ParallelMember, units: object[], extra?: object): ParallelSegment[];
 export function segmentAt(segments: ParallelSegment[], line: number): ParallelSegment | null;
 export function familyIndex(db: LibraryDb, books?: { id: number; title: string; categoryPath?: string; personal?: boolean }[]): Promise<{ byId: Map<number, object>; byFamily: Map<ParallelFamily, object[]> }>;
-export function parallelMember(db: LibraryDb, bookId: number, opts?: { books?: { id: number; title: string; categoryPath?: string }[] }): Promise<ParallelMember | null>;
+export function parallelMember(
+  db: LibraryDb,
+  bookId: number,
+  /** `book`: the book's own { title, categoryPath } (book index entry): answered without building the family index. */
+  opts?: { books?: { id: number; title: string; categoryPath?: string }[]; book?: { title: string; categoryPath?: string; personal?: boolean } },
+): Promise<ParallelMember | null>;
 export function findParallels(
   db: LibraryDb,
   bookId: number,

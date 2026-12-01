@@ -22,11 +22,22 @@ const titleOf = (b) => (b && (b.title != null ? b.title : b.bookTitle)) || '';
  * A base Tosefta book (not one of the Lieberman-edition commentaries under `מפרשים`).
  * `book`: { title | bookTitle, categoryPath }.
  */
+const toseftaCache = new Map();
 function isToseftaBook(book) {
-  const dirs = String((book && book.categoryPath) || '').split('/').map(norm).filter(Boolean);
-  const title = norm(titleOf(book));
-  if (dirs[0] !== 'תוספתא' || dirs.includes('מפרשים')) return false;
-  return /^תוספתא (?!כפשוטה)/.test(title) && !/ על /.test(title);
+  const path = String((book && book.categoryPath) || '');
+  const rawTitle = String(titleOf(book));
+  // Memoized per (folder, title): Quick Jump asks this for every book of the library while sorting / extending
+  // candidates (two regex passes per folder name each time).
+  const key = path + '\u0000' + rawTitle;
+  let hit = toseftaCache.get(key);
+  if (hit === undefined) {
+    const dirs = path.split('/').map(norm).filter(Boolean);
+    const title = norm(rawTitle);
+    hit = dirs[0] === 'תוספתא' && !dirs.includes('מפרשים') && /^תוספתא (?!כפשוטה)/.test(title) && !/ על /.test(title);
+    if (toseftaCache.size > 30000) toseftaCache.clear();
+    toseftaCache.set(key, hit);
+  }
+  return hit;
 }
 
 /** 0 for Lieberman's edition, 1 for any other edition. */

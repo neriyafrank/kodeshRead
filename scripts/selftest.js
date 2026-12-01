@@ -1168,6 +1168,9 @@ async function main() {
   // 20. Responsiveness: query cache, race / double-tap guards, coalesced persistence, one-pass filters, Quick Jump warm-up.
   await responsivenessTests();
   await vocalizationTests();
+  // 22. Performance layer (npm run perf:bench): daily-study cache + batched lookup, Quick Jump TOC memo / prefix
+  //     buckets, SQL vocalization scan, parallel check without the family index, TOC read indexes, read PRAGMAs.
+  await perfLayerTests();
   // 21. Book pack (books.pack + books-index.json): contiguous offsets, Range-style slice reads, row parity with library.db.
   await bookPackTests();
 
@@ -8766,7 +8769,7 @@ async function parallelWorksTests() {
     assert.ok(pane.includes('{g.block || par ? null : ('), 'no per-paragraph path in a block / parallel unit (named once in the header)');
     assert.ok(!/(paddingLeft|paddingRight|marginLeft|marginRight)/.test(pane), 'RTL-safe styles');
     const reader = fs.readFileSync(path.join(ROOT, 'src/components/reader/BookReader.tsx'), 'utf8');
-    assert.ok(reader.includes('parallelMember(adapter, bookId)') && reader.includes('parallelRef.current && !row.is_heading'), 'a parallel-only book opens the drawer');
+    assert.ok(reader.includes('parallelMember(adapter, bookId, { book: bookIndex.books.get(bookId) })') && reader.includes('parallelRef.current && !row.is_heading'), 'a parallel-only book opens the drawer');
   });
   await check('CI scripts stay zero-node_modules: audit-parallels / export-starter-packs / build-db / cloud-release and the new shared modules need Node built-ins only', () => {
     const guard = `const M=require('module');const o=M._resolveFilename;M._resolveFilename=function(r,...a){` +
@@ -9017,7 +9020,8 @@ async function coldStartTests() {
       assert.ok(ctx.includes('lazyAliases: true') && ctx.includes('ensureAliases') && ctx.includes('runAfterRender'), 'alias index is built after the first paint');
       assert.ok(/Promise\.all\(\[openCoreDatabase\(\), openUserDatabase\(\), openExtendedDatabase\(\)/.test(ctx), 'databases open in parallel');
       const lib = src('src/db/library.ts');
-      assert.ok(lib.includes('cache_size') && lib.includes('temp_store = MEMORY') && !/integrity_check|quick_check/.test(lib), 'fast read pragmas, no startup integrity check');
+      const pragmas = src('shared/dbPragmas.js');
+      assert.ok(lib.includes('READ_ONLY_PRAGMAS') && pragmas.includes('cache_size') && pragmas.includes('temp_store = MEMORY') && pragmas.includes('mmap_size') && !/integrity_check|quick_check/.test(lib), 'fast read pragmas (shared/dbPragmas.js), no startup integrity check');
       for (const f of ['shared/libraryCatalog.js', 'shared/catalogCache.js', 'shared/sources.js', 'shared/quickJump.js', 'src/db/useLibraryCatalog.ts', 'src/db/LibraryContext.tsx']) assert.ok(!/\.localeCompare\(/.test(src(f)), `${f}: no localeCompare on the startup path (one shared Intl.Collator)`);
     });
   } finally {
@@ -9799,4 +9803,219 @@ async function vocalizationTests() {
     assert.deepStrictEqual(await v.scanBookVocalization(db, 1, { chunk: 100 }), { hasNikud: false, hasTaamim: false });
     assert.strictEqual(queries, 11, 'scans to the end (+1 empty chunk) when nothing is found');
   });
+}
+
+
+/** Section 22: the optimizations behind `npm run perf:bench` keep every result identical to the slower paths. */
+async function perfLayerTests() {
+  const dbFile = path.join(ROOT, 'assets/db/library.db');
+  if (!fs.existsSync(dbFile)) return;
+  const qj = require('../shared/quickJump');
+  const daily = require('../shared/dailyLearning');
+  const voc = require('../shared/vocalization');
+  const pw = require('../shared/parallelWorks');
+  const { createRouter } = require('../shared/sources');
+  const base = openDb(dbFile);
+  let queries = [];
+  const counted = { all: (sql, params) => (queries.push(sql), base.all(sql, params)) };
+  const router = () => createRouter([{ name: 'core', adapter: counted, idBase: 0 }]);
+  try {
+    await check('perf: daily study cache - sync peek after load, keyed by library / generation / date / location, failures retried, bounded', async () => {
+      const r = router();
+      const date = new Date(2026, 11, 1);
+      let resolves = 0;
+      const cache = daily.createDailyLearningCache({ max: 3, resolve: (db, d, il) => (resolves++, daily.resolveDailyLearning(db, daily.computeDailyLearning(d, { il }))) });
+      assert.strictEqual(cache.peek(r, 1, date, true), null, 'nothing before the first load');
+      const [a, b] = await Promise.all([cache.load(r, 1, date, true), cache.load(r, 1, date, true)]);
+      assert.strictEqual(a, b, 'concurrent loads share one resolution');
+      assert.strictEqual(resolves, 1);
+      queries = [];
+      const t = Date.now();
+      assert.strictEqual(cache.peek(r, 1, date, true), a, 'returning to Home: the resolved schedule synchronously');
+      assert.ok(Date.now() - t < 5 && queries.length === 0, 'peek is instant and issues no query');
+      assert.strictEqual(cache.peek(r, 2, date, true), null, 'another library generation is a miss');
+      assert.strictEqual(cache.peek(router(), 1, date, true), null, 'another library (router) is a miss');
+      assert.strictEqual(cache.peek(r, 1, date, false), null, 'חו"ל is its own entry');
+      assert.strictEqual(cache.peek(r, 1, new Date(2026, 11, 2), true), null, 'the next day is a miss');
+      let fail = true;
+      const flaky = daily.createDailyLearningCache({ resolve: async () => { if (fail) throw new Error('boom'); return { items: [] }; } });
+      await assert.rejects(flaky.load(r, 1, date, true), /boom/);
+      assert.strictEqual(flaky.size, 0, 'a failure is not cached');
+      fail = false;
+      assert.deepStrictEqual(await flaky.load(r, 1, date, true), { items: [] }, 'the next load retries');
+      for (let g = 2; g <= 6; g++) await cache.load(r, g, date, true);
+      assert.ok(cache.size <= 3, 'bounded');
+      const nav = fs.readFileSync(path.join(ROOT, 'src/services/dailyLearningNav.ts'), 'utf8');
+      assert.ok(nav.includes('createDailyLearningCache') && nav.includes('cache.peek(adapter, generation, day, il)'), 'the Home card seeds its first render from peek');
+    });
+
+    await check('perf: daily study resolution - batched fallback lookup (one query per source), identical to the exact-path result', async () => {
+      const exact = router();
+      // A library whose paths carry another top folder: exact file_path lookups miss, the fallback rule decides.
+      const missing = { all: (sql, params) => (queries.push(sql), /WHERE file_path IN \(/.test(sql) ? Promise.resolve([]) : base.all(sql, params)) };
+      const fallback = createRouter([{ name: 'core', adapter: missing, idBase: 0 }]);
+      for (let day = 0; day < 120; day += 7) {
+        const d = new Date(2026, 0, 1 + day);
+        const sched = daily.computeDailyLearning(d, { il: true });
+        const want = await daily.resolveDailyLearning(exact, sched);
+        queries = [];
+        const got = await daily.resolveDailyLearning(fallback, sched);
+        assert.deepStrictEqual(got.items, want.items, `fallback == exact (${d.toDateString()})`);
+        assert.ok(queries.filter((q) => /file_path LIKE/.test(q)).length <= 1, `one fallback scan, not one per path (${queries.filter((q) => /file_path LIKE/.test(q)).length})`);
+      }
+      const books = await daily.findLibraryBooks(fallback, ['תנך/תורה/בראשית', 'תלמוד בבלי/סדר מועד/שבת', 'אין/כזה/ספר']);
+      assert.deepStrictEqual([...books.keys()].sort(), ['תלמוד בבלי/סדר מועד/שבת', 'תנך/תורה/בראשית'].sort(), 'missing books stay missing');
+      assert.strictEqual(books.get('תלמוד בבלי/סדר מועד/שבת').title, 'שבת', 'the Bavli tractate, not a commentary (מפרשים excluded)');
+    });
+
+    await check('perf: Quick Jump in-memory TOC - findNode / rangeEnd equal their SQL queries for every node of every sample book', async () => {
+      const { findNode, rangeEnd, findNodeIn, rangeEndIn } = qj._internals;
+      const bookRows = await base.all('SELECT id, total_lines FROM books', []);
+      let compared = 0;
+      for (const b of bookRows) {
+        const nodes = (await base.all('SELECT id, parent_id, level, title, ref_key, start_line FROM toc_nodes WHERE book_id = ?', [b.id])).sort((x, y) => x.start_line - y.start_line || x.level - y.level || x.id - y.id);
+        const keys = [...new Set(nodes.map((n) => n.ref_key))].slice(0, 40);
+        for (const node of [null, ...nodes.slice(0, 60)]) {
+          assert.strictEqual(rangeEndIn(nodes, node, b.total_lines), await rangeEnd(base, b.id, node, b.total_lines), `rangeEnd ${b.id}/${node && node.id}`);
+          const start = node ? node.start_line : 0;
+          const end = rangeEndIn(nodes, node, b.total_lines);
+          const minLevel = node ? node.level : 0;
+          for (const k of keys) {
+            const a = findNodeIn(nodes, [k], start, end, minLevel);
+            const q = await findNode(base, b.id, [k], start, end, minLevel);
+            assert.strictEqual(a ? a.id : null, q ? q.id : null, `findNode ${b.id} key ${k} in [${start}, ${end})`);
+            compared++;
+          }
+        }
+      }
+      assert.ok(compared > 1000, `compared ${compared}`);
+    });
+
+    await check('perf: Quick Jump - one TOC query per book, none on the next keystrokes; same results as before', async () => {
+      const r = router();
+      const index = await qj.loadBookIndex(r);
+      await qj.warmQuickJump(index);
+      queries = [];
+      const first = await qj.resolveReference(r, index, 'שבת ב:');
+      const tocReads = queries.filter((q) => /FROM toc_nodes/.test(q)).length;
+      assert.ok(tocReads <= first.length, `<= one TOC read per candidate book (${tocReads} for ${first.length})`);
+      queries = [];
+      const again = await qj.resolveReference(r, index, 'שבת ב:');
+      assert.deepStrictEqual(again, first);
+      assert.strictEqual(queries.filter((q) => /FROM toc_nodes/.test(q)).length, 0, 'the next keystroke reads no TOC');
+      await expectJump(r, index, 'שבת ב:', 'שבת', first[0].targetLine);
+      await expectJump(r, index, 'בראשית א ג', 'בראשית', (await qj.resolveReference(router(), await qj.loadBookIndex(router()), 'בראשית א ג'))[0].targetLine);
+    });
+
+    await check('perf: Quick Jump prefix buckets return the keys of a linear startsWith scan, in insertion order', async () => {
+      const { keysWithPrefix, canonicalIndex } = qj._internals;
+      const index = await qj.loadBookIndex(router());
+      const canon = canonicalIndex(index);
+      for (const map of [index.byAlias, canon]) {
+        const all = [...map.keys()];
+        const prefixes = new Set(['', 'ש', 'שב', 'רמב', 'משנ', 'ת', 'זזזז']);
+        for (const k of all.slice(0, 200)) for (let i = 1; i <= Math.min(4, k.length); i++) prefixes.add(k.slice(0, i));
+        for (const p of prefixes) assert.deepStrictEqual(keysWithPrefix(map, [p]), p ? all.filter((k) => k.startsWith(p)) : [], `prefix "${p}"`);
+        assert.deepStrictEqual(keysWithPrefix(map, ['ש', 'ב']), all.filter((k) => k.startsWith('ש') || k.startsWith('ב')), 'several prefixes: one insertion-ordered list');
+      }
+    });
+
+    await check('perf: canonicalForms memo - repeated / typed / untyped calls give identical forms', () => {
+      const dict = require('../shared/hebrewTorahDict');
+      for (const t of [['שוע', 'אוח'], ['שולחנ', 'ערוכ', 'אורח', 'חיימ'], ['רמבם', 'שבת'], ['בר\'']]) {
+        const a = JSON.stringify(dict.canonicalForms(t));
+        assert.strictEqual(JSON.stringify(dict.canonicalForms(t)), a);
+        const typed = JSON.stringify(dict.canonicalForms(t, 8, { typed: true }));
+        assert.strictEqual(JSON.stringify(dict.canonicalForms(t, 8, { typed: true })), typed);
+      }
+      assert.ok(dict.canonicalForms(['שוע', 'אוח']).includes('שלחנ ערכ ארח חמ'));
+    });
+
+    await check('perf: SQL vocalization scan == JS scan (sample books, chunk edges, maqaf / paseq / sof pasuq are not nikud)', async () => {
+      const r = router();
+      for (const b of await base.all('SELECT id, total_lines FROM books', [])) {
+        const want = await voc.scanBookVocalization(r, b.id);
+        for (const o of [{ totalLines: b.total_lines }, { chunk: 3 }, { chunk: 1 }, {}]) assert.deepStrictEqual(await voc.scanBookVocalizationSql(r, b.id, o), want, `book ${b.id} ${JSON.stringify(o)}`);
+      }
+      const { DatabaseSync } = require('node:sqlite');
+      const m = new DatabaseSync(':memory:');
+      m.exec('CREATE TABLE paragraphs (book_id INTEGER, line_index INTEGER, display_text TEXT)');
+      const ins = m.prepare('INSERT INTO paragraphs VALUES (?, ?, ?)');
+      const fill = (book, n, at) => { for (let i = 1; i <= n; i++) ins.run(book, i, at[i] || 'משה־רבנו אמר׃ כך׀ וכך׆ <b>שורה</b> (א)'); };
+      fill(1, 4500, { 2001: 'בֵּית' }); // nikud right after a chunk edge, no taamim
+      fill(2, 3000, { 2999: 'ב֑ית' }); // taamim only
+      fill(3, 2500, {}); // plain punctuation only
+      fill(4, 50, { 3: 'בְּרֵאשִׁ֖ית' }); // both early
+      const ma = { all: async (sql, params) => m.prepare(sql).all(...(params || [])) };
+      const mr = { forBook: () => ma };
+      for (const id of [1, 2, 3, 4]) {
+        const want = await voc.scanBookVocalization(mr, id);
+        assert.deepStrictEqual(await voc.scanBookVocalizationSql(mr, id), want, `synthetic book ${id}`);
+        assert.deepStrictEqual(await voc.scanBookVocalizationSql(mr, id, { chunk: 2000, totalLines: 5000 }), want, `synthetic book ${id} (chunked)`);
+      }
+      assert.deepStrictEqual(await voc.scanBookVocalizationSql(mr, 1), { hasNikud: true, hasTaamim: false });
+      assert.deepStrictEqual(await voc.scanBookVocalizationSql(mr, 2), { hasNikud: false, hasTaamim: true });
+      assert.deepStrictEqual(await voc.scanBookVocalizationSql(mr, 3), { hasNikud: false, hasTaamim: false });
+      let n = 0;
+      const counting = { forBook: () => ({ all: (sql, p) => (n++, ma.all(sql, p)) }) };
+      await voc.scanBookVocalizationSql(counting, 4);
+      assert.ok(n <= 2, `vocalized book: answered by the first probes (${n})`);
+      const hook = fs.readFileSync(path.join(ROOT, 'src/db/useBookVocalization.ts'), 'utf8');
+      assert.ok(hook.includes('scanBookVocalizationSql') && hook.includes('runAfterRender'), 'the reader toggles use the SQL scan, after the first frame');
+      m.close();
+    });
+
+    await check('perf: parallel check from the book itself == the library family index (every sample book); deferred past the first window', async () => {
+      const r = router();
+      const index = await qj.loadBookIndex(r);
+      for (const b of index.books.values()) {
+        const full = await pw.parallelMember(r, b.id);
+        queries = [];
+        const fast = await pw.parallelMember(r, b.id, { book: b });
+        assert.deepStrictEqual(fast, full, `book ${b.title}`);
+        assert.strictEqual(queries.length, 0, 'no query with the book at hand');
+      }
+      assert.strictEqual(await pw.parallelMember(r, 1000000001, { book: { title: 'משנה שבת', categoryPath: 'משנה/סדר מועד' } }), null, 'personal books never join a family');
+      const reader = fs.readFileSync(path.join(ROOT, 'src/components/reader/BookReader.tsx'), 'utf8');
+      assert.ok(/if \(!windowReady\) return;[\s\S]{0,200}runAfterRender\([\s\S]{0,200}parallelMember\(adapter, bookId, \{ book: bookIndex\.books\.get\(bookId\) \}\)/.test(reader), 'the reader checks after its first window, from the book index');
+    });
+
+    await check('perf: TOC read indexes - new schema, writable v6 databases upgraded on open, used by the Quick Jump / TOC queries', async () => {
+      const indexer = require('../shared/indexer');
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kodesh-idx-'));
+      try {
+        const u = openWritable(path.join(tmp, 'u.db'));
+        await indexer.ensureSchema(u.w, { kind: 'user' });
+        const names = async () => (await u.read.all("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_toc_%' ORDER BY name", [])).map((x) => x.name);
+        assert.deepStrictEqual(await names(), ['idx_toc_book_line', 'idx_toc_book_ref']);
+        // A v6 database built before the indexes existed: the old index, no new ones.
+        u.raw.exec('DROP INDEX idx_toc_book_line; DROP INDEX idx_toc_book_ref; CREATE INDEX idx_toc_book_parent_ref ON toc_nodes(book_id, parent_id, ref_key);');
+        assert.strictEqual(await indexer.ensureSchema(u.w, { kind: 'user' }), false);
+        assert.deepStrictEqual(await names(), ['idx_toc_book_line', 'idx_toc_book_ref'], 'upgraded on open, superseded index dropped');
+        let ddl = 0;
+        const spy = { ...u.w, exec: (sql) => (ddl++, u.w.exec(sql)) };
+        await indexer.ensureSchema(spy, { kind: 'user' });
+        assert.strictEqual(ddl, 0, 'a current database runs no DDL on open');
+        const plan = (sql, p) => u.read.all(`EXPLAIN QUERY PLAN ${sql}`, p).then((rows) => rows.map((x) => x.detail).join(' | '));
+        assert.ok(/idx_toc_book_ref/.test(await plan('SELECT id FROM toc_nodes WHERE book_id = ? AND ref_key IN (?) AND start_line >= ? AND start_line < ? AND level > ? ORDER BY level, start_line LIMIT 8', [1, 'א', 0, 9, 0])), 'findNode seeks (book_id, ref_key)');
+        assert.ok(/idx_toc_book_line/.test(await plan('SELECT MIN(start_line) AS e FROM toc_nodes WHERE book_id = ? AND start_line > ? AND level <= ?', [1, 5, 2])), 'rangeEnd seeks (book_id, start_line)');
+        const tocPlan = await plan('SELECT id, parent_id, level, title, ref_key, start_line FROM toc_nodes WHERE book_id = ? ORDER BY start_line, level', [1]);
+        assert.ok(/idx_toc_book_line/.test(tocPlan) && !/TEMP B-TREE/.test(tocPlan), `TOC read without a temp B-tree (${tocPlan})`);
+        u.raw.close();
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    });
+
+    await check('perf: read PRAGMAs shared by the app and the benchmark (mmap, memory temp store, page cache)', () => {
+      const { READ_ONLY_PRAGMAS } = require('../shared/dbPragmas');
+      for (const p of ['query_only = ON', 'temp_store = MEMORY', 'cache_size = -16384', 'mmap_size = 268435456']) assert.ok(READ_ONLY_PRAGMAS.includes(p), p);
+      const bench = fs.readFileSync(path.join(ROOT, 'scripts/perf-bench.js'), 'utf8');
+      assert.ok(bench.includes("app('dbPragmas')"), 'perf-bench measures with the shipped PRAGMAs');
+      const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+      assert.strictEqual(pkg.scripts['perf:bench'], 'node scripts/perf-bench.js');
+    });
+  } finally {
+    base.close();
+  }
 }

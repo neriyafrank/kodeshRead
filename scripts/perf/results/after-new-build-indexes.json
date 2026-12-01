@@ -1,0 +1,427 @@
+{
+  "db": "perf_library_newidx.db",
+  "runs": 9,
+  "date": "2026-12-01",
+  "results": [
+    {
+      "flow": "library",
+      "name": "open (connection + book index + FTS probe)",
+      "ms": 13.12,
+      "q": 3,
+      "note": "7684 books"
+    },
+    {
+      "flow": "library",
+      "name": "catalog: cache miss (pairing + trees)",
+      "ms": 789.23,
+      "q": 2,
+      "note": "10 sections"
+    },
+    {
+      "flow": "library",
+      "name": "catalog: cache hit (snapshot restore)",
+      "ms": 12.01,
+      "q": 2,
+      "note": "0.65 MB snapshot"
+    },
+    {
+      "flow": "library",
+      "name": "tree navigation (every section, 3 levels + commentaries)",
+      "ms": 0.25,
+      "q": 0,
+      "note": "14093 rows"
+    },
+    {
+      "flow": "library",
+      "name": "filter \"ש\" (keystroke)",
+      "ms": 0.87,
+      "q": 0,
+      "note": "1266 books"
+    },
+    {
+      "flow": "library",
+      "name": "filter \"שב\" (keystroke)",
+      "ms": 3.69,
+      "q": 0,
+      "note": "227 books"
+    },
+    {
+      "flow": "library",
+      "name": "filter \"שבת\" (keystroke)",
+      "ms": 2.78,
+      "q": 0,
+      "note": "109 books"
+    },
+    {
+      "flow": "library",
+      "name": "filter \"רמב\"ם\" (keystroke)",
+      "ms": 4.62,
+      "q": 0,
+      "note": "97 books"
+    },
+    {
+      "flow": "library",
+      "name": "filter \"משנה ברורה\" (keystroke)",
+      "ms": 2.84,
+      "q": 0,
+      "note": "0 books"
+    },
+    {
+      "flow": "library",
+      "name": "filter \"רש\"י על\" (keystroke)",
+      "ms": 5.15,
+      "q": 0,
+      "note": "3 books"
+    },
+    {
+      "flow": "library",
+      "name": "Quick Jump warm-up (aliases + abbreviation index)",
+      "ms": 377.94,
+      "q": 1,
+      "note": "59353 aliases"
+    },
+    {
+      "flow": "daily",
+      "name": "schedule (offline calendar)",
+      "ms": 0.12,
+      "q": 0,
+      "note": "parasha,dafYomi,mishna,rambam1,rambam3"
+    },
+    {
+      "flow": "daily",
+      "name": "resolve cards (cold)",
+      "ms": 1.29,
+      "q": 8,
+      "note": "5/5 targets"
+    },
+    {
+      "flow": "daily",
+      "name": "resolve cards (cold, paths not exact: fallback lookup)",
+      "ms": 5.11,
+      "q": 9,
+      "note": "5/5 targets"
+    },
+    {
+      "flow": "daily",
+      "name": "resolve cards (warm connection)",
+      "ms": 0.12,
+      "q": 3,
+      "note": ""
+    },
+    {
+      "flow": "daily",
+      "name": "return to Home (cached)",
+      "ms": 0,
+      "q": 0,
+      "note": "sync peek: rendered on the first frame"
+    },
+    {
+      "flow": "daily",
+      "name": "jump → reader first window: parasha שלישי",
+      "ms": 1.84,
+      "q": 5,
+      "note": "line 1145, 400 rows"
+    },
+    {
+      "flow": "daily",
+      "name": "jump → reader first window: dafYomi ערכין יד.",
+      "ms": 2.05,
+      "q": 5,
+      "note": "line 218, 400 rows"
+    },
+    {
+      "flow": "daily",
+      "name": "jump → reader first window: mishna נגעים ד, ט",
+      "ms": 0.77,
+      "q": 5,
+      "note": "line 29, 91 rows"
+    },
+    {
+      "flow": "daily",
+      "name": "jump → reader first window: rambam1 הלכות שחיטה ד",
+      "ms": 1.27,
+      "q": 4,
+      "note": "line 50, 400 rows"
+    },
+    {
+      "flow": "daily",
+      "name": "jump → reader first window: rambam3 הלכות מלווה ולווה כב",
+      "ms": 1.37,
+      "q": 4,
+      "note": "line 338, 400 rows"
+    },
+    {
+      "flow": "reader",
+      "name": "small: first window @1 (cold)",
+      "ms": 0.58,
+      "q": 5,
+      "note": "12 rows"
+    },
+    {
+      "flow": "reader",
+      "name": "small: first window @1 (warm)",
+      "ms": 0.06,
+      "q": 3,
+      "note": ""
+    },
+    {
+      "flow": "reader",
+      "name": "small: scroll 10 chunks forward",
+      "ms": 0.02,
+      "q": 0,
+      "note": "0 chunks"
+    },
+    {
+      "flow": "reader",
+      "name": "small: background work on open (vocalization + parallel check)",
+      "ms": 0.51,
+      "q": 2,
+      "note": "nikud=true taamim=false parallel=shas"
+    },
+    {
+      "flow": "reader",
+      "name": "small: TOC drawer load",
+      "ms": 0.28,
+      "q": 1,
+      "note": "4 nodes"
+    },
+    {
+      "flow": "reader",
+      "name": "medium: first window @1 (cold)",
+      "ms": 3.4,
+      "q": 5,
+      "note": "400 rows"
+    },
+    {
+      "flow": "reader",
+      "name": "medium: first window @1 (warm)",
+      "ms": 2.42,
+      "q": 3,
+      "note": ""
+    },
+    {
+      "flow": "reader",
+      "name": "medium: first window @3354 (cold)",
+      "ms": 1.85,
+      "q": 5,
+      "note": "400 rows"
+    },
+    {
+      "flow": "reader",
+      "name": "medium: first window @3354 (warm)",
+      "ms": 1.3,
+      "q": 3,
+      "note": ""
+    },
+    {
+      "flow": "reader",
+      "name": "medium: scroll 10 chunks forward",
+      "ms": 14.46,
+      "q": 32,
+      "note": "10 chunks"
+    },
+    {
+      "flow": "reader",
+      "name": "medium: background work on open (vocalization + parallel check)",
+      "ms": 15.67,
+      "q": 4,
+      "note": "nikud=true taamim=false parallel=shas"
+    },
+    {
+      "flow": "reader",
+      "name": "medium: TOC drawer load",
+      "ms": 0.65,
+      "q": 1,
+      "note": "312 nodes"
+    },
+    {
+      "flow": "reader",
+      "name": "large: first window @1 (cold)",
+      "ms": 1.22,
+      "q": 4,
+      "note": "400 rows"
+    },
+    {
+      "flow": "reader",
+      "name": "large: first window @1 (warm)",
+      "ms": 0.73,
+      "q": 2,
+      "note": ""
+    },
+    {
+      "flow": "reader",
+      "name": "large: first window @59800 (cold)",
+      "ms": 1.38,
+      "q": 4,
+      "note": "400 rows"
+    },
+    {
+      "flow": "reader",
+      "name": "large: first window @59800 (warm)",
+      "ms": 0.73,
+      "q": 2,
+      "note": ""
+    },
+    {
+      "flow": "reader",
+      "name": "large: scroll 10 chunks forward",
+      "ms": 4.59,
+      "q": 22,
+      "note": "10 chunks"
+    },
+    {
+      "flow": "reader",
+      "name": "large: background work on open (vocalization + parallel check)",
+      "ms": 95.18,
+      "q": 20,
+      "note": "nikud=false taamim=false parallel=-"
+    },
+    {
+      "flow": "reader",
+      "name": "large: TOC drawer load",
+      "ms": 15.52,
+      "q": 1,
+      "note": "12987 nodes"
+    },
+    {
+      "flow": "quickjump",
+      "name": "\"שבת ב:\" (cold)",
+      "ms": 227.01,
+      "q": 14,
+      "note": "שבת → 10"
+    },
+    {
+      "flow": "quickjump",
+      "name": "\"שבת ב:\" (warm)",
+      "ms": 0.45,
+      "q": 9,
+      "note": ""
+    },
+    {
+      "flow": "quickjump",
+      "name": "\"רמב\"ם מלכים ז\" (cold)",
+      "ms": 24.14,
+      "q": 2,
+      "note": "משנה תורה, הלכות מלכים ומלחמות → 98"
+    },
+    {
+      "flow": "quickjump",
+      "name": "\"רמב\"ם מלכים ז\" (warm)",
+      "ms": 0.05,
+      "q": 1,
+      "note": ""
+    },
+    {
+      "flow": "quickjump",
+      "name": "\"שוע אוח כה ה\" (cold)",
+      "ms": 239.33,
+      "q": 3,
+      "note": "שולחן ערוך, אורח חיים → 73 (partial)"
+    },
+    {
+      "flow": "quickjump",
+      "name": "\"שוע אוח כה ה\" (warm)",
+      "ms": 0.1,
+      "q": 2,
+      "note": ""
+    },
+    {
+      "flow": "quickjump",
+      "name": "\"בראשית א ג\" (cold)",
+      "ms": 237.74,
+      "q": 6,
+      "note": "בראשית → 5"
+    },
+    {
+      "flow": "quickjump",
+      "name": "\"בראשית א ג\" (warm)",
+      "ms": 0.12,
+      "q": 4,
+      "note": ""
+    },
+    {
+      "flow": "quickjump",
+      "name": "\"ברכות ב.\" (cold)",
+      "ms": 231.41,
+      "q": 14,
+      "note": "ברכות → 2"
+    },
+    {
+      "flow": "quickjump",
+      "name": "\"ברכות ב.\" (warm)",
+      "ms": 0.43,
+      "q": 9,
+      "note": ""
+    },
+    {
+      "flow": "quickjump",
+      "name": "\"וישלח שני\" (cold)",
+      "ms": 265.91,
+      "q": 3,
+      "note": "בראשית → 975"
+    },
+    {
+      "flow": "quickjump",
+      "name": "\"וישלח שני\" (warm)",
+      "ms": 0.07,
+      "q": 2,
+      "note": ""
+    },
+    {
+      "flow": "quickjump",
+      "name": "\"כף החיים תתקצט ה\" (cold)",
+      "ms": 210.77,
+      "q": 4,
+      "note": "כף החיים → 72881"
+    },
+    {
+      "flow": "quickjump",
+      "name": "\"כף החיים תתקצט ה\" (warm)",
+      "ms": 0.12,
+      "q": 4,
+      "note": ""
+    },
+    {
+      "flow": "quickjump",
+      "name": "typing \"שבת ב:\" before warm-up (sum of keystrokes)",
+      "ms": 228.8,
+      "q": 36,
+      "note": "6 keystrokes, worst 240.9ms"
+    },
+    {
+      "flow": "quickjump",
+      "name": "typing \"רמב\"ם מלכים ז\" before warm-up (sum of keystrokes)",
+      "ms": 279.25,
+      "q": 39,
+      "note": "13 keystrokes, worst 224.7ms"
+    },
+    {
+      "flow": "quickjump",
+      "name": "typing \"שבת ב:\" after warm-up (sum of keystrokes)",
+      "ms": 7.23,
+      "q": 36,
+      "note": "6 keystrokes, worst 5.2ms"
+    },
+    {
+      "flow": "quickjump",
+      "name": "typing \"רמב\"ם מלכים ז\" after warm-up (sum of keystrokes)",
+      "ms": 9.66,
+      "q": 39,
+      "note": "13 keystrokes, worst 5.4ms"
+    },
+    {
+      "flow": "quickjump",
+      "name": "typing \"שוע אוח כה ה\" after warm-up (sum of keystrokes)",
+      "ms": 9.17,
+      "q": 44,
+      "note": "12 keystrokes, worst 5.2ms"
+    },
+    {
+      "flow": "quickjump",
+      "name": "deep jump: \"כף החיים תתקצט ה\" → reader first window",
+      "ms": 217.87,
+      "q": 8,
+      "note": "line 72881, 400 rows"
+    }
+  ]
+}

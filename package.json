@@ -58,6 +58,7 @@
     "e2e:library": "node scripts/e2e-library.js",
     "e2e:reader": "node scripts/e2e-reader.js",
     "typecheck": "tsc --noEmit",
+    "perf:bench": "node scripts/perf-bench.js",
     "lint": "expo lint",
     "prebuild:android": "expo prebuild --platform android --clean",
     "apk": "expo prebuild --platform android --clean && cd android && ./gradlew assembleRelease",

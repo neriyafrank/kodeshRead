@@ -98,3 +98,5 @@ export function resolveInBook(
 
 /** Builds Quick Jump's lazy indexes cooperatively (after the first paint) so the first keystroke is fast. */
 export function warmQuickJump(index: BookIndex, pause?: () => Promise<void>): Promise<void>;
+/** Books up to this many lines have their TOC read once per library generation for resolveInBook. */
+export const TOC_MEMO_MAX_LINES: number;

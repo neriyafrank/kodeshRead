@@ -69,6 +69,7 @@ import { useLibrary } from '../../db/LibraryContext';
 import { readerFont } from '../../fonts';
 import { useChumashBook, useChumashDividers } from '../../services/parshiotNav';
 import { cancelPrefetch, takePrefetched } from '../../services/searchPrefetch';
+import { runAfterRender } from '../../lib/perf';
 import { useSettings } from '../../state/settingsStore';
 import { useTabs, type JumpRequest, type ReaderTab } from '../../state/tabsStore';
 import { spacing, useAppTheme, type Palette } from '../../theme';
@@ -441,20 +442,27 @@ function BookReaderImpl({ tab }: Props) {
   // --- commentary drawer --------------------------------------------------------------
   // A book of a parallel family (טור / שו"ע / ערוך השולחן, משנה / בבלי / ירושלמי, חומש / מדרש רבה ...)
   // opens the drawer from any paragraph: its parallel סימן / פרק / פרשה is shown even without commentaries.
+  // Answered from the book's own title + folder (book index entry), after the first window rendered: never contends
+  // with the Time to First Text.
   const parallelRef = useRef(false);
+  const windowReady = win != null;
   useEffect(() => {
+    if (!windowReady) return;
     let alive = true;
     parallelRef.current = false;
-    parallelMember(adapter, bookId).then(
-      (m) => {
-        if (alive) parallelRef.current = !!m;
-      },
-      () => undefined,
-    );
+    runAfterRender(() => {
+      if (!alive) return;
+      parallelMember(adapter, bookId, { book: bookIndex.books.get(bookId) }).then(
+        (m) => {
+          if (alive) parallelRef.current = !!m;
+        },
+        () => undefined,
+      );
+    });
     return () => {
       alive = false;
     };
-  }, [adapter, bookId]);
+  }, [adapter, bookId, bookIndex, windowReady]);
   const selectedLine = selected?.line ?? null;
   const selectedRef = useRef<number | null>(null);
   selectedRef.current = selectedLine;
@@ -556,6 +564,9 @@ function BookReaderImpl({ tab }: Props) {
     jumpTo(row.line_index, false);
   };
 
+  // Stable list callbacks: FlashList gets the same functions on every reader re-render (scroll saves, highlight, drawer).
+  const itemType = useCallback((r: ReaderRow) => (r.is_heading ? 'h' : dividers?.has(r.line_index) ? 'd' : 'p'), [dividers]);
+
   const renderItem = useCallback(
     ({ item }: { item: ReaderRow }) => (
       <ParagraphView
@@ -590,8 +601,8 @@ function BookReaderImpl({ tab }: Props) {
           ref={listRef}
           data={win.rows}
           extraData={renderItem}
-          keyExtractor={(r) => String(r.line_index)}
-          getItemType={(r) => (r.is_heading ? 'h' : dividers?.has(r.line_index) ? 'd' : 'p')}
+          keyExtractor={keyOfRow}
+          getItemType={itemType}
           renderItem={renderItem}
           initialScrollIndex={win.initialIndex}
           initialScrollIndexParams={{ viewOffset: win.initialViewOffset }}
@@ -602,7 +613,7 @@ function BookReaderImpl({ tab }: Props) {
           onStartReachedThreshold={1.5}
           onScroll={onScroll}
           scrollEventThrottle={16}
-          ListHeaderComponent={<View style={{ height: spacing.sm }} />}
+          ListHeaderComponent={LIST_HEADER}
           ListFooterComponent={
             totalLines != null && win.range.to >= totalLines ? (
               // Extra room so the last lines can still be scrolled up to the reading line.
@@ -661,6 +672,9 @@ function BookReaderImpl({ tab }: Props) {
     </View>
   );
 }
+
+const keyOfRow = (r: ReaderRow) => String(r.line_index);
+const LIST_HEADER = <View style={{ height: spacing.sm }} />;
 
 interface RowProps {
   row: ReaderRow;

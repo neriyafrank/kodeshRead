@@ -316,6 +316,20 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > books open only for the latest tap while Home is focused. Self-tested (section 20 `query cache:` / `nav guard:` /
 > `live filter:` / `Quick Jump warm-up`).
 
+> **Performance benchmark & hot paths (`npm run perf:bench`):** `scripts/perf-bench.js` times the 4 core flows (library open /
+> catalog / filter / Quick Jump warm-up, daily-study resolve + jump, reader first window / scroll / on-open background work, Quick
+> Jump lookups / typing / deep jump) cold + warm over node:sqlite with the app's read PRAGMAs (`shared/dbPragmas.js`: query_only,
+> temp_store MEMORY, cache_size, `mmap_size` 256 MB). Default DB = deterministic synthetic full-scale library
+> (`scripts/perf/synthLibrary.js`, every path of `otzaria_index_only.txt`, built once into git-ignored `dist/perf/`); `--db=`,
+> `--explain` (query plans), `--json=` / `--compare=` (before / after table; results in `scripts/perf/results/`), `--code=<worktree>`
+> (measure an older commit's `shared/`). Hot-path rules: daily study = `dailyLearning.createDailyLearningCache` (sync `peek` on Home
+> remount) + ONE batched fallback lookup; `quickJump.resolveInBook` reads a book's TOC once per library generation (router-keyed LRU,
+> books <= `TOC_MEMO_MAX_LINES`; larger books keep the indexed SQL steps), prefix suggestions use first-two-letter buckets in insertion
+> order, `canonicalForms` memoizes per token; the reader's nikud / taamim scan is `scanBookVocalizationSql` (EXISTS + GLOB, no text to
+> JS) and, like `parallelMember(..., { book })` (no family index), runs after the first window. Schema (no version bump): toc indexes
+> `idx_toc_book_ref (book_id, ref_key, start_line)` + `idx_toc_book_line (book_id, start_line, level)` replace
+> `idx_toc_book_parent_ref` (`indexer.ensureReadIndexes` upgrades writable v6 DBs on open). Self-tested (section 22 `perf:`).
+
 > **About screen & library license:** `src/app/about.tsx` (`אודות`, entries: Home footer `open-about`, library manager
 > `manager-open-about`; header Back = `nav.back`) shows version + attribution from `shared/about.js` (`Sivan22/otzaria-library`,
 > CC BY-NC-SA 4.0; external texts keep their own licenses). Keep it equal to the workflow's default `source_repo` and update the

@@ -28,6 +28,8 @@ const { createLineSplitter } = require('./bookStream');
  *    the links phase) + import_queue (SQLite-backed BFS scan queue of a streaming import) +
  *    ingestion_state.skipped_count / scanned_dirs / links_done / links_total. Readers ignore
  *    all of them, so v5 libraries stay fully usable (migrateSchema adds them to writable DBs).
+ *    Later (same version, reader-compatible): the TOC read-path indexes idx_toc_book_ref / idx_toc_book_line replace
+ *    idx_toc_book_parent_ref (ensureReadIndexes adds them to writable v6 databases on open).
  */
 const SCHEMA_VERSION = 6;
 /** First id of the personal library's namespace (core ids stay below it). */
@@ -70,7 +72,13 @@ CREATE TABLE toc_nodes (
   ref_key TEXT NOT NULL,
   start_line INTEGER NOT NULL
 );
-CREATE INDEX idx_toc_book_parent_ref ON toc_nodes(book_id, parent_id, ref_key);
+-- Read-path indexes (no schema version bump: older apps read these libraries unchanged):
+--   (book_id, ref_key, start_line)   Quick Jump / daily study findNode: ref_key IN (...) AND start_line range
+--   (book_id, start_line, level)     range ends (MIN(start_line) > ?) and every "ORDER BY start_line, level" TOC read
+--                                    without a temp B-tree. They replace (book_id, parent_id, ref_key): no query
+--                                    filters on parent_id.
+CREATE INDEX idx_toc_book_ref ON toc_nodes(book_id, ref_key, start_line);
+CREATE INDEX idx_toc_book_line ON toc_nodes(book_id, start_line, level);
 
 CREATE TABLE paragraphs (
   id INTEGER PRIMARY KEY,
@@ -267,6 +275,7 @@ async function ensureSchema(db, opts) {
     // Cold start: a database created by this schema version needs no migration (no DDL / write lock on every launch).
     const v = await db.all("SELECT value FROM meta WHERE key = 'script_version'", []).catch(() => []);
     if (!(v[0] && Number(v[0].value) === SCHEMA_VERSION)) await migrateSchema(db);
+    else await ensureReadIndexes(db).catch(() => undefined); // an optimization only: never fails an open
     return false;
   }
   const ddl = ((await sqliteHasFts5(db)) ? SCHEMA : SCHEMA.replace(FTS_TABLE_RE, '')) + REF_LINKS_SCHEMA + INGESTION_SCHEMA + BOOK_UNITS_SCHEMA + IMPORT_QUEUE_SCHEMA;
@@ -305,6 +314,26 @@ async function migrateSchema(db) {
   await db.exec(IMPORT_QUEUE_SCHEMA);
   // v4 -> v5: the covering (start, end) indexes replace the start-only ones.
   await db.exec('DROP INDEX IF EXISTS idx_ref_links_base; DROP INDEX IF EXISTS idx_ref_links_comm;');
+  await ensureReadIndexes(db);
+}
+
+/** The TOC read-path indexes of the current SCHEMA (see there), added to a writable library that predates them. */
+const READ_INDEXES = {
+  idx_toc_book_ref: 'CREATE INDEX IF NOT EXISTS idx_toc_book_ref ON toc_nodes(book_id, ref_key, start_line)',
+  idx_toc_book_line: 'CREATE INDEX IF NOT EXISTS idx_toc_book_line ON toc_nodes(book_id, start_line, level)',
+};
+
+/**
+ * Adds missing READ_INDEXES (one read of sqlite_master when nothing is missing: no DDL / write lock on a normal launch)
+ * and drops the superseded (book_id, parent_id, ref_key) index once they exist. Writable databases only (user /
+ * starter / builds): the downloaded core and extended libraries are opened read-only and get them from their build.
+ */
+async function ensureReadIndexes(db) {
+  const have = new Set((await db.all("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_toc_%'", [])).map((r) => r.name));
+  const missing = Object.keys(READ_INDEXES).filter((n) => !have.has(n));
+  if (!missing.length && !have.has('idx_toc_book_parent_ref')) return;
+  for (const n of missing) await db.exec(READ_INDEXES[n]);
+  await db.exec('DROP INDEX IF EXISTS idx_toc_book_parent_ref');
 }
 
 // ---------------------------------------------------------------------------

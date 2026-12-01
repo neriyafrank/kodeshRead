@@ -426,19 +426,35 @@ async function findLibraryBooks(db, paths) {
     const files = missing.map((p) => `${p}.txt`);
     const rows = await s.adapter.all(`SELECT id, title, total_lines, file_path FROM books WHERE file_path IN (${files.map(() => '?').join(',')})`, files);
     for (const r of rows) out.set(String(r.file_path).replace(/\.txt$/, ''), { id: r.id, title: r.title, totalLines: r.total_lines });
-    for (const p of missing.filter((x) => !out.has(x))) {
-      const name = p.split('/').pop();
-      const top = p.split('/')[0];
-      const hit = await s.adapter.all(
-        `SELECT b.id, b.title, b.total_lines, b.file_path FROM books b
-          WHERE b.file_path LIKE ? OR (b.file_path LIKE ? AND b.file_path LIKE ? AND b.file_path NOT LIKE '%מפרשים%')
-          ORDER BY length(b.file_path) LIMIT 1`,
-        [`%/${p}.txt`, `%/${name}.txt`, `%${top}/%`],
-      );
-      if (hit[0]) out.set(p, { id: hit[0].id, title: hit[0].title, totalLines: hit[0].total_lines });
+    const rest = missing.filter((x) => !out.has(x));
+    if (!rest.length) continue;
+    // Fallback (another folder layout, e.g. an on-device build below "אוצריא/"): ONE pass over `books` for every
+    // remaining path (it used to be one unindexed LIKE scan per path), then the old per-path rule in JS:
+    //   "%/<path>.txt", else "%/<name>.txt" inside the same corpus folder and outside מפרשים; shortest path wins.
+    const names = [...new Set(rest.map((p) => p.split('/').pop()))];
+    const cands = await s.adapter.all(
+      `SELECT id, title, total_lines, file_path FROM books WHERE ${names.map(() => 'file_path LIKE ?').join(' OR ')} ORDER BY id`,
+      names.map((n) => `%/${n}.txt`),
+    );
+    for (const p of rest) {
+      const hit = pickFallback(cands, p);
+      if (hit) out.set(p, { id: hit.id, title: hit.title, totalLines: hit.total_lines });
     }
   }
   return out;
+}
+
+/** The fallback rule of findLibraryBooks for one path over candidate rows (same semantics as the former LIKE query). */
+function pickFallback(rows, p) {
+  const name = p.split('/').pop();
+  const top = p.split('/')[0];
+  let best = null;
+  for (const r of rows) {
+    const f = String(r.file_path);
+    const ok = f.endsWith(`/${p}.txt`) || (f.endsWith(`/${name}.txt`) && f.includes(`${top}/`) && !f.includes('מפרשים'));
+    if (ok && (!best || f.length < String(best.file_path).length)) best = r;
+  }
+  return best;
 }
 
 /**
@@ -467,25 +483,70 @@ async function resolveTarget(db, book, loc) {
 async function resolveDailyLearning(db, schedule) {
   const paths = schedule.items.flatMap((it) => it.targets.map((t) => t.path));
   const books = await findLibraryBooks(db, paths);
-  const items = [];
-  for (const it of schedule.items) {
-    const targets = [];
-    for (const t of it.targets) {
-      const b = books.get(t.path);
-      if (!b) {
-        targets.push({ ...t, available: false, bookId: null, libraryTitle: null, line: null, exact: false });
-        continue;
-      }
-      try {
-        const r = await resolveTarget(db, b, t.loc);
-        targets.push({ ...t, available: true, bookId: b.id, libraryTitle: b.title, line: r.line, exact: r.exact });
-      } catch {
-        targets.push({ ...t, available: true, bookId: b.id, libraryTitle: b.title, line: 1, exact: false });
-      }
+  const resolveOne = async (t) => {
+    const b = books.get(t.path);
+    if (!b) return { ...t, available: false, bookId: null, libraryTitle: null, line: null, exact: false };
+    try {
+      const r = await resolveTarget(db, b, t.loc);
+      return { ...t, available: true, bookId: b.id, libraryTitle: b.title, line: r.line, exact: r.exact };
+    } catch {
+      return { ...t, available: true, bookId: b.id, libraryTitle: b.title, line: 1, exact: false };
     }
-    items.push({ ...it, targets, available: targets.some((t) => t.available) });
-  }
+  };
+  // Every target at once: the per-target TOC lookups are independent (order of the results is kept).
+  const items = await Promise.all(
+    schedule.items.map(async (it) => {
+      const targets = await Promise.all(it.targets.map(resolveOne));
+      return { ...it, targets, available: targets.some((t) => t.available) };
+    }),
+  );
   return { ...schedule, items };
+}
+
+const civilKey = (d) => `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+
+/**
+ * Resolved schedules per (library, generation, civil date, ארץ ישראל / חו"ל), shared by every mount of the Home card:
+ *   load(db, generation, date, il)  -> Promise<ResolvedSchedule> (concurrent callers share one resolution; a failure is
+ *                                      not cached, so the next call retries)
+ *   peek(db, generation, date, il)  -> the resolved schedule, synchronously, or null: returning to Home renders the
+ *                                      cards on its FIRST frame (no "טוען…" frame, no extra render, no query)
+ * Fully offline (computeDailyLearning is a pure calendar computation; nothing waits on the network). Bounded.
+ */
+function createDailyLearningCache(opts) {
+  const max = Math.max(1, (opts && opts.max) || 8);
+  const resolve = (opts && opts.resolve) || ((db, date, il) => resolveDailyLearning(db, computeDailyLearning(date, { il })));
+  const entries = new Map(); // key -> { db, promise, value }
+  const keyOf = (generation, date, il) => `${generation}|${civilKey(date)}|${il ? 'il' : 'diaspora'}`;
+  return {
+    peek(db, generation, date, il) {
+      const e = entries.get(keyOf(generation, date, il));
+      return e && e.db === db && e.value ? e.value : null;
+    },
+    load(db, generation, date, il) {
+      const key = keyOf(generation, date, il);
+      const hit = entries.get(key);
+      if (hit && hit.db === db) return hit.promise;
+      if (entries.size >= max) entries.delete(entries.keys().next().value);
+      const entry = { db, promise: null, value: null };
+      // Inside the promise: a calendar error becomes a rejection (the card's error state), never a synchronous throw.
+      entry.promise = Promise.resolve()
+        .then(() => resolve(db, date, il))
+        .then((value) => {
+          entry.value = value;
+          return value;
+        });
+      entry.promise.catch(() => {
+        if (entries.get(key) === entry) entries.delete(key);
+      });
+      entries.set(key, entry);
+      return entry.promise;
+    },
+    clear: () => entries.clear(),
+    get size() {
+      return entries.size;
+    },
+  };
 }
 
 /**
@@ -525,4 +586,5 @@ module.exports = {
   findLibraryBooks,
   resolveTarget,
   resolveDailyLearning,
+  createDailyLearningCache,
 };
