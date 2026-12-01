@@ -4,7 +4,7 @@ name: Build Android APK
 #
 #   npm ci -> db:ensure -> expo prebuild -> gradlew assembleRelease -> keren-zavit-<sha>.apk
 #
-# Signing: with the four ANDROID_KEYSTORE_* / ANDROID_KEY_* secrets set, the release is signed with
+# Signing: with the four ANDROID_KEYSTORE_* / ANDROID_KEY_* secrets (or the shorter KEYSTORE_BASE64 / KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD) set, the release is signed with
 # that keystore (plugins/withAndroidReleaseSigning.js, same key every run = in-place upgrades on the
 # phone). Without them the generated project signs with the debug keystore, so the APK still installs.
 #
@@ -57,10 +57,10 @@ jobs:
       - name: Decode release keystore (optional)
         id: keystore
         env:
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 || secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || secrets.KEY_PASSWORD }}
         run: |
           if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
             f="$RUNNER_TEMP/release.keystore"
