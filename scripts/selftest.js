@@ -4232,6 +4232,56 @@ async function refAlignTests() {
     assert.strictEqual(toc.tocPanelWidth([220, 220, 220], { min: 200, cap: 340 }), 340, 'three wide columns: capped (they scroll)');
     assert.strictEqual(toc.tocPanelWidth([108], { min: 200, cap: 150 }), 150, 'a cap below the minimum wins');
   });
+  await check('TOC columns: every row above the current chapter is rendered and reachable (no initialScrollIndex trap, Android)', () => {
+    const toc = require('../shared/tocColumns');
+    const ROW = 44;
+    // Mishnah נגעים: 14 chapters, reading פרק י (index 9). A phone column shows ~13 rows: everything fits -> offset 0,
+    // so פרק א stays at the top of the column (was: 9 blank row-heights above פרק י on Android / Fabric).
+    assert.strictEqual(toc.tocScrollOffset({ index: 9, count: 14, rowHeight: ROW, viewport: 600 }), 0, '14 chapters fit: no scroll');
+    assert.strictEqual(toc.tocScrollOffset({ index: 13, count: 14, rowHeight: ROW, viewport: 616 }), 0, 'exactly fits: no scroll');
+    // A short viewport: scroll to show 2 rows above the current chapter, but never past the last row.
+    assert.strictEqual(toc.tocScrollOffset({ index: 9, count: 14, rowHeight: ROW, viewport: 300 }), 7 * ROW);
+    assert.strictEqual(toc.tocScrollOffset({ index: 13, count: 14, rowHeight: ROW, viewport: 300 }), 14 * ROW - 300, 'clamped to the last row');
+    // Near the top / nothing selected / not laid out yet.
+    assert.strictEqual(toc.tocScrollOffset({ index: 1, count: 150, rowHeight: ROW, viewport: 600 }), 0, 'second row: stays at the top');
+    assert.strictEqual(toc.tocScrollOffset({ index: -1, count: 150, rowHeight: ROW, viewport: 600 }), 0, 'no selection: top');
+    assert.strictEqual(toc.tocScrollOffset({ index: 0, count: 0, rowHeight: ROW, viewport: 600 }), 0, 'empty column');
+    assert.strictEqual(toc.tocScrollOffset({ index: 9, count: 14, rowHeight: ROW, viewport: 0 }), null, 'no viewport yet: do not scroll');
+    // A long book (תהלים 150, the last chapter): clamped to content - viewport; an index past the end clamps too.
+    assert.strictEqual(toc.tocScrollOffset({ index: 149, count: 150, rowHeight: ROW, viewport: 600 }), 150 * ROW - 600);
+    assert.strictEqual(toc.tocScrollOffset({ index: 999, count: 150, rowHeight: ROW, viewport: 600 }), 150 * ROW - 600);
+    for (const [count, viewport] of [[14, 600], [14, 300], [36, 520], [150, 600], [697, 700]]) {
+      for (let index = -1; index < count; index++) {
+        const y = toc.tocScrollOffset({ index, count, rowHeight: ROW, viewport });
+        assert.ok(y >= 0 && y <= Math.max(0, count * ROW - viewport), `offset in [0, max] (${count} rows, index ${index}: ${y})`);
+        if (index >= 0 && count * ROW > viewport) assert.ok(index * ROW >= y && (index + 1) * ROW <= y + viewport, `the current row is on screen (${count}/${index})`);
+      }
+    }
+    // Short / medium columns mount every row (no virtualization); only very long ones use a FlatList.
+    assert.strictEqual(toc.tocListMode(14), 'plain');
+    assert.strictEqual(toc.tocListMode(toc.TOC_PLAIN_MAX), 'plain');
+    assert.strictEqual(toc.tocListMode(toc.TOC_PLAIN_MAX + 1), 'virtual');
+    assert.ok(toc.TOC_PLAIN_MAX >= 312, 'a whole tractate of amudim (שבת: 312) is a plain list');
+    // Model of React Native's VirtualizedList with initialScrollIndex: it renders [isi, isi + initialNumToRender) and holds
+    // that window until a scroll event; a column that fits (scroll clamped to 0) gets none -> rows above isi blank.
+    const rnRendered = ({ count, initialScrollIndex, initialNumToRender = 30, viewport }) => {
+      const isi = initialScrollIndex ?? 0;
+      const clamped = Math.max(0, Math.min(isi * ROW, count * ROW - viewport));
+      const scrollEvent = isi > 0 && clamped !== 0; // no event when the offset does not change (Fabric)
+      if (isi > 0 && !scrollEvent) return Array.from({ length: Math.min(count, isi + initialNumToRender) - isi }, (_, i) => isi + i);
+      return Array.from({ length: count }, (_, i) => i);
+    };
+    assert.deepStrictEqual(rnRendered({ count: 14, initialScrollIndex: 7, viewport: 640 }).slice(0, 1), [7], 'the old props: rows 0..6 never mount');
+    assert.strictEqual(rnRendered({ count: 14, initialScrollIndex: undefined, viewport: 640 }).length, 14, 'no initialScrollIndex: every row');
+    // Source guard: the TOC never passes initialScrollIndex / clipped subviews (Android default true) to its lists.
+    const src = fs.readFileSync(path.join(ROOT, 'src/components/reader/TocDrawer.tsx'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+    assert.ok(!/initialScrollIndex/.test(src), 'TocDrawer: no initialScrollIndex');
+    assert.ok(!/contentOffset=/.test(src), 'TocDrawer: no contentOffset prop');
+    const lists = src.split(/<(?:FlatList|ScrollView)(?=\s)/).slice(1).map((b) => b.slice(0, b.search(/\n\s*\/?>/)));
+    assert.ok(lists.length >= 5, `TOC lists found (${lists.length})`);
+    const vertical = lists.filter((b) => !/\bhorizontal\b/.test(b));
+    for (const b of vertical) assert.ok(/removeClippedSubviews=\{false\}/.test(b), `every vertical TOC list keeps its rows mounted: ${b.slice(0, 80).replace(/\s+/g, ' ')}`);
+  });
   await check('TOC columns: inline verses from the sample DB (Tanach chapters have no verse headings)', async () => {
     const toc = require('../shared/tocColumns');
     const dbFile = path.join(ROOT, 'assets/db/library.db');

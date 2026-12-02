@@ -30,8 +30,8 @@
  *
  * The drawer navigates the current book only ("לימוד יומי" lives on the Library screen).
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions, type ScrollViewInstance } from 'react-native';
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { ActivityIndicator, FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions, type LayoutChangeEvent, type ScrollViewInstance } from 'react-native';
 
 import { normalizeHebrew } from '../../../shared/hebrew';
 import { groupTocTree } from '../../../shared/halachaTopics';
@@ -49,7 +49,9 @@ import {
   pathForLine,
   tocColumnWidth,
   tocColumns,
+  tocListMode,
   tocPanelWidth,
+  tocScrollOffset,
   verseForLine,
   type InlineVerse,
   type TocTree,
@@ -240,6 +242,67 @@ function TocPanel({ bookId, bookTitle, currentLine, onClose, onSelect, cap, onFi
   );
 }
 
+/**
+ * One TOC column's rows (fixed height ROW_H), opened scrolled to `selectedIndex`.
+ *
+ * Never `initialScrollIndex`: React Native's VirtualizedList then mounts only the rows from that index on and freezes its
+ * window until a scroll event arrives; a column that fits the screen (or whose scroll is clamped) gets none on Android /
+ * Fabric, so every row above the current chapter stayed a blank spacer and could not be reached (Mishnah נגעים, פרק י of
+ * 14). Instead: up to TOC_PLAIN_MAX rows are all mounted in a plain ScrollView; longer columns use a FlatList (no
+ * initialScrollIndex, no clipped subviews). Either way the list scrolls ONCE after its viewport and content are measured,
+ * to `tocScrollOffset` (clamped to [0, content - viewport]: 0 when everything fits, so the first row stays on top).
+ */
+function TocList<T>({ data, keyOf, selectedIndex, renderRow, testID }: { data: readonly T[]; keyOf: (item: T) => string; selectedIndex: number; renderRow: (item: T) => ReactElement; testID?: string }) {
+  const plain = tocListMode(data.length) === 'plain';
+  const scrollRef = useRef<ScrollViewInstance | null>(null);
+  const listRef = useRef<FlatList<T> | null>(null);
+  const viewport = useRef(0);
+  const content = useRef(0);
+  const aligned = useRef(false);
+  const align = () => {
+    if (aligned.current || content.current < data.length * ROW_H - 1) return; // rows not measured yet
+    const y = tocScrollOffset({ index: selectedIndex, count: data.length, rowHeight: ROW_H, viewport: viewport.current });
+    if (y == null) return; // no viewport yet
+    aligned.current = true;
+    if (y <= 0) return; // everything fits / the current row is near the top: stay at offset 0
+    if (plain) scrollRef.current?.scrollTo({ y, animated: false });
+    else listRef.current?.scrollToOffset({ offset: y, animated: false });
+  };
+  const onLayout = (e: LayoutChangeEvent) => {
+    viewport.current = e.nativeEvent.layout.height;
+    align();
+  };
+  const onContentSizeChange = (_w: number, h: number) => {
+    content.current = h;
+    align();
+  };
+  if (plain) {
+    return (
+      <ScrollView ref={scrollRef} onLayout={onLayout} onContentSizeChange={onContentSizeChange} removeClippedSubviews={false} testID={testID}>
+        {data.map((item) => (
+          <Fragment key={keyOf(item)}>{renderRow(item)}</Fragment>
+        ))}
+      </ScrollView>
+    );
+  }
+  return (
+    <FlatList
+      ref={listRef}
+      data={data}
+      keyExtractor={keyOf}
+      getItemLayout={(_, index) => ({ length: ROW_H, offset: ROW_H * index, index })}
+      initialNumToRender={30}
+      maxToRenderPerBatch={30}
+      windowSize={11}
+      removeClippedSubviews={false}
+      onLayout={onLayout}
+      onContentSizeChange={onContentSizeChange}
+      renderItem={({ item }) => renderRow(item)}
+      testID={testID}
+    />
+  );
+}
+
 interface ColumnsProps {
   bookId: number;
   tree: TocTree<TocNode>;
@@ -389,14 +452,12 @@ function TocColumnsView({ bookId, tree, total, currentLine, cap, onFitWidth, onJ
             </Text>
           </Pressable>
         ) : null}
-        <FlatList
+        <TocList
           data={col.items}
-          keyExtractor={(n) => String(n.id)}
-          getItemLayout={(_, index) => ({ length: ROW_H, offset: ROW_H * index, index })}
-          initialScrollIndex={col.selectedId != null ? Math.max(0, selectedIndex - 2) : 0}
-          initialNumToRender={30}
-          windowSize={9}
-          renderItem={({ item }) => {
+          keyOf={(n) => String(n.id)}
+          selectedIndex={col.selectedId != null ? selectedIndex : -1}
+          testID={`toc-list-${col.depth}`}
+          renderRow={(item) => {
             const active = item.id === col.selectedId;
             const branch = hasChildren(tree, item.id);
             return (
@@ -436,13 +497,12 @@ function TocColumnsView({ bookId, tree, total, currentLine, cap, onFitWidth, onJ
             </Text>
           </Pressable>
         ) : null}
-        <FlatList
+        <TocList
           data={verseList}
-          keyExtractor={(v) => String(v.line)}
-          getItemLayout={(_, index) => ({ length: ROW_H, offset: ROW_H * index, index })}
-          initialScrollIndex={Math.max(0, idx - 2)}
-          initialNumToRender={30}
-          renderItem={({ item }) => {
+          keyOf={(v) => String(v.line)}
+          selectedIndex={idx}
+          testID={`toc-list-${columns.length}`}
+          renderRow={(item) => {
             const active = item === currentVerse;
             return (
               <Pressable onPress={() => onJump(item.line)} style={({ pressed }) => [s.row, active && s.rowActive, pressed && s.pressed]} aria-selected={active} accessibilityRole="link" testID={`toc-verse-${item.line}`}>
@@ -521,6 +581,7 @@ function TocColumnsView({ bookId, tree, total, currentLine, cap, onFitWidth, onJ
           data={results}
           keyExtractor={(n) => String(n.id)}
           keyboardShouldPersistTaps="handled"
+          removeClippedSubviews={false}
           ListHeaderComponent={
             showDirect && direct ? (
               <Pressable onPress={() => onJump(direct.line)} style={({ pressed }) => [s.direct, pressed && s.pressed]} testID="toc-filter-direct">
@@ -669,10 +730,13 @@ function ParshiotColumnsView({ bookId, book, currentLine, cap, onFitWidth, onJum
             it unrendered when the whole list fits), brought to the current parsha once laid out. */}
         <ScrollView
           ref={listRef}
-          onLayout={() => {
+          removeClippedSubviews={false}
+          onLayout={(e) => {
             if (listScrolled.current) return;
+            const y = tocScrollOffset({ index: selectedIndex, count: parshiot.length, rowHeight: ROW_H, viewport: e.nativeEvent.layout.height });
+            if (y == null) return;
             listScrolled.current = true;
-            listRef.current?.scrollTo({ y: Math.max(0, (selectedIndex - 2) * ROW_H), animated: false });
+            if (y > 0) listRef.current?.scrollTo({ y, animated: false });
           }}
         >
           {parshiot.map((item) => {

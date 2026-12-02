@@ -1192,6 +1192,115 @@ try {
       step('jumps: slow device - overlapping far jumps (latest wins), a jump landing while covered by Search is kept; plain Search > Back keeps the reading line');
     }
 
+    // Regression (Android / Fabric): a TOC opened late in a book (Mishnah נגעים, פרק י of 14) showed blank row-heights above
+    // the current chapter: FlatList initialScrollIndex mounted only the rows from that index and, with no scroll event (the
+    // column fits, the scroll clamps to 0), never the rows above. Every row must be mounted, contiguous from the column's top,
+    // the current one on screen, the first and the last one reachable and tappable.
+    {
+      const tocList = (col) =>
+        page.evaluate((col) => {
+          const drawer = [...document.querySelectorAll('[data-testid="toc-drawer"]')].pop();
+          const list = drawer.querySelector(`[data-testid="toc-list-${col}"]`);
+          const lr = list.getBoundingClientRect();
+          const rows = [...list.querySelectorAll('[data-testid^="toc-node-"]')].map((e) => {
+            const r = e.getBoundingClientRect();
+            return { top: r.top - lr.top + list.scrollTop, height: r.height, text: (e.querySelector('[data-testid="toc-label"]')?.innerText || '').trim(), active: e.getAttribute('aria-selected') === 'true' };
+          });
+          return { rows, scrollTop: list.scrollTop, height: lr.height, scrollHeight: list.scrollHeight };
+        }, col);
+      const assertColumn = async (where, col, { count, first, last, active, fits }) => {
+        await page.waitForTimeout(250); // post-layout scroll
+        const l = await tocList(col);
+        assert.strictEqual(l.rows.length, count, `${where}: every row mounted (${l.rows.length}/${count})`);
+        assert.strictEqual(l.rows[0].text, first, `${where}: the first row is ${first}`);
+        assert.strictEqual(l.rows[count - 1].text, last, `${where}: the last row is ${last}`);
+        l.rows.forEach((r, i) => {
+          assert.ok(r.text, `${where}: row ${i} has a label`);
+          assert.ok(Math.abs(r.top - i * r.height) <= 1.5, `${where}: row ${i} (${r.text}) at ${Math.round(r.top)}px, expected ${i * r.height}px (no blank gap)`);
+        });
+        const a = l.rows.find((r) => r.active);
+        assert.ok(a && a.text === active, `${where}: ${active} is the active row`);
+        assert.ok(a.top - l.scrollTop >= -1 && a.top - l.scrollTop + a.height <= l.height + 1, `${where}: the active row is on screen (${Math.round(a.top - l.scrollTop)}px of ${Math.round(l.height)})`);
+        if (fits) assert.strictEqual(l.scrollTop, 0, `${where}: everything fits, so the column is not scrolled (the first row stays on top)`);
+        else assert.ok(l.scrollTop > 0 && l.scrollTop <= l.scrollHeight - l.height + 1, `${where}: scrolled to the active row, clamped (${l.scrollTop})`);
+        return l;
+      };
+      const scrollList = (col, to) =>
+        page.evaluate(([col, to]) => {
+          const list = [...document.querySelectorAll('[data-testid="toc-drawer"]')].pop().querySelector(`[data-testid="toc-list-${col}"]`);
+          list.scrollTop = to === 'end' ? list.scrollHeight : 0;
+        }, [col, to]);
+      const chapters36 = { count: 36, first: 'פרק א', last: 'פרק לו', active: 'פרק לו' };
+      // במדבר פרק לו (the last of 36 chapters), phone viewport: the column overflows.
+      await readerHome();
+      await tid('quick-jump-input').fill('במדבר לו');
+      await page.locator('[data-testid="quick-jump-result"]', { hasText: 'במדבר' }).first().click();
+      await page.waitForFunction(() => (document.querySelector('[data-testid^="tab-"][aria-selected="true"]')?.innerText || '').includes('פרק לו'));
+      await page.waitForTimeout(400);
+      await openToc(1);
+      await assertColumn('במדבר פרק לו (36 chapters, phone)', 0, { ...chapters36, fits: false });
+      // The first chapter is reachable and tappable (opens its verses), then the last one again.
+      await scrollList(0, 'top');
+      await page.waitForTimeout(150);
+      const firstRow = page.locator('[data-testid="toc-list-0"] [data-testid^="toc-node-"]', { hasText: /^פרק א$/ }).last();
+      assert.ok(await firstRow.isVisible(), 'פרק א visible after scrolling the column to the top');
+      await firstRow.click();
+      await page.waitForFunction(() => [...document.querySelectorAll('[data-testid="toc-list-0"] [aria-selected="true"]')].some((e) => e.innerText.trim() === 'פרק א'));
+      await page.waitForFunction(() => [...document.querySelectorAll('[data-testid^="toc-verse-"]')].some((e) => e.innerText.trim() === 'פסוק א'));
+      await scrollList(0, 'end');
+      await page.waitForTimeout(150);
+      const lastRow = page.locator('[data-testid="toc-list-0"] [data-testid^="toc-node-"]', { hasText: /^פרק לו$/ }).last();
+      assert.ok(await lastRow.isVisible(), 'פרק לו visible after scrolling the column to the end');
+      await lastRow.click();
+      await page.waitForFunction(() => [...document.querySelectorAll('[data-testid="toc-list-0"] [aria-selected="true"]')].some((e) => e.innerText.trim() === 'פרק לו'));
+      await tid('toc-close').click();
+      await page.waitForFunction(() => !document.querySelector('[data-testid="toc-col-0"]'));
+      // A screen tall enough for all 36 chapters (the נגעים case: the column fits): not scrolled, no blank rows on top.
+      await page.setViewportSize({ width: 400, height: 2200 });
+      await page.waitForTimeout(300);
+      await openToc(1);
+      await assertColumn('במדבר פרק לו (36 chapters, all fit)', 0, { ...chapters36, fits: true });
+      await tid('toc-close').click();
+      await page.waitForFunction(() => !document.querySelector('[data-testid="toc-col-0"]'));
+      await page.setViewportSize({ width: 400, height: 820 });
+      await page.waitForTimeout(300);
+      // A long book: שבת (312 amudim) at its last daf.
+      await readerHome();
+      await tid('quick-jump-input').fill('שבת קנז:');
+      await page.locator('[data-testid="quick-jump-result"]', { hasText: 'שבת' }).first().click();
+      await page.waitForFunction(() => (document.querySelector('[data-testid^="tab-"][aria-selected="true"]')?.innerText || '').includes('קנז:'));
+      await page.waitForTimeout(400);
+      await openToc(0);
+      await assertColumn('שבת דף קנז: (312 amudim)', 0, { count: 312, first: 'דף ב.', last: 'דף קנז:', active: 'דף קנז:', fits: false });
+      await scrollList(0, 'top');
+      await page.waitForTimeout(150);
+      const daf2 = page.locator('[data-testid="toc-list-0"] [data-testid^="toc-node-"]', { hasText: /^דף ב\.$/ }).last();
+      assert.ok(await daf2.isVisible(), 'דף ב. reachable at the top');
+      await daf2.click();
+      await page.waitForFunction(() => !document.querySelector('[data-testid="toc-col-0"]'));
+      await page.waitForFunction(() => /דף ב\./.test(document.querySelector('[data-testid^="tab-"][aria-selected="true"]')?.innerText || ''));
+      // Two levels like Mishnah נגעים (פרק -> משנה): משנה שבת at פרק ב.
+      await readerHome();
+      await tid('quick-jump-input').fill('משנה שבת ב');
+      await page.locator('[data-testid="quick-jump-result"]', { hasText: 'משנה שבת' }).first().click();
+      await page.waitForFunction(() => (document.querySelector('[data-testid^="tab-"][aria-selected="true"]')?.innerText || '').includes('פרק ב'));
+      await page.waitForTimeout(400);
+      await openToc(1);
+      await assertColumn('משנה שבת פרק ב (2 levels)', 0, { count: 2, first: 'פרק א', last: 'פרק ב', active: 'פרק ב', fits: true });
+      const node = (col, label) => page.locator(`[data-testid="toc-list-${col}"] [data-testid^="toc-node-"]`).filter({ has: page.locator('[data-testid="toc-label"]', { hasText: new RegExp(`^${label}$`) }) }).last();
+      await node(0, 'פרק א').click();
+      await page.waitForFunction(() => [...document.querySelectorAll('[data-testid="toc-list-0"] [aria-selected="true"] [data-testid="toc-label"]')].some((e) => e.innerText.trim() === 'פרק א'));
+      await node(1, 'משנה א').click();
+      await page.waitForFunction(() => !document.querySelector('[data-testid="toc-col-0"]'));
+      await page.waitForFunction(() => /משנה א/.test(document.querySelector('[data-testid^="tab-"][aria-selected="true"]')?.innerText || ''));
+      await page.waitForTimeout(400);
+      await openToc(1);
+      await assertColumn('משנה שבת after the jump to פרק א', 0, { count: 2, first: 'פרק א', last: 'פרק ב', active: 'פרק א', fits: true });
+      await tid('toc-close').click();
+      await page.waitForFunction(() => !document.querySelector('[data-testid="toc-col-0"]'));
+      step('TOC opened late in a book: every chapter mounted from the top with no blank rows (36 fit / overflow, 312 amudim, משנה פרק ב); first and last reachable and tappable');
+    }
+
     // --- tablet: docked TOC stays open after a jump -------------------------------------------
     await page.setViewportSize({ width: 1180, height: 820 });
     await page.goto(BASE + '/reader', { timeout: 180000 }).catch(() => undefined);

@@ -260,4 +260,40 @@ async function startRowNeeded(db, bookId, parentLine, firstChildLine) {
   return rows.length > 0;
 }
 
-module.exports = { startRowByLines, startRowNeeded, fitColumnWidths, buildTocTree, hasChildren, tocColumns, pathForLine, nodeEnd, fetchInlineVerses, verseForLine, filterToc, nodeTrail, TOC_COLUMN_WIDTH, estimateTextWidth, tocColumnWidth, tocPanelWidth };
+// --- column list rendering / initial scroll ---------------------------------------------------
+// A TOC column opens scrolled to the current item. It must never use FlatList's `initialScrollIndex`: React Native's
+// VirtualizedList then renders only the rows from that index on (`pendingScrollUpdateCount: 1`, the rows above are a
+// blank spacer) and keeps that window until a scroll event arrives. When the column fits the viewport (14 chapters) or
+// the scroll is clamped to the current offset, Android / Fabric sends no scroll event: the rows above the current
+// chapter stayed blank and unreachable. Columns now render every row up to TOC_PLAIN_MAX (a plain ScrollView) and
+// scroll AFTER layout to tocScrollOffset, clamped to [0, content - viewport].
+
+/** Columns with at most this many rows render every row (no virtualization); longer ones use a FlatList. */
+const TOC_PLAIN_MAX = 400;
+/** Rows kept above the current one when a column opens scrolled to it. */
+const TOC_SCROLL_LEAD = 2;
+
+/** 'plain' (every row mounted) or 'virtual' (FlatList, no initialScrollIndex). */
+function tocListMode(count) {
+  return count <= TOC_PLAIN_MAX ? 'plain' : 'virtual';
+}
+
+/**
+ * Initial scroll offset (px) of a TOC column of `count` fixed-height rows so row `index` shows with `lead` rows above it.
+ * Clamped to [0, count * rowHeight - viewport]: 0 when every row fits or the row is visible at offset 0 (the first row
+ * stays at the top), never past the last row. null while the viewport is unknown (not laid out yet: do not scroll). index < 0 (nothing selected) = 0.
+ * @param {{ index: number, count: number, rowHeight: number, viewport: number, lead?: number }} o
+ * @returns {number|null}
+ */
+function tocScrollOffset({ index, count, rowHeight, viewport, lead = TOC_SCROLL_LEAD }) {
+  if (!(viewport > 0)) return null;
+  if (!(count > 0) || !(index > 0)) return 0;
+  const row = Math.min(index, count - 1);
+  // Already on screen without scrolling (everything fits, or the current row is near the top): stay at 0.
+  if ((row + 1) * rowHeight <= viewport) return 0;
+  const max = Math.max(0, count * rowHeight - viewport);
+  const target = (row - lead) * rowHeight;
+  return Math.max(0, Math.min(max, target));
+}
+
+module.exports = { TOC_PLAIN_MAX, TOC_SCROLL_LEAD, tocListMode, tocScrollOffset, startRowByLines, startRowNeeded, fitColumnWidths, buildTocTree, hasChildren, tocColumns, pathForLine, nodeEnd, fetchInlineVerses, verseForLine, filterToc, nodeTrail, TOC_COLUMN_WIDTH, estimateTextWidth, tocColumnWidth, tocPanelWidth };

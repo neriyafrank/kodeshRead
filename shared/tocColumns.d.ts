@@ -63,3 +63,11 @@ export function fitColumnWidths(widths: number[], cap: number, minCol?: number):
 export function startRowByLines(parentLine: number, firstChildLine: number | null | undefined): boolean | null;
 /** Whether body text lies between the parent heading and its first child, i.e. the "לתחילת <parent>" row is useful. */
 export function startRowNeeded(db: LibraryDb, bookId: number, parentLine: number, firstChildLine: number | null | undefined): Promise<boolean>;
+
+/** Columns with at most this many rows render every row (plain ScrollView); longer ones a FlatList without initialScrollIndex. */
+export const TOC_PLAIN_MAX: number;
+/** Rows kept above the current one when a column opens scrolled to it. */
+export const TOC_SCROLL_LEAD: number;
+export function tocListMode(count: number): 'plain' | 'virtual';
+/** Initial scroll offset of a column, clamped to [0, content - viewport] (0 when every row fits); null while the viewport is unknown. */
+export function tocScrollOffset(o: { index: number; count: number; rowHeight: number; viewport: number; lead?: number }): number | null;

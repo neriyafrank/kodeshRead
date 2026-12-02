@@ -460,6 +460,15 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > landed line is flushed at once. e2e hook `__KODESHREAD_READER_DELAY_MS__` (slow window loads). Self-tested (`reader jumps:`, incl. a
 > simulated reader replaying the races), `e2e:reader` (`jumps:` steps).
 
+> **TOC columns never use `initialScrollIndex` (Android blank-rows fix):** RN 0.88's VirtualizedList (`@react-native/virtualized-lists`)
+> with `initialScrollIndex > 0` mounts only the rows from that index (`pendingScrollUpdateCount: 1`, a blank spacer above) and keeps that
+> window until a scroll event; a TOC column that fits the screen (Mishnah נגעים, 14 chapters, opened at פרק י) or whose scroll clamps gets
+> none on Android / Fabric, so the chapters above the current one were blank and unreachable (react-native-web's older copy releases the
+> window when the list end is visible: web never showed it). `TocDrawer.tsx` `TocList`: up to `tocColumns.TOC_PLAIN_MAX` (400) rows = a
+> plain ScrollView with every row mounted, longer = FlatList without initialScrollIndex; every vertical TOC list has
+> `removeClippedSubviews={false}`; one post-layout scroll to `tocScrollOffset` (0 when the row is visible at offset 0 / everything fits,
+> else clamped to [0, content - viewport]). Self-tested (`TOC columns: every row above the current chapter`, incl. a source guard), `e2e:reader`.
+
 ### Key Architectural Decision: Pre-Built Bundled SQLite Database
 - The entire library is **bundled inside the APK** (zero runtime file importing needed on the device).
 - A build-time Node.js ingestion script (`scripts/build-db.js`) runs on the developer's PC before building the app. It parses Otzaria folders, `.txt` files (with HTML heading tags), and commentary links into a single pre-indexed SQLite database (`assets/db/library.db`) with **SQLite FTS5**, book acronyms/aliases, and clean TOC reference keys.
