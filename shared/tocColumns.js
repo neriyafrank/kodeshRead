@@ -101,7 +101,8 @@ const VERSE_RE = /^\s*[([]\s*([א-ת]{1,4})\s*[)\]]/;
  * `word` names them (פסוק in Tanach, סעיף in a סימן / כלל — see refAlign.inlineUnitWord).
  */
 async function fetchInlineVerses(db, bookId, start, end, word) {
-  const rows = await adapterForBook(db, bookId).all(
+  const a = adapterForBook(db, bookId);
+  const rows = await a.all(
     `SELECT line_index, substr(clean_text, 1, 12) AS head FROM paragraphs
       WHERE book_id = ? AND line_index > ? AND line_index <= ? AND is_heading = 0 AND (clean_text LIKE '(%' OR clean_text LIKE '[%')
       ORDER BY line_index LIMIT 500`,
@@ -112,7 +113,39 @@ async function fetchInlineVerses(db, bookId, start, end, word) {
     const m = VERSE_RE.exec(r.head);
     if (m) out.push({ key: m[1], title: `${word || 'פסוק'} ${m[1]}`, line: r.line_index });
   }
-  return out;
+  if (out.length) return out;
+  // No "(א)" markers: a counted "א. / ב. / ג." (or "א ", "הלכה א") list, as other Rambam / halacha editions write it.
+  const body = await a.all(
+    `SELECT line_index, substr(clean_text, 1, 16) AS head FROM paragraphs
+      WHERE book_id = ? AND line_index > ? AND line_index <= ? AND is_heading = 0 ORDER BY line_index LIMIT ${PLAIN_MARKER_SCAN}`,
+    [bookId, start, end],
+  );
+  return plainMarkerLines(body).map((m) => ({ key: m.key, title: `${word || 'פסוק'} ${m.key}`, line: m.line }));
+}
+
+/** Body lines scanned for a counted plain-marker list (one chapter of the longest halacha books is far below this). */
+const PLAIN_MARKER_SCAN = 3000;
+/** "ג. ", "ג) ", "ג ", "הלכה ג ": a leading Hebrew numeral without brackets (normalized clean_text). */
+const PLAIN_MARKER_RE = /^\s*(?:הלכה\s+)?([א-ת]{1,4})(?:\s*[.)]\s|\s)/;
+
+/**
+ * Counted plain markers in body rows ({ line_index, head } in line order): only a list counting up from א (א, ב, ג, ...,
+ * gaps never) is a marker list, so a line that merely starts with a word spelled like a numeral ("כה אמר") is not one.
+ * @returns {{ key: string, line: number }[]}
+ */
+function plainMarkerLines(rows) {
+  const out = [];
+  let expect = 1;
+  for (const r of rows) {
+    const m = PLAIN_MARKER_RE.exec(String(r.head || ''));
+    if (!m) continue;
+    const n = hebrewNumeralToInt(m[1]);
+    if (n !== expect) continue;
+    out.push({ key: m[1], line: r.line_index });
+    expect++;
+  }
+  // One stray "א " line is no list: at least א and ב.
+  return out.length >= 2 ? out : [];
 }
 
 /** The inline verse containing `line` (last verse starting at or before it), or null. */
@@ -296,4 +329,4 @@ function tocScrollOffset({ index, count, rowHeight, viewport, lead = TOC_SCROLL_
   return Math.max(0, Math.min(max, target));
 }
 
-module.exports = { TOC_PLAIN_MAX, TOC_SCROLL_LEAD, tocListMode, tocScrollOffset, startRowByLines, startRowNeeded, fitColumnWidths, buildTocTree, hasChildren, tocColumns, pathForLine, nodeEnd, fetchInlineVerses, verseForLine, filterToc, nodeTrail, TOC_COLUMN_WIDTH, estimateTextWidth, tocColumnWidth, tocPanelWidth };
+module.exports = { plainMarkerLines, PLAIN_MARKER_SCAN, TOC_PLAIN_MAX, TOC_SCROLL_LEAD, tocListMode, tocScrollOffset, startRowByLines, startRowNeeded, fitColumnWidths, buildTocTree, hasChildren, tocColumns, pathForLine, nodeEnd, fetchInlineVerses, verseForLine, filterToc, nodeTrail, TOC_COLUMN_WIDTH, estimateTextWidth, tocColumnWidth, tocPanelWidth };

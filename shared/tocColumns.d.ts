@@ -71,3 +71,8 @@ export const TOC_SCROLL_LEAD: number;
 export function tocListMode(count: number): 'plain' | 'virtual';
 /** Initial scroll offset of a column, clamped to [0, content - viewport] (0 when every row fits); null while the viewport is unknown. */
 export function tocScrollOffset(o: { index: number; count: number; rowHeight: number; viewport: number; lead?: number }): number | null;
+
+/** Body lines scanned for a counted plain-marker list. */
+export const PLAIN_MARKER_SCAN: number;
+/** Counted "א. / ב. / ג." (or "א ", "הלכה א") markers counting up from א (at least א and ב), in line order. */
+export function plainMarkerLines(rows: { line_index: number; head: string }[]): { key: string; line: number }[];

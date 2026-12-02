@@ -25,6 +25,7 @@ const { normalizeHebrew, stripHtml, decodeEntities } = require('./hebrew');
 const { sourcesOf, adapterForBook } = require('./sources');
 const { introSeifMarker } = require('./seifIntro');
 const dict = require('./hebrewTorahDict');
+const tocCols = require('./tocColumns');
 const torah = require('./torahParshiot');
 const halacha = require('./halachaTopics');
 const tosefta = require('./toseftaEditions');
@@ -108,11 +109,40 @@ function tokenize(input) {
 /** Leading words users often type that are not part of a book's stored name. */
 const OPTIONAL_LEADING = new Set(['מסכת', 'מס', 'ספר', 'מסכתא']);
 
-/** Raw-aware tokens: [{ tok, raw }] (raw keeps gershayim / geresh, e.g. "פ\"א", "סי'"). */
+/** A location number: a Hebrew numeral or digits, with an optional amud mark ("כה", "25", "ב."). */
+const isNumberToken = (t) => /^\d+[.:]?$/.test(t) || dict.isHebrewNumeral(String(t).replace(/[.:]$/, ''));
+const DASH_RE = /[-\u2010-\u2015\u05BE]/;
+
+/**
+ * Raw-aware tokens: [{ tok, raw }] (raw keeps gershayim / geresh, e.g. "פ\"א", "סי'").
+ * A range of numbers ("כה-כז", "כה – כז", "1-3": daily-study chapters, a span of halachot) keeps only its START: the end
+ * is not a sub-location (it used to be read as "halacha כז" of chapter כה and left the reference unmatched).
+ */
 function rawTokens(input) {
   const out = [];
+  let rangeOpen = false; // a dash on its own followed a number: the next number is the range's end
   for (const raw of String(input || '').split(/\s+/)) {
+    if (!raw) continue;
+    if (!tokenize(raw).length && DASH_RE.test(raw)) {
+      rangeOpen = out.length > 0 && isNumberToken(out[out.length - 1].tok);
+      continue;
+    }
+    const parts = raw.split(DASH_RE).filter(Boolean);
+    if (parts.length === 2 && DASH_RE.test(raw)) {
+      const [a, b] = parts.map((x) => tokenize(x));
+      if (a.length === 1 && b.length === 1 && isNumberToken(a[0]) && isNumberToken(b[0])) {
+        out.push({ tok: a[0], raw: parts[0], rangeEnd: b[0] });
+        rangeOpen = false;
+        continue;
+      }
+    }
     const toks = tokenize(raw);
+    if (rangeOpen && toks.length === 1 && isNumberToken(toks[0])) {
+      out[out.length - 1].rangeEnd = toks[0];
+      rangeOpen = false;
+      continue;
+    }
+    rangeOpen = false;
     if (toks.length === 1) out.push({ tok: toks[0], raw });
     else for (const t of toks) out.push({ tok: t, raw: t });
   }
@@ -229,7 +259,9 @@ function parseLocation(words) {
   for (const w of words) {
     const tok = w.tok;
     const marked = dict.hasAbbrevMark(w.raw);
-    if (STRUCTURE_WORDS.has(tok.replace(/[.:]$/, '')) && !/[.:]$/.test(tok)) continue;
+    // A structure word ("הל'" = הלכות, "פר'" = פרק) is dropped, unless it is written as a combined structure + number
+    // abbreviation: ה"ל = הלכה ל (30), ס"ע = סימן ע (it used to vanish: "פ"א ה"ל" landed on the chapter, marked complete).
+    if (STRUCTURE_WORDS.has(tok.replace(/[.:]$/, '')) && !/[.:]$/.test(tok) && !combinedNumber(w)) continue;
     if (tok.length === 1 && STRUCTURE_LETTERS.has(tok) && /['׳]$/.test(w.raw)) continue;
     const digits = /^(\d+)([.:]?)$/.exec(tok);
     if (digits) {
@@ -245,6 +277,12 @@ function parseLocation(words) {
     out.push(alt ? { key: tok, alt } : { key: tok });
   }
   return out;
+}
+
+/** ה"ל / ס"ע / פ"ר: a combined structure-letter + number abbreviation (ס"ק = סעיף קטן is a structure word). */
+function combinedNumber(w) {
+  const bare = w.tok.replace(/[.:]$/, '');
+  return /["״]/.test(w.raw) && bare.length >= 2 && bare !== 'סק' && COMBINED_LEADS.has(bare[0]) && dict.isHebrewNumeral(bare.slice(1));
 }
 
 /** Human label of a parsed location ("סימן שכח › סעיף ד") from the matched TOC titles. */
@@ -382,6 +420,19 @@ async function findInlineMarker(db, bookId, token, start, end) {
   return null;
 }
 
+/** A counted plain marker ("ג. ...", "הלכה ג ...") inside [start, end): see tocColumns.plainMarkerLines. */
+async function findPlainMarker(db, bookId, token, start, end) {
+  const t = token.replace(/[.:]$/, '');
+  if (!dict.isHebrewNumeral(t)) return null;
+  const rows = await db.all(
+    `SELECT line_index, substr(clean_text, 1, 16) AS head FROM paragraphs
+     WHERE book_id = ? AND line_index >= ? AND line_index < ? AND is_heading = 0 ORDER BY line_index LIMIT ${tocCols.PLAIN_MARKER_SCAN}`,
+    [bookId, start, end],
+  );
+  const hit = tocCols.plainMarkerLines(rows).find((m) => m.key === t);
+  return hit ? hit.line : null;
+}
+
 async function resolveInBook(router, book, locTokens) {
   const db = adapterForBook(router, book.id);
   const tocP = locTokens.length ? memoToc(router, db, book) : null;
@@ -427,6 +478,16 @@ async function resolveInBook(router, book, locTokens) {
     if (line == null && toks[i].alt) {
       line = await findInlineMarker(db, book.id, toks[i].alt, node ? node.start_line : 1, end);
       used = toks[i].alt;
+    }
+    if (line == null) {
+      // No "(ג)" marker: a counted "א. / ב. / ג." list (other Rambam / halacha editions, personal imports).
+      for (const key of [toks[i].key, toks[i].alt].filter(Boolean)) {
+        line = await findPlainMarker(db, book.id, key, node ? node.start_line : 1, end);
+        if (line != null) {
+          used = key;
+          break;
+        }
+      }
     }
     if (line != null) {
       marker = used;
@@ -570,20 +631,131 @@ function rambamBooks(index) {
   return list;
 }
 
-/** Score (0 = no match) of query tokens against a name's tokens: contiguous, word-equal (optional ו- prefix); `prefix` lets the last token be a word start. */
+/**
+ * Comparison key of a name word: no ו- conjunction, no ה- article, defective spelling (internal ו / י dropped,
+ * hebrewTorahDict.skeleton). Otzaria writes the plene forms (תפילה, מלווה ולווה, ואבידה, ופיקדון, ביכורים, הכפורים,
+ * יסודי התורה, שמירת נפש); users type every spelling (תפלה, מלוה ולוה, ואבדה, ופקדון, בכורים, הכיפורים, יסודי תורה,
+ * שמירת הנפש). bכורים / בכורות stay apart (different consonants).
+ */
+function rambamKey(t) {
+  let w = t;
+  if (w.length > 2 && w[0] === 'ו') w = w.slice(1);
+  if (w.length > 3 && w[0] === 'ה') w = w.slice(1);
+  return dict.skeleton(w);
+}
+
+/**
+ * Score (0 = no match) of query tokens against a name's tokens: contiguous, word-equal (optional ו- prefix); `prefix` lets
+ * the last token be a word start. 6 / 4 / 2 = whole name / its start / inside it, one less when a word matched only by
+ * spelling (rambamKey): an exact spelling outranks a variant.
+ */
 function rambamScore(q, name, prefix) {
   const strip = (t) => (t.length > 2 && t[0] === 'ו' ? t.slice(1) : t);
-  const eq = (a, b) => a === b || strip(b) === a;
+  const exact = (a, b) => a === b || strip(b) === a;
+  const loose = (a, b) => rambamKey(a) === rambamKey(b);
   for (let at = 0; at + q.length <= name.length; at++) {
     let ok = true;
+    let fuzzy = false;
     for (let i = 0; i < q.length && ok; i++) {
       const n = name[at + i];
       const last = i === q.length - 1;
-      ok = eq(q[i], n) || (prefix && last && q[i].length >= 2 && (n.startsWith(q[i]) || strip(n).startsWith(q[i])));
+      if (exact(q[i], n)) continue;
+      if (prefix && last && q[i].length >= 2 && (n.startsWith(q[i]) || strip(n).startsWith(q[i]))) continue;
+      if (loose(q[i], n) || (prefix && last && q[i].length >= 3 && rambamKey(n).startsWith(rambamKey(q[i])))) fuzzy = true;
+      else ok = false;
     }
-    if (ok) return q.length === name.length && at === 0 ? 3 : at === 0 ? 2 : 1;
+    if (ok) return (q.length === name.length && at === 0 ? 6 : at === 0 ? 4 : 2) - (fuzzy ? 1 : 0);
   }
   return 0;
+}
+
+/**
+ * Traditional / colloquial names of Mishneh Torah sections -> the words of Otzaria's titles (normalized). Applied to the
+ * name part of a "רמבם ..." query as an alternative reading (the literal reading is tried too; the better match wins).
+ */
+const RAMBAM_SYNONYMS = [
+  ['עבודת כוכבים', 'עבודה זרה'],
+  ['עבודת אלילים', 'עבודה זרה'],
+  ['עכום', 'עבודה זרה'],
+  ['וחוקותיהם', 'וחוקות הגויים'],
+  ['ומלחמותיהם', 'ומלחמות'],
+  ['אבילות', 'אבל'],
+  ['אבלות', 'אבל'],
+  ['יוהכ', 'יום הכפורים'],
+  ['יוהכפ', 'יום הכפורים'],
+].map(([a, b]) => [normalizeHebrew(a, { keepPunctuation: false }).split(' '), normalizeHebrew(b, { keepPunctuation: false }).split(' ')]);
+
+const nameWordCache = new WeakMap();
+/** rambamKey of every word of every Rambam title (per book list). */
+function rambamNameWords(list) {
+  let set = nameWordCache.get(list);
+  if (!set) {
+    set = new Set(list.flatMap((e) => e.tokens.map(rambamKey)));
+    nameWordCache.set(list, set);
+  }
+  return set;
+}
+
+/** Name-zone words of a "רמבם" query (up to the first number or structure word): only these are rewritten. */
+const RAMBAM_NAME_MAX = 7;
+
+/**
+ * Readings of the name part of a Rambam query: the literal tokens, then the synonym-rewritten ones, then a dictionary
+ * abbreviation expanded (יוה"כ, ע"ז, ת"ת, ק"ש, מאכ"א; a number-looking abbreviation like ע"ז only as the first word, a
+ * location abbreviation like פ"ה / ה"ג never). Each reading maps a count of its tokens back to the count of query words
+ * it consumed (`back`), so the location still starts at the right word.
+ */
+function rambamReadings(words, isNameWord) {
+  const toks = words.map((w) => w.tok);
+  const zone = Math.min(toks.length, RAMBAM_NAME_MAX);
+  const readings = [{ toks, back: (n) => n }];
+  const rewrite = (spans) => {
+    // spans: [{ at, len, to: [...] }] sorted, non-overlapping
+    const out = [];
+    const origEnd = [];
+    let i = 0;
+    for (const sp of spans) {
+      while (i < sp.at) {
+        out.push(toks[i]);
+        origEnd.push(i + 1);
+        i++;
+      }
+      for (const t of sp.to) {
+        out.push(t);
+        origEnd.push(sp.at + sp.len);
+      }
+      i = sp.at + sp.len;
+    }
+    while (i < toks.length) {
+      out.push(toks[i]);
+      origEnd.push(i + 1);
+      i++;
+    }
+    return { toks: out, back: (n) => (n <= 0 ? 0 : origEnd[Math.min(n, origEnd.length) - 1]) };
+  };
+  const syn = [];
+  for (let i = 0; i < zone; i++) {
+    for (const [from, to] of RAMBAM_SYNONYMS) {
+      if (from.every((f, k) => toks[i + k] === f)) {
+        syn.push({ at: i, len: from.length, to });
+        i += from.length - 1;
+        break;
+      }
+    }
+  }
+  if (syn.length) readings.push(rewrite(syn));
+  for (let i = 0; i < zone; i++) {
+    const w = words[i];
+    if (combinedNumber(w) || STRUCTURE_WORDS.has(w.tok)) continue;
+    const numberLike = isNumberToken(w.tok);
+    if (numberLike && i > 0) break; // the location starts here
+    // Unmarked: only the first word, and only when it is no Rambam title word itself ("עז" yes, "שבת" never).
+    if (!dict.hasAbbrevMark(w.raw) && !(i === 0 && w.tok.length >= 2 && !isNameWord(w.tok))) continue;
+    const full = dict.expandAbbreviation(w.raw)[0];
+    if (!full) continue;
+    readings.push(rewrite([{ at: i, len: 1, to: full.split(' ') }]));
+  }
+  return readings;
 }
 
 /**
@@ -606,25 +778,44 @@ async function resolveRambamScoped(db, index, words, limit) {
   }
   const all = rambamBooks(index);
   if (!all.length || at >= tokens.length) return null;
-  const rest = tokens.slice(at);
-  let found = null;
-  for (const prefix of [false, true]) {
-    for (let n = rest.length; n >= 1 && !found; n--) {
-      if (prefix && n !== rest.length) continue; // a word start is only accepted while typing the last word
-      const q = rest.slice(0, n);
-      const hits = [];
-      for (const e of all) {
-        if (prefer === 'mt' && e.kind !== 'mt') continue;
-        const score = rambamScore(q, e.tokens, prefix);
-        if (score) hits.push({ e, score });
+  // Longest name match of one reading (literal / synonyms / an abbreviation expanded); the reading that matches best
+  // (score, then query words consumed) wins, the literal one on ties. "עבודת כוכבים ב ג" used to stop at "עבודת" and open
+  // הלכות עבודת יום הכפורים.
+  const matchReading = (rest) => {
+    for (const prefix of [false, true]) {
+      for (let n = rest.length; n >= 1; n--) {
+        if (prefix && n !== rest.length) continue; // a word start is only accepted while typing the last word
+        const q = rest.slice(0, n);
+        const hits = [];
+        for (const e of all) {
+          if (prefer === 'mt' && e.kind !== 'mt') continue;
+          const score = rambamScore(q, e.tokens, prefix);
+          if (score) hits.push({ e, score });
+        }
+        // A spelling variant counts only when nothing matches as typed: "ברכות" is הלכות ברכות, never "וברכת כהנים"
+        // (same consonants), while "תפלה" (no literal match) still finds הלכות תפילה.
+        const literal = hits.filter((h) => h.score % 2 === 0);
+        const kept = literal.length ? literal : hits;
+        if (kept.length) return { hits: kept, n, best: Math.max(...kept.map((h) => h.score)) };
       }
-      if (hits.length) found = { hits, n };
     }
-    if (found) break;
+    return null;
+  };
+  let found = null;
+  const nameWords = rambamNameWords(all);
+  for (const reading of rambamReadings(words.slice(at), (t) => nameWords.has(rambamKey(t)))) {
+    const m = matchReading(reading.toks);
+    if (!m) continue;
+    const used = reading.back(m.n);
+    if (!found || m.best > found.best || (m.best === found.best && used > found.n)) found = { hits: m.hits, n: used, best: m.best };
   }
   if (!found) return null;
   const rank = (e) => (prefer ? (e.kind === prefer ? 0 : 1) : e.kind === 'mt' ? 0 : 1);
-  found.hits.sort((a, b) => b.score - a.score || rank(a.e) - rank(b.e) || a.e.order - b.e.order);
+  // A name that STARTS with the query ("סנהדרין" -> הלכות סנהדרין והעונשין, "מעשר שני" -> מעשר שני ונטע רבעי) counts as
+  // much as a whole-name match, so Mishneh Torah is not pushed below פירוש המשנה ("רמבם על משנה סנהדרין") by a longer
+  // title; a word inside a name ("אבות" in שאר אבות הטומאות) stays below.
+  const tier = (score) => (score >= 3 ? 1 : 0);
+  found.hits.sort((a, b) => tier(b.score) - tier(a.score) || rank(a.e) - rank(b.e) || b.score - a.score || a.e.order - b.e.order);
   const loc = parseLocation(words.slice(at + found.n));
   const results = [];
   for (const { e, score } of found.hits.slice(0, limit)) {
@@ -637,7 +828,7 @@ async function resolveRambamScoped(db, index, words, limit) {
   }
   // Fully resolved first, then name quality, then Mishneh Torah before Peirush HaMishnah (kept stable by the sort above).
   const keyed = results.map((r, i) => ({ r, i }));
-  keyed.sort((a, b) => Number(b.r.complete) - Number(a.r.complete) || b.r._score - a.r._score || a.i - b.i);
+  keyed.sort((a, b) => Number(b.r.complete) - Number(a.r.complete) || tier(b.r._score) - tier(a.r._score) || a.i - b.i);
   return keyed.map(({ r }) => {
     delete r._score;
     return r;
@@ -824,6 +1015,24 @@ async function resolveBookReference(db, index, input, opts) {
   if (scoped && scoped.length) return scoped;
   const topical = await resolveHalachaTopic(db, index, words, limit);
   if (topical) return topical;
+  const generic = await resolveGenericReference(db, index, words, limit);
+  // "הלכות <name> ..." without "רמב"ם": Mishneh Torah's section names. When the title / alias lookup resolves nothing
+  // (a spelling the aliases lack: "הלכות תפלה ב ד", "הלכות עבודת כוכבים"), read it as a Rambam reference.
+  if (tokens.length > 1 && tokens[0] === HALACHOT && !generic.some((r) => r.complete)) {
+    const viaRambam = await resolveRambamScoped(db, index, [{ tok: RAMBAM_TOKEN, raw: 'רמב"ם' }, ...words], limit);
+    if (viaRambam && viaRambam.some((r) => r.complete)) {
+      const seen = new Set(viaRambam.map((r) => r.bookId));
+      return [...viaRambam, ...generic.filter((r) => !seen.has(r.bookId))].slice(0, limit);
+    }
+  }
+  return generic;
+}
+
+const HALACHOT = normalizeHebrew('הלכות', { keepPunctuation: false });
+
+/** Title / alias lookup ("שוע אוח כה ה", "ברכות ב.") + location, or book-name suggestions while typing. */
+async function resolveGenericReference(db, index, words, limit) {
+  const tokens = words.map((w) => w.tok);
 
   // Longest leading token sequence that is a book title/alias ("מסכת"/"ספר" optional),
   // literally or after abbreviation / spelling normalization ("שו\"ע או\"ח", "ב\"ק", "בר'").

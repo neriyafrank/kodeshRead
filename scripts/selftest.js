@@ -808,6 +808,185 @@ async function main() {
         rdb.close();
       }
     });
+    await check('rambam navigation: Otzaria-format Mishneh Torah lands on the exact chapter / halacha from every entry point', async () => {
+      // Real Otzaria (Sivan22) layout: "<h1>משנה תורה, הלכות X</h1>", the byline "רמב"ם", "<h2>פרק N</h2>", one "(א) ..." line
+      // per halacha; plus the shapes other editions / imports use: intro nodes before פרק א, multi-paragraph halachot, a
+      // sub-heading inside a chapter, "א." plain markers, "<h3>הלכה א</h3>" headings, ספר המצוות, a commentary.
+      const dl = require('../shared/dailyLearning');
+      const tocc = require('../shared/tocColumns');
+      const commentary = require('../shared/commentary');
+      const { intToHebrewNumeral: H } = require('../shared/hebrewTorahDict');
+      const lib = path.join(tmp, 'rambam-nav');
+      const rw = (rel, lines) => { fs.mkdirSync(path.dirname(path.join(lib, rel)), { recursive: true }); fs.writeFileSync(path.join(lib, rel), lines.join('\n')); };
+      const MT = 'הלכה/משנה תורה';
+      // chapter n -> halacha count; `style`: paren "(א)", plain "א.", heading "<h3>הלכה א</h3>"
+      const book = (sefer, name, chapters, opts = {}) => {
+        const out = [`<h1>משנה תורה, ${name}</h1>`, 'רמב"ם', ...(opts.intro || [])];
+        for (let c = 1; c <= chapters; c++) {
+          out.push(`<h2>פרק ${H(c)}</h2>`);
+          const n = (opts.count && opts.count(c)) || 4 + (c % 4);
+          for (let h = 1; h <= n; h++) {
+            const body = `${name} פרק ${H(c)} הלכה ${H(h)} טקסט`;
+            if (opts.style === 'plain') out.push(`${H(h)}. ${body}`);
+            else if (opts.style === 'heading') out.push(`<h3>הלכה ${H(h)}</h3>`, body);
+            else out.push(`(${H(h)}) ${body}`);
+            if (opts.extra) out.push(...opts.extra(c, h));
+          }
+        }
+        rw(`${MT}/${sefer}/משנה תורה, ${name}.txt`, out);
+      };
+      // Chapter ב: halacha ב spans two paragraphs, a sub-heading precedes halacha ד; chapter כ has 30 halachot (ה"ל).
+      book('ספר משפטים', 'הלכות מלווה ולווה', 27, {
+        count: (c) => (c === 20 ? 30 : 0),
+        extra: (c, h) => (c === 2 && h === 2 ? ['המשך הלכה ב בפסקה שנייה'] : c === 2 && h === 3 ? ['<h3>דין הערב</h3>'] : []),
+      });
+      book('ספר משפטים', 'הלכות טוען ונטען', 16);
+      // Intro nodes before פרק א ("הקדמה", "מניין המצוות" with its own "(א)" list): never counted as chapters.
+      book('ספר קדושה', 'הלכות שחיטה', 14, { intro: ['<h2>הקדמה</h2>', 'יש בכללן חמש מצוות', '<h2>מניין המצוות</h2>', '(א) לשחוט', '(ב) שלא לשחוט', '(ג) לכסות'] });
+      book('ספר קדושה', 'הלכות מאכלות אסורות', 17);
+      book('ספר אהבה', 'הלכות תפילה וברכת כהנים', 15, { style: 'plain' });
+      book('ספר מדע', 'הלכות עבודה זרה וחוקות הגויים', 12, { style: 'heading' });
+      book('ספר שופטים', 'הלכות סנהדרין והעונשין המסורין להם', 26);
+      book('ספר טהרה', 'הלכות שאר אבות הטומאות', 20);
+      book('הקדמה', 'תוכן החיבור', 14);
+      rw(`${MT}/הקדמה/משנה תורה, מצוות עשה.txt`, ['<h1>משנה תורה, מצוות עשה</h1>', 'רמב"ם', ...Array.from({ length: 248 }, (_, i) => `(${H(i + 1)}) מצוה ${i + 1}`)]);
+      rw(`${MT}/הקדמה/משנה תורה, מסירת תורה שבעל פה.txt`, ['<h1>משנה תורה, מסירת תורה שבעל פה</h1>', 'רמב"ם', ...Array.from({ length: 45 }, (_, i) => `פסקה ${i + 1} של ההקדמה`)]);
+      // Peirush HaMishnah lookalikes ("רמבם על משנה סנהדרין" / "אבות").
+      for (const [t, n] of [['סנהדרין', 11], ['אבות', 5]]) {
+        rw(`משנה/ראשונים/רמבם/סדר נזיקין/רמבם על משנה ${t}.txt`, [`<h1>רמבם על משנה ${t}</h1>`, ...Array.from({ length: n }, (_, c) => [`<h2>פרק ${H(c + 1)}</h2>`, '(א) פירוש', '(ב) פירוש']).flat()]);
+      }
+      // A commentary on Rambam (כסף משנה: פרק > הלכה headings).
+      rw(`${MT}/מפרשים/כסף משנה/ספר משפטים/כסף משנה על משנה תורה, הלכות מלווה ולווה.txt`, [
+        '<h1>כסף משנה על משנה תורה, הלכות מלווה ולווה</h1>', 'יוסף קארו',
+        '<h2>פרק א</h2>', '<h3>הלכה ד</h3>', 'כסף משנה א ד', '<h3>הלכה ה</h3>', 'כסף משנה א ה',
+        '<h2>פרק ב</h2>', '<h3>הלכה ב</h3>', 'כסף משנה ב ב', '<h3>הלכה ד</h3>', 'כסף משנה ב ד', 'כסף משנה ב ד המשך',
+        '<h2>פרק כ</h2>', '<h3>הלכה ל</h3>', 'כסף משנה כ ל',
+      ]);
+      const out = path.join(tmp, 'rambam-nav.db');
+      const built = spawnSync(process.execPath, [path.join(__dirname, 'build-db.js'), `--source=${lib}`, `--out=${out}`], { encoding: 'utf8' });
+      if (built.status !== 0) throw new Error('rambam-nav fixture build failed:\n' + built.stderr);
+      const rdb = openDb(out);
+      try {
+        const ridx = await loadBookIndex(rdb);
+        const bookId = async (title) => (await rdb.all('SELECT id FROM books WHERE title = ?', [title]))[0].id;
+        const T = (name) => `משנה תורה, ${name}`;
+        /** Line of "פרק c" (and of its halacha h: "(h)" / "h." / "<h3>הלכה h</h3>"), read from the built database. */
+        const at = async (name, c, h) => {
+          const id = await bookId(T(name));
+          const [ch] = await rdb.all('SELECT start_line FROM toc_nodes WHERE book_id = ? AND title = ?', [id, `פרק ${H(c)}`]);
+          if (!h) return ch.start_line;
+          const rows = await rdb.all('SELECT line_index, clean_text FROM paragraphs WHERE book_id = ? AND line_index > ? ORDER BY line_index', [id, ch.start_line]);
+          const k = H(h);
+          return rows.find((r) => r.clean_text.startsWith(`(${k}) `) || r.clean_text.startsWith(`${k}. `) || r.clean_text === `הלכה ${k}`).line_index;
+        };
+        const jump = async (q, name, c, h) => {
+          const [top] = await resolveReference(rdb, ridx, q);
+          const want = await at(name, c, h);
+          assert.ok(top, `"${q}": no result`);
+          assert.strictEqual(top.bookTitle, T(name), `"${q}": book ${top.bookTitle}`);
+          assert.ok(top.complete, `"${q}": unmatched ${JSON.stringify(top.unmatched)}`);
+          assert.strictEqual(top.targetLine, want, `"${q}": line ${top.targetLine} != ${want} (${top.location})`);
+        };
+        // 1. Chapters by their Hebrew label, never by position (intro nodes before פרק א shift nothing).
+        await jump('רמבם שחיטה א', 'הלכות שחיטה', 1);
+        await jump('רמבם שחיטה ה', 'הלכות שחיטה', 5);
+        await jump('רמבם הלכות שחיטה פרק ה', 'הלכות שחיטה', 5);
+        await jump('הלכות שחיטה פרק ה', 'הלכות שחיטה', 5);
+        await jump('רמבם שחיטה ה ב', 'הלכות שחיטה', 5, 2);
+        await jump('רמבם שחיטה א א', 'הלכות שחיטה', 1, 1); // not the "(א)" of the מניין המצוות list above פרק א
+        await jump('רמבם מלווה ולווה א', 'הלכות מלווה ולווה', 1);
+        await jump('רמבם מלווה ולווה כה', 'הלכות מלווה ולווה', 25);
+        await jump('רמבם מלווה ולווה כז', 'הלכות מלווה ולווה', 27);
+        // 2. Halachot by their markers: multi-paragraph halacha, after a sub-heading, last of the chapter, ה"ל (30).
+        await jump('רמבם מלווה ולווה ב א', 'הלכות מלווה ולווה', 2, 1);
+        await jump('רמבם מלווה ולווה ב ב', 'הלכות מלווה ולווה', 2, 2);
+        await jump('רמבם מלווה ולווה ב ג', 'הלכות מלווה ולווה', 2, 3);
+        await jump('רמבם מלווה ולווה ב ד', 'הלכות מלווה ולווה', 2, 4);
+        await jump('רמבם מלווה ולווה פרק ב הלכה ו', 'הלכות מלווה ולווה', 2, 6); // the last halacha of פרק ב
+        await jump('רמבם מלווה ולווה כ ל', 'הלכות מלווה ולווה', 20, 30);
+        await jump('רמב"ם הל\' מלוה ולוה פ"כ ה"ל', 'הלכות מלווה ולווה', 20, 30); // ה"ל = halacha 30, not "הל'" (הלכות)
+        await jump('רמב"ם הל\' מלוה ולוה פ"ב ה"ד', 'הלכות מלווה ולווה', 2, 4);
+        await jump('רמבם תפלה ב ד', 'הלכות תפילה וברכת כהנים', 2, 4); // "ד." plain markers
+        await jump('רמבם תפילה טו ז', 'הלכות תפילה וברכת כהנים', 15, 7);
+        await jump('רמבם עבודה זרה ב ג', 'הלכות עבודה זרה וחוקות הגויים', 2, 3); // "<h3>הלכה ג</h3>"
+        for (const q of ['רמבם מצוות עשה קסז', 'רמבם מצות עשה קסז']) {
+          const [mitzva] = await resolveReference(rdb, ridx, q);
+          assert.ok(mitzva.bookTitle === T('מצוות עשה') && mitzva.complete && mitzva.marker === 'קסז', `${q}: ${JSON.stringify(mitzva)}`);
+          assert.ok((await rdb.all('SELECT clean_text FROM paragraphs WHERE book_id = ? AND line_index = ?', [mitzva.bookId, mitzva.targetLine]))[0].clean_text.startsWith('(קסז)'), q);
+        }
+        // 3. Spellings / names: plene-defective, article, traditional names, dictionary abbreviations, unprefixed "הלכות".
+        await jump('רמבם מלוה ולוה כה ג', 'הלכות מלווה ולווה', 25, 3);
+        await jump('מלוה ולוה כה ג', 'הלכות מלווה ולווה', 25, 3);
+        await jump('רמבם הלכות תפלה ב', 'הלכות תפילה וברכת כהנים', 2);
+        await jump('הלכות תפלה ב ד', 'הלכות תפילה וברכת כהנים', 2, 4);
+        await jump('רמבם עבודת כוכבים ב ג', 'הלכות עבודה זרה וחוקות הגויים', 2, 3);
+        await jump('רמבם הלכות עבודת כוכבים וחוקותיהם ב', 'הלכות עבודה זרה וחוקות הגויים', 2);
+        await jump('רמב"ם ע"ז ב ג', 'הלכות עבודה זרה וחוקות הגויים', 2, 3);
+        await jump('רמבם עז ב', 'הלכות עבודה זרה וחוקות הגויים', 2);
+        await jump('רמבם מאכ"א ה', 'הלכות מאכלות אסורות', 5);
+        await jump('רמבם אסורות ה', 'הלכות מאכלות אסורות', 5);
+        // 4. Ranges (daily study): only the start counts, the reference stays complete.
+        await jump('רמב"ם הלכות מלווה ולווה כה-כז', 'הלכות מלווה ולווה', 25);
+        await jump('רמבם מלוה ולוה כה – כז', 'הלכות מלווה ולווה', 25);
+        await jump('רמבם שחיטה 5-7', 'הלכות שחיטה', 5);
+        // 5. Mishneh Torah vs Rambam on the Mishnah: a Mishneh Torah title that starts with the name wins; "אבות" (a word
+        //    inside שאר אבות הטומאות) stays Peirush HaMishnah; the hint still selects it.
+        await jump('רמבם סנהדרין ה', 'הלכות סנהדרין והעונשין המסורין להם', 5);
+        assert.strictEqual((await resolveReference(rdb, ridx, 'רמבם פירוש המשנה סנהדרין ה'))[0].bookTitle, 'רמבם על משנה סנהדרין');
+        assert.strictEqual((await resolveReference(rdb, ridx, 'רמבם אבות ב'))[0].bookTitle, 'רמבם על משנה אבות');
+        // 6. Daily study (1 and 3 chapters; dates pinned): today's real readings, a cross-book day, the הקדמה readings.
+        const resolved = async (y, m, d, key) => {
+          const s = dl.computeDailyLearning(new Date(y, m - 1, d));
+          const r = await dl.resolveDailyLearning(rdb, { ...s, items: s.items.filter((x) => x.key === key) });
+          return r.items[0];
+        };
+        const r3 = await resolved(2026, 12, 2, 'rambam3');
+        assert.strictEqual(r3.title, 'הלכות מלווה ולווה כה-כז');
+        assert.ok(r3.targets.length === 1 && r3.targets[0].exact && r3.targets[0].line === (await at('הלכות מלווה ולווה', 25)), JSON.stringify(r3.targets));
+        const r1 = await resolved(2026, 12, 2, 'rambam1');
+        assert.strictEqual(r1.title, 'הלכות שחיטה פרק ה');
+        assert.ok(r1.targets[0].exact && r1.targets[0].line === (await at('הלכות שחיטה', 5)), JSON.stringify(r1.targets));
+        const cross = await resolved(2026, 5, 13, 'rambam3'); // מאכלות אסורות יז | שחיטה א-ב
+        assert.deepStrictEqual(cross.targets.map((t) => [t.bookTitle, t.line, t.exact]), [[T('הלכות מאכלות אסורות'), await at('הלכות מאכלות אסורות', 17), true], [T('הלכות שחיטה'), await at('הלכות שחיטה', 1), true]]);
+        const intro = async (y, m, d) => (await resolved(y, m, d, 'rambam1')).targets[0];
+        const pos = await intro(2026, 2, 8); // מצוות עשה קסז-רמח
+        assert.ok(pos.exact && (await rdb.all('SELECT clean_text FROM paragraphs WHERE book_id = ? AND line_index = ?', [pos.bookId, pos.line]))[0].clean_text.startsWith('(קסז)'), JSON.stringify(pos));
+        const trans = await intro(2026, 2, 5); // מסירת תורה שבעל פה לד-מה: its 34th paragraph (the byline is not one)
+        assert.ok(trans.exact && (await rdb.all('SELECT clean_text FROM paragraphs WHERE book_id = ? AND line_index = ?', [trans.bookId, trans.line]))[0].clean_text === 'פסקה 34 של ההקדמה', JSON.stringify(trans));
+        const overview = await intro(2026, 2, 14); // תוכן החיבור י:א-יד:י
+        assert.ok(overview.exact && overview.line === (await at('תוכן החיבור', 10)), JSON.stringify(overview));
+        // 7. TOC: chapters -> halachot column (paren / plain markers), current chapter for a halacha line.
+        for (const [name, c] of [['הלכות מלווה ולווה', 2], ['הלכות תפילה וברכת כהנים', 2], ['הלכות שחיטה', 5]]) {
+          const id = await bookId(T(name));
+          const nodes = await rdb.all('SELECT id, parent_id, level, title, ref_key, start_line FROM toc_nodes WHERE book_id = ?', [id]);
+          const tree = tocc.buildTocTree(nodes);
+          const total = (await rdb.all('SELECT total_lines FROM books WHERE id = ?', [id]))[0].total_lines;
+          const chapter = tree.roots.find((n) => n.title === `פרק ${H(c)}`);
+          const vs = await tocc.fetchInlineVerses(rdb, id, chapter.start_line, tocc.nodeEnd(tree, chapter, total), 'הלכה');
+          assert.ok(vs.length >= 4 && vs[0].title === 'הלכה א', `${name}: ${JSON.stringify(vs.slice(0, 2))}`);
+          for (const v of vs.slice(0, 4)) assert.strictEqual(v.line, await at(name, c, Number(require('../shared/hebrew').hebrewNumeralToInt(v.key))), `${name} ${v.title}`);
+          assert.strictEqual(tocc.pathForLine(tree, vs[3].line)[0], chapter.id, `${name}: the current chapter is selected`);
+        }
+        assert.deepStrictEqual(tocc.plainMarkerLines([{ line_index: 1, head: 'כה אמר' }, { line_index: 2, head: 'א. ' }]), [], 'no counted list: no markers');
+        // 8. Commentary <-> Rambam ("פתח בספר"): both directions land on the halacha's exact line.
+        const base = await bookId(T('הלכות מלווה ולווה'));
+        const km = await bookId('כסף משנה על משנה תורה, הלכות מלווה ולווה');
+        for (const [c, h] of [[1, 4], [2, 2], [2, 4], [20, 30]]) {
+          const line = await at('הלכות מלווה ולווה', c, h);
+          const gs = commentary.groupLinkedEntries(await commentary.fetchLinkedEntries(rdb, base, line));
+          const g = gs.find((x) => x.bookId === km);
+          assert.ok(g && g.block && g.block.refKey === `פרק ${H(c)}|הלכה ${H(h)}`, `Rambam ${c}:${h} -> ${JSON.stringify(gs.map((x) => x.block && x.block.refKey))}`);
+          const kmLine = (await rdb.all("SELECT line_index FROM paragraphs WHERE book_id = ? AND is_heading = 0 AND toc_path = ? ORDER BY line_index LIMIT 1", [km, `פרק ${H(c)} > הלכה ${H(h)}`]))[0].line_index;
+          const back = commentary.groupLinkedEntries(await commentary.fetchLinkedEntries(rdb, km, kmLine)).find((x) => x.bookId === base);
+          assert.ok(back && back.block && back.block.start === line, `כסף משנה ${c}:${h} -> Rambam ${back && back.block && back.block.start} (want ${line})`);
+        }
+        // The second paragraph of a multi-paragraph halacha still belongs to it.
+        const cont = (await at('הלכות מלווה ולווה', 2, 2)) + 1;
+        assert.ok(commentary.groupLinkedEntries(await commentary.fetchLinkedEntries(rdb, base, cont)).some((x) => x.bookId === km && x.block && x.block.refKey === 'פרק ב|הלכה ב'));
+      } finally {
+        rdb.close();
+      }
+    });
     // Abbreviation-aware Quick Open + location parsing.
     const SIMAN_SHKH = 3 + 5 * 11;
     await check('quick open: שו"ע או"ח סי\' שכח', () => expectJump(db, index, "שו\"ע או\"ח סי' שכח", 'שולחן ערוך אורח חיים', SIMAN_SHKH, 'סימן שכח'));

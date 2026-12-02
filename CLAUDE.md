@@ -469,6 +469,22 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > `removeClippedSubviews={false}`; one post-layout scroll to `tocScrollOffset` (0 when the row is visible at offset 0 / everything fits,
 > else clamped to [0, content - viewport]). Self-tested (`TOC columns: every row above the current chapter`, incl. a source guard), `e2e:reader`.
 
+> **Rambam (Mishneh Torah) navigation (no schema change, no rebuild):** audited against all 88 real Otzaria (Sivan22) Mishneh
+> Torah files (`<h2>פרק N</h2>`, byline `רמב"ם`, one `(א)` line per halacha; the הקדמה / מניין המצוות texts are separate books)
+> + 5 real commentaries: indexing, `ref_links` (1,652 / 1,652 units exact) and the TOC were correct; chapters resolve by `ref_key`
+> (never by position). Fixed in `shared/quickJump.js`: `ה"ל` (halacha 30) was dropped as the structure word `הל'` (`combinedNumber`);
+> number ranges `כה-כז` / `כה – כז` keep only their start (`rawTokens` `rangeEnd`); the `רמבם` scoped matcher compares name words
+> spelling-insensitively (`rambamKey`: no ו- / ה- prefix, `dict.skeleton`; a literal match always beats a variant: `ברכות` never
+> `וברכת`), reads traditional names (`RAMBAM_SYNONYMS`: עבודת כוכבים, וחוקותיהם, ומלחמותיהם, אבילות, יוה"כ) and dictionary
+> abbreviations (`rambamReadings`: ע"ז, מאכ"א, ת"ת), and ranks a Mishneh Torah title that STARTS with the name with a whole-name
+> פירוש המשנה match (`רמבם סנהדרין` = הלכות סנהדרין..., `רמבם אבות` stays פירוש המשנה); an unprefixed `הלכות <name>` that the
+> aliases miss falls back to the Rambam matcher. Counted plain markers `א.` / `א ` / `הלכה א` (other editions, imports):
+> `tocColumns.plainMarkerLines` (must count up from א) in Quick Jump (`findPlainMarker`) and the TOC halacha column.
+> `shared/dailyLearning.js` `rambamLoc`: the הקדמה readings open where they start (מצוות עשה / לא תעשה `167-248` = mitzva
+> `(קסז)`, תוכן החיבור `10:1` = פרק י, מסירת תורה שבעל פה `34-45` = its 34th paragraph, byline excluded) instead of line 1.
+> Self-tested (`rambam navigation:`: Otzaria-format fixture with intro nodes, multi-paragraph halachot, a sub-heading, `(א)` / `א.` /
+> `<h3>הלכה א</h3>`, ספר המצוות, כסף משנה, פירוש המשנה lookalikes; Quick Jump, daily study 2026-12-02 / cross-book / הקדמה, TOC, commentary).
+
 ### Key Architectural Decision: Pre-Built Bundled SQLite Database
 - The entire library is **bundled inside the APK** (zero runtime file importing needed on the device).
 - A build-time Node.js ingestion script (`scripts/build-db.js`) runs on the developer's PC before building the app. It parses Otzaria folders, `.txt` files (with HTML heading tags), and commentary links into a single pre-indexed SQLite database (`assets/db/library.db`) with **SQLite FTS5**, book acronyms/aliases, and clean TOC reference keys.

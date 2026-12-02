@@ -29,7 +29,7 @@ const { dailyRambam1 } = require('@hebcal/learning/rambam1Base');
 const { dailyRambam3 } = require('@hebcal/learning/rambam3Base');
 
 const { formatHebrewNumeral, intToHebrew } = require('./hebrew');
-const { sourcesOf } = require('./sources');
+const { sourcesOf, adapterForBook } = require('./sources');
 const { resolveInBook } = require('./quickJump');
 const torah = require('./torahParshiot');
 
@@ -339,17 +339,31 @@ function mishnaItem(date) {
   return { key: 'mishna', label: 'משנה יומית', title, detail: '', mishnayot: parts.map((p) => ({ tractate: p.tractate, chapter: p.chapter, mishna: p.mishna })), targets };
 }
 
+/**
+ * Where a Rambam reading starts inside its Otzaria book. The sections have `<h2>פרק N</h2>` chapters; the הקדמה
+ * readings are numbered by what the book itself is made of (they all used to open at line 1):
+ *   מצוות עשה / מצוות לא תעשה  "167-248" = mitzvot (inline "(קסז)" markers, no headings) -> the first mitzva
+ *   תוכן החיבור                  "10:1-14:10" = chapter:halacha -> פרק י
+ *   מסירת תורה שבעל פה          "34-45" = paragraphs of the unheaded introduction -> its 34th paragraph
+ */
+function rambamLoc(sefer, name, perek) {
+  const first = firstChapter(perek);
+  if (!first) return { kind: 'start' };
+  if (sefer !== 'הקדמה' || name === 'תוכן החיבור') return { kind: 'chapter', chapter: first };
+  if (/^מצוות /.test(name)) return first > 1 ? { kind: 'marker', marker: first } : { kind: 'start' };
+  return first > 1 ? { kind: 'paragraph', paragraph: first } : { kind: 'start' };
+}
+
 function rambamTarget(r) {
   const m = RAMBAM[r.name];
   if (!m) return null;
   const [sefer, name] = m;
-  const chapter = sefer === 'הקדמה' ? null : firstChapter(r.perek);
   return {
     path: `הלכה/משנה תורה/${sefer}/משנה תורה, ${name}`,
     bookTitle: `משנה תורה, ${name}`,
     name,
     label: `${name} ${perekLabel(r.perek)}`,
-    loc: chapter ? { kind: 'chapter', chapter } : { kind: 'start' },
+    loc: rambamLoc(sefer, name, r.perek),
     ref: `רמב"ם ${name} ${perekLabel(r.perek)}`,
   };
 }
@@ -470,11 +484,33 @@ async function resolveTarget(db, book, loc) {
     keys.push({ key: num(loc.chapter) });
     if (loc.sub && loc.sub > 1) keys.push({ key: num(loc.sub) });
   }
+  else if (loc.kind === 'marker') keys.push({ key: num(loc.marker) });
+  else if (loc.kind === 'paragraph') return paragraphTarget(db, book, loc.paragraph);
   if (!keys.length) return { line: 1, exact: true, path: [] };
   const r = await resolveInBook(db, { id: book.id, totalLines: book.totalLines }, keys);
   const matched = keys.length - r.unmatched.length;
   return { line: matched > 0 ? r.targetLine : 1, exact: r.unmatched.length === 0, path: r.path };
 }
+
+/**
+ * The N-th text paragraph of an unheaded book (מסירת תורה שבעל פה): body lines in order, without the author byline
+ * Otzaria puts right under the title (line 2: "רמב"ם"). Past the end = the last paragraph (not exact).
+ */
+async function paragraphTarget(db, book, n) {
+  const rows = await adapterForBook(db, book.id).all(
+    'SELECT line_index, clean_text FROM paragraphs WHERE book_id = ? AND is_heading = 0 ORDER BY line_index LIMIT ?',
+    [book.id, n + 2],
+  );
+  const body = rows.filter((r, i) => !(i === 0 && r.line_index <= 3 && isByline(r.clean_text)));
+  const hit = body[n - 1] || body[body.length - 1];
+  return { line: hit ? hit.line_index : 1, exact: !!body[n - 1], path: [] };
+}
+
+/** A short author line under a book's title ("רמב"ם", "יוסף קארו"): one or two words, no sentence. */
+const isByline = (text) => {
+  const t = String(text || '').trim();
+  return !!t && t.split(/\s+/).length <= 2 && t.length <= 20;
+};
 
 /**
  * Resolves every target of a schedule against the library:

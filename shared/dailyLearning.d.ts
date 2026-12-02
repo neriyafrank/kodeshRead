@@ -6,6 +6,10 @@ export type TargetLocation =
   | { kind: 'verse'; chapter: number; verse: number }
   | { kind: 'daf'; daf: number; amud: 'א' | 'ב' }
   | { kind: 'chapter'; chapter: number; sub?: number }
+  /** An inline "(קסז)" marker (ספר המצוות of the Rambam: מצוות עשה / לא תעשה). */
+  | { kind: 'marker'; marker: number }
+  /** The N-th text paragraph of an unheaded book (מסירת תורה שבעל פה), the author byline excluded. */
+  | { kind: 'paragraph'; paragraph: number }
   | { kind: 'start' };
 
 export interface LearningTarget {
