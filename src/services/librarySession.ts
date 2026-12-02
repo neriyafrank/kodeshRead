@@ -83,11 +83,12 @@ function push(force = false) {
 }
 
 /** A JS-driven stage of the flow (also called with the native stage while a job runs, to keep the model in sync). */
-export function setSessionStage(stage: Stage, fraction: number | null = null, detail: string | null = null, opts: { notify?: boolean } = {}): void {
+export function setSessionStage(stage: Stage, fraction: number | null = null, detail: string | null = null, opts: { notify?: boolean; force?: boolean } = {}): void {
   const prev = state.stage;
   state = sessionReducer(state, { type: 'stage', id: state.id, stage, fraction, detail });
   // Native jobs post their own notification while they run (notify: false); a stage change is pushed at once.
-  if (opts.notify !== false) push(state.stage !== prev);
+  // `force`: always reaches the native service now (it is also the ack that cancels the frozen-JS watchdog after a native job).
+  if (opts.notify !== false) push(opts.force === true || state.stage !== prev);
 }
 
 async function begin(kind: string, tier: string | null): Promise<void> {

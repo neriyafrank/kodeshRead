@@ -141,5 +141,7 @@ export function downloadPackage(
     verifyRetries?: number;
     pollMs?: number;
     sleep?: (ms: number) => Promise<void>;
+    /** Between polls (default: a setTimeout(0), frozen while the app is in the background). */
+    yieldFn?: () => Promise<void>;
   },
 ): Promise<{ status: 'completed' | 'paused'; doneBytes: number; totalBytes: number; downloaded?: number; skipped?: number }>;

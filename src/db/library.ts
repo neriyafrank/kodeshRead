@@ -23,6 +23,7 @@ import { describeError, installFile, recoverInterruptedSwap, swapMarkerOf } from
 import { READ_ONLY_PRAGMAS } from '../../shared/dbPragmas';
 import { ensureSchema, readMeta, SCHEMA_VERSION, type WriterDb } from '../../shared/indexer';
 import type { QueryAdapter } from '../../shared/quickJump';
+import { safeSleep } from '../lib/safeSleep';
 import { closeQuietly } from './dbUtils';
 import { webSeed } from './webSeed';
 
@@ -58,6 +59,9 @@ export const CORE_BUILD_DB = 'core_library.build.db';
  * Every File.move() is awaited (asynchronous in expo-file-system 58).
  */
 const swapFs = {
+  // The pauses of the swap (handle settle, WAL checkpoint retries) must end with the app in the background: RN's
+  // setTimeout is frozen there, which held the install at finalize:close_db until the user came back.
+  sleep: safeSleep,
   exists: (name: string) => dbFile(name).exists,
   remove: (name: string) => dbFile(name).delete(),
   move: (from: string, to: string) => dbFile(from).move(dbFile(to), { overwrite: true }),

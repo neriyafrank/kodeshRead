@@ -344,6 +344,19 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > (Android 15+) -> stopForeground + stopSelf + "פתחו את האפליקציה כדי להשלים". No new permission. Self-tested (`finalize session:`), Kotlin via
 > `scripts/verify-streaming-kotlin.js` (local-part scenarios, session units), `e2e:library`.
 
+> **Background-safe completion (JS timers are frozen in the background):** React Native drives `setTimeout` / `setInterval` / `requestAnimationFrame` from
+> the Choreographer, which stops while the Activity is paused, foreground service or not. Any `await` on a timer on the completion path therefore
+> hangs until the user returns: `coreFinalize.installFile`'s settle pause after `closeCore` (`finalize:close_db`) was exactly that, so the swap and
+> `endSession` waited for the foreground. Rule: nothing between a native job's end and `endSession` may wait on a timer / frame. `shared/safeSleep.js`
+> (`createSafeSleep`) + `src/lib/safeSleep.ts` = a wait done by a native thread (`StreamingDownload.sleep`, answered through the module promise);
+> used by `library.swapFs.sleep` (swap settle + WAL checkpoint retries), `coreGate.drain`, the cloud poll (`stageCloudLibrary` `sleep` + `yieldFn`) and
+> the WorkManager engine backoff. `setSessionStage(..., { force: true })` = the first JS step after a native job reaches the service at once.
+> Native fallback `JsWatchdog.kt` (+ `StreamingDownloadService`): armed when the last native job of an open session ends (20 s; 10 min when the
+> native quick_check did not pass and JS must run it), cancelled by any JS session call (`beginSession` / `updateSession` / `endSession`, a new
+> stream); on expiry it marks the session `frozen` (`isSessionActive()` false, JS holds the install for the foreground), posts `הספרייה ירדה ומוכנה`
+> / `פתחו את האפליקציה להשלמה` (`OutcomeText` "ready", own notification id, cleared by a later success), releases the WakeLock and stops the service;
+> the staged database is untouched. Self-tested (`background completion:`, `finalize session: native frozen-JS watchdog`), Kotlin units.
+
 > **Library cold start (< 500 ms target):** the Library screen no longer waits on pairing the whole library. `shared/libraryCatalog.js`
 > splits `assembleCatalog` into analyse (`derive` / `buildTrees`) and `finish`, and `catalog.toSnapshot()` / `catalogFromSnapshot()` persist
 > everything derived (compact JSON, ~0.7 MB for 7,700 books: restore ~12 ms vs ~800 ms desktop / seconds on Hermes). `shared/catalogCache.js`

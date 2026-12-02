@@ -1368,6 +1368,97 @@ async function finalizeSessionTests() {
     assert.ok(fz.hasStagedPackage({ staged: { core: rec } }) && !fz.hasStagedPackage({ staged: { core: null } }) && !fz.hasStagedPackage({}) && !fz.hasStagedPackage(null));
   });
 
+  await check('background completion: with JS timers + animation frames FROZEN (app in the background) the swap and the session end still complete', async () => {
+    const cf = require('../shared/coreFinalize');
+    const { createSafeSleep } = require('../shared/safeSleep');
+    const realSetTimeout = setTimeout;
+    const withinMs = (p, ms, label) => Promise.race([p, new Promise((_, rej) => realSetTimeout(() => rej(new Error(`HUNG: ${label}`)), ms))]);
+    // The installed library handoff, in memory: staged file -> close -> side files -> rename -> reopen
+    const files = new Map([['core_library.db.tmp', 1500], ['core_library.db', 900], ['core_library.db-wal', 4]]);
+    const events = [];
+    const mkEnv = (sleep) => ({
+      exists: (n) => files.has(n),
+      remove: (n) => void files.delete(n),
+      move: async (a, b) => { files.set(b, files.get(a)); files.delete(a); },
+      size: (n) => files.get(n) ?? null,
+      writeText: (n, t) => void files.set(n, t.length),
+      readText: () => '',
+      closeCore: async () => void events.push('close'),
+      reopenCore: async () => (events.push('reopen'), 'ok'),
+      sleep,
+    });
+    // Android background: RN's timers never fire; a native thread wait still answers through the module promise.
+    const nativeSleeps = [];
+    const frozenTimer = () => undefined;
+    const safe = createSafeSleep({ native: () => (ms) => (nativeSleeps.push(ms), Promise.resolve(true)), timer: frozenTimer });
+    // 1. with the plain timer sleep (the bug) the install hangs at finalize:close_db
+    const hung = cf.installFile(mkEnv(createSafeSleep({ timer: frozenTimer })), { from: 'core_library.db.tmp', to: 'core_library.db' });
+    await assert.rejects(withinMs(hung.then(() => 'done'), 60, 'swap with a frozen timer'), /HUNG/, 'a timer-based settle wait never returns while timers are frozen');
+    files.set('core_library.db.tmp', 1500); files.set('core_library.db', 900); files.set('core_library.db-wal', 4); events.length = 0;
+    // 2. with the background-safe sleep the whole swap completes, no timer, no frame
+    const got = await withinMs(cf.installFile(mkEnv(safe), { from: 'core_library.db.tmp', to: 'core_library.db' }), 2000, 'swap with safeSleep');
+    assert.strictEqual(got, 'ok');
+    assert.deepStrictEqual(events, ['close', 'reopen']);
+    assert.ok(files.get('core_library.db') === 1500 && !files.has('core_library.db.tmp') && !files.has('core_library.db-wal'));
+    assert.ok(nativeSleeps.length >= 1, 'the settle pause was a native wait');
+    // 3. the session end: reducer + outcome notification need no timer / frame either
+    const st = fz.sessionReducer(fz.sessionReducer(null, { type: 'begin', id: 1 }), { type: 'stage', id: 1, stage: S.INSTALLING });
+    const end = fz.sessionReducer(st, { type: 'end', id: 1, outcome: 'success' });
+    assert.deepStrictEqual([end.stage, fz.outcomeNotification('success', { tier: 'full' }).title], [S.COMPLETED, 'הספרייה הותקנה ומוכנה לשימוש']);
+    // 4. no wait without a native / timer fallback blocks either; zero waits are immediate
+    await withinMs(createSafeSleep({ timer: frozenTimer, native: () => null })(0), 100, 'zero wait');
+    await withinMs(createSafeSleep({ native: () => (ms) => Promise.reject(new Error('bridge gone')) })(50), 100, 'a failing native wait still ends');
+  });
+
+  await check('background completion: the completion path has no frame / timer dependency (source guards)', () => {
+    const lib = src('src/db/library.ts');
+    assert.ok(/const swapFs = \{[\s\S]{0,400}sleep: safeSleep,/.test(lib), 'the swap pauses use the native wait');
+    const ctx = src('src/db/LibraryContext.tsx');
+    assert.ok(/safeSleep\(timeoutMs\)/.test(ctx) && !/new Promise<void>\(\(r\) => setTimeout\(r, timeoutMs\)\)/.test(ctx), 'the reader drain timeout');
+    const cloud = src('src/services/cloudLibrary.ts');
+    assert.ok(/sleep: safeSleep,/.test(cloud) && /yieldFn: \(\) => Promise\.resolve\(\)/.test(cloud), 'download polling does not need timers');
+    assert.ok(/import \{ safeSleep \}/.test(src('src/services/backgroundDownload.ts')) && /const sleep = safeSleep;/.test(src('src/services/backgroundDownload.ts')));
+    // nothing awaited between the native finish and endSession waits for a frame
+    for (const f of ['src/services/cloudLibrary.ts', 'src/services/librarySession.ts', 'src/services/libraryActions.ts']) {
+      const code = src(f).split('\n').filter((l) => !/^\s*(\*|\/\/|\/\*)/.test(l)).join('\n');
+      assert.ok(!/requestAnimationFrame|runAfterRender|InteractionManager/.test(code), `${f}: no frame dependency`);
+    }
+    const sess = src('src/services/librarySession.ts');
+    assert.ok(/timer = setInterval\(\(\) => \{\s*if \(isCancelled\(\) \|\| decide\(\) === 'install'\) done\(\);/.test(sess), 'the foreground-wait poll is only reached when no service holds the process');
+    assert.ok(/setSessionStage\(STAGES\.VALIDATING, null, win\.label, \{ force: true \}\)/.test(cloud) && /opts\.force === true/.test(sess), 'the first JS step after a native job acks the service at once');
+    const mod = kt('StreamingDownloadModule.kt');
+    assert.ok(/AsyncFunction\("sleep"\)/.test(mod) && /Thread\.sleep\(/.test(mod));
+  });
+
+  await check('finalize session: native frozen-JS watchdog (armed when the last native job ends, cancelled by any JS session call, ready notification + clean stop)', () => {
+    const svc = kt('StreamingDownloadService.kt');
+    const mod = kt('StreamingDownloadModule.kt');
+    const wd = kt('JsWatchdog.kt');
+    const session = kt('LibrarySession.kt');
+    assert.ok(/const val FROZEN_JS_MS = 20_000L/.test(svc) && /FROZEN_JS_UNVALIDATED_MS = 10 \* 60_000L/.test(svc));
+    assert.ok(/fun finish\(validated: Boolean = true\) \{\s*if \(LibrarySession\.open\) \{\s*if \(StreamingJobs\.isEmpty\) watchdog\.arm\(/.test(svc), 'armed only when the session is open and the last job ended');
+    assert.ok(/StreamingDownloadService\.finish\(validated\)/.test(mod));
+    // every JS session call is an ack
+    const fn = (name) => mod.slice(mod.indexOf(`AsyncFunction("${name}")`), mod.indexOf('AsyncFunction(', mod.indexOf(`AsyncFunction("${name}")`) + 10));
+    for (const name of ['beginSession', 'updateSession', 'endSession']) assert.ok(fn(name).includes('StreamingDownloadService.ackJs()'), `${name} acks`);
+    assert.ok(/watchdog\.ack\(\) \/\/ a new stream/.test(svc) && /watchdog\.ack\(\) \/\/ the flow ended normally/.test(svc));
+    // expiry: frozen flag -> notification BEFORE the stop -> stop (WakeLock released by shutdown)
+    assert.ok(/actions\.markFrozen\(\)\s*actions\.notifyReady\(\)\s*actions\.finishService\(\)/.test(wd));
+    const shutdown = svc.slice(svc.indexOf('fun shutdown()'), svc.indexOf('private fun acquireWakeLock'));
+    assert.ok(/releaseWakeLock\(\)/.test(shutdown) && /STOP_FOREGROUND_REMOVE/.test(shutdown) && /stopSelf\(\)/.test(shutdown));
+    assert.ok(/override fun finishService\(\) \{[\s\S]{0,200}instance\?\.shutdown\(\)/.test(svc));
+    // JS sees a frozen session as not holding the process; a late tick never revives the stopped service's notification
+    assert.ok(/LibrarySession\.frozen\) return false/.test(svc) && /if \(LibrarySession\.frozen\) return/.test(svc));
+    assert.ok(/READY_TITLE = "הספרייה ירדה ומוכנה"/.test(session) && /READY_BODY = "פתחו את האפליקציה להשלמה/.test(session));
+    // the staged database is never touched by the watchdog
+    assert.ok(!/delete|remove|File\(/.test(wd.split('\n').filter((l) => !/^\s*(\*|\/\/)/.test(l)).join('\n')), 'no file access in the watchdog');
+    // a later success posts over / clears the ready notification
+    assert.ok(/if \(success\) cancel\(context, OUTCOME_NOTIFICATION_ID\)/.test(kt('CompletionNotification.kt')));
+    // JS: after the watchdog the install waits for the foreground (no service) and finishes there, no re-download
+    assert.strictEqual(fz.installDecision({ sessionActive: false, appState: 'background' }), 'wait');
+    assert.strictEqual(fz.installDecision({ sessionActive: false, appState: 'active' }), 'install');
+  });
+
   await check('finalize session: app wiring (one service from tap to install, native finalize, staged file kept on launch, auto-resume)', () => {
     const cloud = src('src/services/cloudLibrary.ts');
     const act = src('src/services/libraryActions.ts');
@@ -1400,7 +1491,7 @@ async function finalizeSessionTests() {
     const mod = kt('StreamingDownloadModule.kt');
     const session = kt('LibrarySession.kt');
     // held while a session is open, even with no stream running
-    assert.ok(/fun finish\(\) \{\s*if \(LibrarySession\.open\) return/.test(svc) && /fun canStop\(jobsEmpty: Boolean\): Boolean = !open && jobsEmpty/.test(session));
+    assert.ok(/fun finish\(validated: Boolean = true\) \{\s*if \(LibrarySession\.open\) \{/.test(svc) && /fun canStop\(jobsEmpty: Boolean\): Boolean = !open && jobsEmpty/.test(session));
     assert.ok(/fun beginSession\(ctx: Context, title: String, text: String\): Int/.test(svc) && /fun endSession\(ctx: Context\?, gen: Int, outcome: String, title: String, body: String\): Boolean/.test(svc));
     // the outcome is posted BEFORE the ongoing notification is removed
     const end = svc.slice(svc.indexOf('fun endSession'), svc.indexOf('private fun scheduleStop'));
@@ -1408,7 +1499,7 @@ async function finalizeSessionTests() {
     // Android 15+ time limit: stop at once (no ForegroundServiceDidNotStopInTimeException), session marked, user told
     const timeout = svc.slice(svc.indexOf('override fun onTimeout'), svc.indexOf('override fun onDestroy'));
     assert.ok(/LibrarySession\.markTimedOut\(\)/.test(timeout) && /shutdown\(\)/.test(timeout) && /OutcomeText\.of\("timeout"/.test(timeout));
-    assert.ok(/fun sessionActive\(\): Boolean \{\s*if \(!LibrarySession\.open \|\| LibrarySession\.timedOut\) return false/.test(svc), 'a timed-out session no longer counts as holding the process');
+    assert.ok(/fun sessionActive\(\): Boolean \{\s*if \(!LibrarySession\.open \|\| LibrarySession\.timedOut \|\| LibrarySession\.frozen\) return false/.test(svc), 'a timed-out session no longer counts as holding the process');
     // every stop path: stopForeground(REMOVE) + stopSelf + WakeLock released, guarded
     const shutdown = svc.slice(svc.indexOf('fun shutdown()'), svc.indexOf('private fun acquireWakeLock'));
     assert.ok(/releaseWakeLock\(\)/.test(shutdown) && /stopForeground\(STOP_FOREGROUND_REMOVE\)/.test(shutdown) && /stopSelf\(\)/.test(shutdown));
@@ -1843,8 +1934,8 @@ async function streamingDownloadTests() {
     assert.ok(/catch \(e: Exception\)/.test(note.slice(note.indexOf('fun notify'))), 'a missing POST_NOTIFICATIONS never throws');
     assert.ok(/"מוריד ספרייה…"/.test(kt('StreamSpec.kt')));
     const mod = kt('StreamingDownloadModule.kt');
-    assert.ok(/StreamingDownloadService\.begin\(/.test(mod) && /StreamingDownloadService\.finish\(\)/.test(mod) && /NOTIFY_INTERVAL_MS = 1_000L/.test(mod) && /Function\("activeDownloads"\)/.test(mod));
-    assert.ok(/finally \{[^}]*StreamingJobs\.remove\(spec\.id, job\)\) StreamingDownloadService\.finish\(\)/.test(mod), 'stopped on completion, error and cancellation alike');
+    assert.ok(/StreamingDownloadService\.begin\(/.test(mod) && /StreamingDownloadService\.finish\(validated\)/.test(mod) && /NOTIFY_INTERVAL_MS = 1_000L/.test(mod) && /Function\("activeDownloads"\)/.test(mod));
+    assert.ok(/finally \{[^}]*StreamingJobs\.remove\(spec\.id, job\)\) StreamingDownloadService\.finish\(validated\)/.test(mod), 'stopped on completion, error and cancellation alike');
     const app = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
     const cloud = app('src/services/cloudLibrary.ts');
     const body = cloud.slice(cloud.indexOf('async function streamPackage'), cloud.indexOf('/**', cloud.indexOf('async function streamPackage')));

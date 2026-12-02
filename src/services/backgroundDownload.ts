@@ -18,6 +18,7 @@
 import { requireOptionalNativeModule } from 'expo';
 import { Directory, DownloadTask, File, type DownloadPauseState } from 'expo-file-system';
 import { Platform } from 'react-native';
+import { safeSleep } from '../lib/safeSleep';
 
 import { backoffDelayMs, DownloadError, hostOf, isTransientNetworkError, MAX_ATTEMPTS, phaseFromWorkStatus, type DownloadEngine, type EngineFile, type EngineStatus, type EngineTask } from '../../shared/cloudDownload';
 
@@ -35,7 +36,7 @@ export function hasNativeBackgroundDownloads(): boolean {
   return !!native;
 }
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const sleep = safeSleep;
 
 /** Android: the WorkManager worker does the transfer; this adapter enqueues it, stops it and reads its status. */
 function createWorkManagerEngine(n: NativeCloudDownload, dir: Directory, title: string): DownloadEngine {

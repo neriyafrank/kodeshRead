@@ -348,6 +348,7 @@ async function stageCloudLibrary(io, manifest, opts) {
     isPauseRequested: o.isPauseRequested,
     window: win,
     sleep: o.sleep,
+    yieldFn: o.yieldFn,
     pollMs: o.pollMs,
     verifyRetries: o.verifyRetries,
     onUpdate: (snap) => {

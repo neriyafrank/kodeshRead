@@ -27,6 +27,7 @@ import java.util.concurrent.Executors
  *                                       finalize, JS install, the next package. 0 = Android refused the service
  *   updateSession(title, text, percent, cancellable)  the ongoing notification for a JS step ("מתקין את הספרייה…")
  *   endSession(gen, outcome, title, body)  outcome "success" | "failure" posts that notification, then the service stops
+ *   sleep(ms)                           a native-thread wait (background-safe replacement of setTimeout, see safeSleep.ts)
  *   isSessionActive() -> boolean        the session's service really holds the foreground (false: refused / timed out)
  *   isNetworkAvailable()
  *   event onStreamProgress              { id, phase, bytesDownloaded, totalBytes, bytesWritten, expectedBytes,
@@ -78,14 +79,17 @@ class StreamingDownloadModule : Module() {
       }
       if (ctx != null) StreamingDownloadService.begin(ctx, spec.notificationTitle)
       executor.execute {
+        var validated = false
         try {
-          promise.resolve(job.run().toString())
+          val out = job.run()
+          validated = out.optBoolean("validated", false) || !spec.validateSqlite
+          promise.resolve(out.toString())
         } catch (e: Throwable) {
           Log.w(TAG, "streaming download crashed", e)
           promise.reject("ERR_STREAM_ENGINE", e.javaClass.simpleName + ": " + (e.message ?: ""), e)
         } finally {
           // Completed, failed or cancelled: the last stream out stops the foreground service.
-          if (StreamingJobs.remove(spec.id, job)) StreamingDownloadService.finish()
+          if (StreamingJobs.remove(spec.id, job)) StreamingDownloadService.finish(validated)
         }
       }
     }
@@ -106,17 +110,33 @@ class StreamingDownloadModule : Module() {
 
     AsyncFunction("beginSession") { title: String, text: String ->
       val ctx = context ?: return@AsyncFunction 0
+      StreamingDownloadService.ackJs()
       StreamingDownloadService.beginSession(ctx, title.take(80), text.take(160))
     }
 
     AsyncFunction("updateSession") { title: String, text: String, percent: Int, cancellable: Boolean ->
       val ctx = context ?: return@AsyncFunction false
+      // Any session call proves the JS runtime runs: the frozen-runtime watchdog is cancelled (also when no session is open).
+      StreamingDownloadService.ackJs()
       if (!LibrarySession.open) return@AsyncFunction false
       StreamingDownloadService.update(ctx, title.take(80), text.take(160), percent.coerceIn(-1, 100), cancellable)
       true
     }
 
+    // A wait that ends with the app in the background (RN's setTimeout is frozen there): see src/lib/safeSleep.ts.
+    AsyncFunction("sleep") { ms: Int, promise: Promise ->
+      executor.execute {
+        try {
+          Thread.sleep(ms.toLong().coerceIn(0L, 60_000L))
+        } catch (e: InterruptedException) {
+          // shutting down: resolve anyway
+        }
+        promise.resolve(true)
+      }
+    }
+
     AsyncFunction("endSession") { gen: Int, outcome: String, title: String, body: String ->
+      StreamingDownloadService.ackJs()
       StreamingDownloadService.endSession(context, gen, outcome, title.take(80), body.take(240))
     }
 

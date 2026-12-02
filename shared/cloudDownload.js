@@ -577,6 +577,8 @@ async function downloadPackage(io, pkg, opts) {
   const o = opts || {};
   const engine = o.engine;
   const sleep = o.sleep || defaultSleep;
+  // Between polls: the default yield is a setTimeout (frozen with the app in the background); callers may inject another.
+  const yieldFn = o.yieldFn || yieldToEventLoop;
   const pollMs = o.pollMs == null ? 200 : o.pollMs;
   const verifyRetries = o.verifyRetries == null ? 2 : o.verifyRetries;
   const kind = pkg.kind || 'core';
@@ -701,7 +703,7 @@ async function downloadPackage(io, pkg, opts) {
         emit(s);
       }
       await sleep(pollMs);
-      await yieldToEventLoop();
+      await yieldFn();
     }
   }
   advance(total);

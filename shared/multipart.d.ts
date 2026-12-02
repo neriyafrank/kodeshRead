@@ -143,6 +143,8 @@ export function stageCloudLibrary(
     isPauseRequested?: () => boolean;
     report?: (p: { stage: string; fraction: number | null; detail: string | null; download?: DownloadState }) => void;
     sleep?: (ms: number) => Promise<void>;
+    /** Between polls (default: a setTimeout(0), frozen in the background). */
+    yieldFn?: () => Promise<void>;
     pollMs?: number;
     verifyRetries?: number;
     backoffBaseMs?: number;

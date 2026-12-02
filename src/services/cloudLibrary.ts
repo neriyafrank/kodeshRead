@@ -52,6 +52,7 @@ import { CancelledError, useLibraryJobs } from '../state/libraryJobs';
 import { deviceDownloadEngine, hasNativeBackgroundDownloads, nativeTransferWasStopped, stopNativeDownload } from './backgroundDownload';
 import { hasStreamingDownloads, removeStreamTemp, runStreamingDownload } from './streamingDownload';
 import { withJobService } from './jobService';
+import { safeSleep } from '../lib/safeSleep';
 import { withKeepAwake } from './keepAwake';
 import { hasLibrarySessions, sessionHoldsProcess, setSessionStage, waitForInstallWindow } from './librarySession';
 
@@ -258,7 +259,7 @@ async function stagePackage(pkg: CloudPackageView, manifest: CloudManifest, mani
   // only the install is left. The instant meta checks run again; the gigabytes are not downloaded / unpacked again.
   if (await stagedReadyOf(io, pkg, manifest.version, tmp)) {
     report({ stage: LABELS.validating, fraction: null, detail: win.label, download: 'completed' });
-    setSessionStage(STAGES.VALIDATING, null, win.label);
+    setSessionStage(STAGES.VALIDATING, null, win.label, { force: true });
     try {
       await validateStagedCloud(manifest.version, tmp, partOf(pkg, manifest), { quickCheck: false });
       return;
@@ -293,6 +294,9 @@ async function stagePackage(pkg: CloudPackageView, manifest: CloudManifest, mani
         isPauseRequested: pauseRequested,
         report,
         pollMs: 500,
+        // The poll / backoff waits must run with the app in the background (JS timers are frozen there).
+        sleep: safeSleep,
+        yieldFn: () => Promise.resolve(),
         keepAwake: (fn) => withKeepAwake(CLOUD_KEEP_AWAKE_TAG, () => (native && !sessionHoldsProcess() ? withJobService(LABELS.assembling, fn) : fn())),
         finalize: nativeFinalize ? () => finalizeNative(pkg, tmp, win) : undefined,
       });
@@ -301,7 +305,7 @@ async function stagePackage(pkg: CloudPackageView, manifest: CloudManifest, mani
       throw e;
     }
     report({ stage: LABELS.validating, fraction: null, detail: win.label, download: 'completed' });
-    setSessionStage(STAGES.VALIDATING, null, win.label);
+    setSessionStage(STAGES.VALIDATING, null, win.label, { force: true });
     // The native quick_check passed: only the instant meta / version / part / table checks are left for JS.
     await validateStagedCloud(manifest.version, tmp, partOf(pkg, manifest), { quickCheck: !r.validated });
     await markStaged(io, pkg, manifest.version, tmp, !!r.validated);
@@ -428,7 +432,7 @@ async function streamPackage(io: PartsIO, pkg: CloudPackageView, manifest: Cloud
         throw err;
     });
     report({ stage: LABELS.validating, fraction: null, detail: win.label, download: 'completed' });
-    setSessionStage(STAGES.VALIDATING, null, win.label);
+    setSessionStage(STAGES.VALIDATING, null, win.label, { force: true });
     await validateStagedCloud(manifest.version, tmp, partOf(pkg, manifest), { quickCheck: !validated });
     await markStaged(io, pkg, manifest.version, tmp, validated);
   } catch (e) {

@@ -21,6 +21,10 @@ import android.util.Log
  * module's background threads; the JS install runs on the JS thread, which this service keeps alive.
  * Declared in the app manifest by plugins/withStreamingDownload.js.
  *
+ * Frozen-JS watchdog ([JsWatchdog]): 20 s after the last native job of a session ended (10 min when JS must still run the
+ * full quick_check) without any JS answer, the service posts "הספרייה ירדה ומוכנה — פתחו את האפליקציה להשלמה", releases the
+ * WakeLock and stops, instead of leaving the notification on its last in-progress stage; the staged database is untouched.
+ *
  * Lifetime: while a stream / finalize job runs OR a [LibrarySession] is open (JS beginSession .. endSession: the
  * whole download -> finalize -> install flow, see LibrarySession for why). endSession posts the outcome notification
  * ("הספרייה הותקנה ומוכנה לשימוש" / "התקנת הספרייה נכשלה", [CompletionNotification], its own id + channel) BEFORE the
@@ -149,6 +153,13 @@ class StreamingDownloadService : Service() {
     const val ACTION_START = "expo.modules.streamingdownload.START"
     const val ACTION_CANCEL = "expo.modules.streamingdownload.CANCEL"
     const val EXTRA_TITLE = "title"
+    /**
+     * JS must answer (updateSession / beginSession / endSession) this long after the last native job of a session ended
+     * with a clean SqliteValidator verdict; else the JS runtime is frozen (see [JsWatchdog]).
+     */
+    const val FROZEN_JS_MS = 20_000L
+    /** Same, when the native quick_check did not pass: JS then runs the full PRAGMA quick_check itself (minutes on multi-GB). */
+    const val FROZEN_JS_UNVALIDATED_MS = 10 * 60_000L
     /** The service reaches the foreground asynchronously after startForegroundService(). */
     private const val STARTING_MS = 5_000L
 
@@ -160,6 +171,43 @@ class StreamingDownloadService : Service() {
     /** elapsedRealtime of the last startForegroundService() that did not throw (0 = none pending). */
     @Volatile private var startRequestedAt = 0L
     private val main = Handler(Looper.getMainLooper())
+    @Volatile private var appContext: Context? = null
+
+    private val watchdog =
+      JsWatchdog(
+        schedule = { ms, r ->
+          main.postDelayed(r, ms)
+          Runnable { main.removeCallbacks(r) }
+        },
+        actions =
+          object : JsWatchdog.Actions {
+            override fun markFrozen() {
+              Log.w(TAG, "JS did not answer after the last native job: runtime frozen, finishing the foreground service")
+              LibrarySession.markFrozen()
+            }
+
+            override fun notifyReady() {
+              val ctx = appContext ?: instance
+              try {
+                if (ctx != null) OutcomeText.of("ready", null, null)?.let { CompletionNotification.showOutcome(ctx, it) }
+              } catch (e: Exception) {
+                Log.w(TAG, "ready notification failed", e)
+              }
+            }
+
+            // On the main thread: releases the WakeLock, removes the ongoing notification, stopSelf (idempotent).
+            override fun finishService() {
+              lastNotification = null
+              startRequestedAt = 0L
+              instance?.shutdown()
+            }
+          },
+      )
+
+    /** JS answered (any session call): the frozen-runtime watchdog is cancelled. */
+    fun ackJs() {
+      watchdog.ack()
+    }
 
     private val inForeground: Boolean get() = instance?.inForeground == true
 
@@ -180,6 +228,8 @@ class StreamingDownloadService : Service() {
 
     /** Starts (or keeps) the service for a new stream. Never throws: a refusal only means no foreground priority. */
     fun begin(ctx: Context, title: String) {
+      appContext = ctx.applicationContext ?: ctx
+      watchdog.ack() // a new stream was started by JS: it is alive
       generation += 1
       stopRequested = false
       // Inside a session the session's notification stays until the stream's first progress replaces it.
@@ -193,6 +243,8 @@ class StreamingDownloadService : Service() {
      * session generation, or 0 when Android refused the service (the flow then runs without it).
      */
     fun beginSession(ctx: Context, title: String, text: String): Int {
+      appContext = ctx.applicationContext ?: ctx
+      watchdog.ack()
       val gen = LibrarySession.begin()
       generation += 1
       stopRequested = false
@@ -211,7 +263,7 @@ class StreamingDownloadService : Service() {
 
     /** True while the session's service really holds the foreground (or is about to: [STARTING_MS] grace). */
     fun sessionActive(): Boolean {
-      if (!LibrarySession.open || LibrarySession.timedOut) return false
+      if (!LibrarySession.open || LibrarySession.timedOut || LibrarySession.frozen) return false
       if (inForeground) return true
       val at = startRequestedAt
       return at > 0L && SystemClock.elapsedRealtime() - at < STARTING_MS
@@ -222,6 +274,7 @@ class StreamingDownloadService : Service() {
      * refused or timed out), so a late tick never revives an orphan notification.
      */
     fun update(ctx: Context, title: String, text: String, percent: Int, cancellable: Boolean = true) {
+      if (LibrarySession.frozen) return // the service was finished by the watchdog: never revive its notification
       val n =
         try {
           StreamingNotification.build(ctx, title, text, percent, cancellable)
@@ -232,9 +285,15 @@ class StreamingDownloadService : Service() {
       if (inForeground) StreamingNotification.notify(ctx, n)
     }
 
-    /** A stream / finalize job ended. Inside a session nothing stops: JS continues the flow under this service. */
-    fun finish() {
-      if (LibrarySession.open) return
+    /**
+     * A stream / finalize job ended. Inside a session nothing stops: JS continues the flow under this service — and the
+     * frozen-runtime watchdog starts: JS has [FROZEN_JS_MS] to answer (`validated` = the native quick_check passed).
+     */
+    fun finish(validated: Boolean = true) {
+      if (LibrarySession.open) {
+        if (StreamingJobs.isEmpty) watchdog.arm(if (validated) FROZEN_JS_MS else FROZEN_JS_UNVALIDATED_MS)
+        return
+      }
       scheduleStop()
     }
 
@@ -244,6 +303,7 @@ class StreamingDownloadService : Service() {
      */
     fun endSession(ctx: Context?, gen: Int, outcome: String, title: String, body: String): Boolean {
       if (!LibrarySession.end(gen)) return false
+      watchdog.ack() // the flow ended normally
       if (ctx != null) {
         try {
           OutcomeText.of(outcome, title, body)?.let { CompletionNotification.showOutcome(ctx, it) }

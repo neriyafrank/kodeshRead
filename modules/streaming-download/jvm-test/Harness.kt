@@ -53,6 +53,37 @@ private fun units() {
   LibrarySession.markTimedOut()
   check("session: timeout recorded, current end closes it", LibrarySession.timedOut && LibrarySession.end(g2) && !LibrarySession.open && LibrarySession.canStop(true) && !LibrarySession.canStop(false))
   check("session: a new begin clears the timeout", LibrarySession.begin() > g2 && !LibrarySession.timedOut && LibrarySession.end(0))
+  // --- frozen-JS watchdog -------------------------------------------------------------------------------------
+  class Fake : JsWatchdog.Actions {
+    val log = mutableListOf<String>()
+    override fun markFrozen() { log.add("frozen") }
+    override fun notifyReady() { log.add("notify") }
+    override fun finishService() { log.add("stop") }
+  }
+  class Clock { val tasks = mutableListOf<Pair<Long, Runnable>>(); var cancelled = 0
+    fun schedule(ms: Long, r: Runnable): Runnable { val e = ms to r; tasks.add(e); return Runnable { if (tasks.remove(e)) cancelled++ } }
+    fun runAll() { val t = tasks.toList(); tasks.clear(); t.forEach { it.second.run() } } }
+  LibrarySession.reset(); LibrarySession.begin()
+  val c1 = Clock(); val f1 = Fake(); val w1 = JsWatchdog(c1::schedule, f1)
+  w1.arm(20_000L)
+  check("watchdog: armed with the requested delay", w1.armed && c1.tasks.single().first == 20_000L)
+  check("watchdog: a JS ack cancels it, nothing fires", w1.ack() && !w1.armed && c1.tasks.isEmpty() && c1.cancelled == 1 && f1.log.isEmpty())
+  check("watchdog: a second ack is a no-op", !w1.ack())
+  w1.arm(20_000L); w1.arm(600_000L)
+  check("watchdog: re-arming replaces the pending one", c1.tasks.size == 1 && c1.tasks.single().first == 600_000L && c1.cancelled == 2)
+  c1.runAll()
+  check("watchdog: frozen JS -> frozen flag, ready notification BEFORE the service stops, once", f1.log == listOf("frozen", "notify", "stop") && !w1.armed, f1.log)
+  LibrarySession.markFrozen()
+  check("watchdog: session marked frozen (JS sees isSessionActive = false)", LibrarySession.frozen && LibrarySession.begin() > 0 && !LibrarySession.frozen)
+  val c2 = Clock(); val f2 = Fake(); val w2 = JsWatchdog(c2::schedule, f2)
+  w2.arm(1L); LibrarySession.end(0); c2.runAll()
+  check("watchdog: a session that already ended needs nothing", f2.log.isEmpty())
+  val c3 = Clock(); val f3 = Fake(); val w3 = JsWatchdog(c3::schedule, f3)
+  LibrarySession.begin(); w3.arm(1L); val stale = c3.tasks.single().second; w3.ack(); stale.run()
+  check("watchdog: a stale callback after an ack is ignored", f3.log.isEmpty())
+  val ready = OutcomeText.of("ready", null, null)
+  check("watchdog: ready notification text", ready != null && ready.title == "הספרייה ירדה ומוכנה" && ready.body.startsWith("פתחו את האפליקציה להשלמה") && !ready.failure && !ready.success, ready)
+  LibrarySession.reset()
   val ok = OutcomeText.of("success", "", null)
   val bad = OutcomeText.of("failure", "התקנת הספרייה נכשלה", "x".repeat(400))
   check("outcome: success / failure / timeout / none", ok != null && ok.success && !ok.failure && ok.title == "הספרייה הותקנה ומוכנה לשימוש" &&

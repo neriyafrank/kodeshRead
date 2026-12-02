@@ -23,6 +23,10 @@ object LibrarySession {
   @Volatile var timedOut: Boolean = false
     private set
 
+  /** The native watchdog fired: JS did not answer after the last native job (frozen runtime). */
+  @Volatile var frozen: Boolean = false
+    private set
+
   /** Bumped by every begin: a stale end (an older flow) never ends a newer session. */
   @Volatile var generation: Int = 0
     private set
@@ -31,6 +35,7 @@ object LibrarySession {
   fun begin(): Int {
     open = true
     timedOut = false
+    frozen = false
     generation += 1
     return generation
   }
@@ -47,6 +52,10 @@ object LibrarySession {
     timedOut = true
   }
 
+  fun markFrozen() {
+    frozen = true
+  }
+
   /** The foreground service may stop: no session holds it and no stream / finalize job runs. */
   fun canStop(jobsEmpty: Boolean): Boolean = !open && jobsEmpty
 
@@ -55,6 +64,7 @@ object LibrarySession {
   fun reset() {
     open = false
     timedOut = false
+    frozen = false
   }
 }
 
@@ -63,15 +73,18 @@ object OutcomeText {
   const val SUCCESS_TITLE = "הספרייה הותקנה ומוכנה לשימוש"
   const val FAILURE_TITLE = "התקנת הספרייה נכשלה"
   const val TIMEOUT_TITLE = "השלמת הספרייה ממתינה"
+  const val READY_TITLE = "הספרייה ירדה ומוכנה"
+  const val READY_BODY = "פתחו את האפליקציה להשלמה — ההתקנה תסתיים מיד, בלי הורדה מחדש."
   const val TIMEOUT_BODY = "Android עצר את העבודה ברקע. פתחו את האפליקציה כדי להשלים — שום דבר לא אבד."
 
   data class Content(val title: String, val body: String, val failure: Boolean, val success: Boolean = false)
 
-  /** outcome "success" | "failure" | "timeout" -> the notification; anything else (cancelled, paused, "") -> none. */
+  /** outcome "success" | "failure" | "timeout" -> the notification; "ready" (frozen JS watchdog); anything else (cancelled, paused, "") -> none. */
   fun of(outcome: String, title: String?, body: String?): Content? =
     when (outcome) {
       "success" -> Content(title?.ifBlank { null } ?: SUCCESS_TITLE, body?.ifBlank { null } ?: "הספרייה מוכנה ללימוד גם בלי אינטרנט.", failure = false, success = true)
       "failure" -> Content(title?.ifBlank { null } ?: FAILURE_TITLE, (body?.ifBlank { null } ?: "אפשר לנסות שוב ממסך ניהול הספרייה.").take(240), true)
+      "ready" -> Content(title?.ifBlank { null } ?: READY_TITLE, body?.ifBlank { null } ?: READY_BODY, false)
       "timeout" -> Content(title?.ifBlank { null } ?: TIMEOUT_TITLE, body?.ifBlank { null } ?: TIMEOUT_BODY, false)
       else -> null
     }

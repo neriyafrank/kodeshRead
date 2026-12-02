@@ -10,6 +10,7 @@ import { loadBookIndex, warmQuickJump, type BookIndex, type QueryAdapter } from 
 import { booksScope, hasFts5 } from '../../shared/search';
 import { createRouter, EXTENDED_ID_BASE, USER_ID_BASE, USER_ROOT_NAME, type LibraryRouter, type LibrarySource } from '../../shared/sources';
 import { openTimings, perfLog, runAfterRender } from '../lib/perf';
+import { safeSleep } from '../lib/safeSleep';
 import { useSearch } from '../state/searchStore';
 import { useTabs } from '../state/tabsStore';
 import { closeQuietly, releasable, releaseDb, releaseQuietly } from './dbUtils';
@@ -125,7 +126,7 @@ function coreGate(db: SQLiteDatabase): CoreGate {
     drain: async (timeoutMs) => {
       closed = true;
       if (!inflight) return;
-      await Promise.race([new Promise<void>((r) => idle.push(r)), new Promise<void>((r) => setTimeout(r, timeoutMs))]);
+      await Promise.race([new Promise<void>((r) => idle.push(r)), safeSleep(timeoutMs)]);
     },
   };
   coreGates.set(db, gate);

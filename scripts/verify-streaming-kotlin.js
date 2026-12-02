@@ -70,7 +70,8 @@ object Build { object VERSION { @JvmField val SDK_INT: Int = 34 }
   object VERSION_CODES { const val O = 26; const val Q = 29; const val S = 31; const val TIRAMISU = 33 } }
 object SystemClock { @JvmStatic fun elapsedRealtime(): Long = 0L }
 class Looper { companion object { @JvmStatic fun getMainLooper(): Looper = Looper() } }
-class Handler(l: Looper) { fun post(r: Runnable): Boolean { r.run(); return true } }
+class Handler(l: Looper) { fun post(r: Runnable): Boolean { r.run(); return true }
+  fun postDelayed(r: Runnable, ms: Long): Boolean = true; fun removeCallbacks(r: Runnable) {} }
 class PowerManager { companion object { const val PARTIAL_WAKE_LOCK = 1 }
   fun newWakeLock(level: Int, tag: String): WakeLock = WakeLock()
   class WakeLock { val isHeld: Boolean = false; fun setReferenceCounted(b: Boolean) {}; fun acquire(ms: Long) {}; fun release() {} } }
@@ -166,7 +167,7 @@ function kotlinc(args, label) {
 async function main() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kt-stream-'));
   // No android.* imports: these run on the JVM.
-  const core = ['StreamSpec.kt', 'StreamErrors.kt', 'SourceInputStream.kt', 'ZipEntryInputStream.kt', 'StreamingDownloader.kt', 'StreamingNotificationText.kt', 'StreamingJobs.kt', 'LibrarySession.kt'].map((f) => path.join(SRC, f));
+  const core = ['StreamSpec.kt', 'StreamErrors.kt', 'SourceInputStream.kt', 'ZipEntryInputStream.kt', 'StreamingDownloader.kt', 'StreamingNotificationText.kt', 'StreamingJobs.kt', 'LibrarySession.kt', 'JsWatchdog.kt'].map((f) => path.join(SRC, f));
   const androidFiles = ['StreamingDownloadModule.kt', 'StreamingDownloadService.kt', 'StreamingNotification.kt', 'CompletionNotification.kt', 'SqliteValidator.kt'].map((f) => path.join(SRC, f));
   const listed = fs.readdirSync(SRC).filter((f) => f.endsWith('.kt')).sort();
   assert.deepStrictEqual(listed, [...core, ...androidFiles].map((f) => path.basename(f)).sort(), 'every Kotlin file of the module is compiled here');
