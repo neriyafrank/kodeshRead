@@ -160,7 +160,7 @@ function specForLocalParts(pkg, partUri, dest, id) {
     sources: pkg.parts.map((p) => ({ url: partUri(p.name), size: p.sizeBytes, sha256: p.sha256, name: p.name })),
     sha256: pkg.fullZipSha256,
     expectedBytes: pkg.uncompressedDbBytes,
-    notificationTitle: 'פורסת את הספרייה…',
+    notificationTitle: 'פורס את הספרייה…',
     validateSqlite: true,
   });
 }
@@ -232,9 +232,9 @@ const STAGES = Object.freeze({
   download: 'מוריד…',
   waiting: 'ממתין לחיבור לרשת…',
   retry: 'הרשת נותקה זמנית — מנסה להמשיך הורדה…',
-  verify: 'מאמתת את תקינות הקובץ…',
-  validate: 'בודקת את תקינות מסד הנתונים…',
-  extract: 'פורסת את הספרייה…',
+  verify: 'מאמת את תקינות הקובץ…',
+  validate: 'בודק את תקינות מסד הנתונים…',
+  extract: 'פורס את הספרייה…',
 });
 
 /**

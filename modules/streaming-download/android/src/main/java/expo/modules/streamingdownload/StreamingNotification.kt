@@ -10,8 +10,8 @@ import android.os.Build
 import android.util.Log
 
 /**
- * The ongoing low-priority notification of the cloud library flow ("מוריד ספרייה… 42%", "פורסת את הספרייה… 45%",
- * "מתקינה את הספרייה…"): stage title, "1.4 GB / 3.2 GB" text, a progress bar and, while a stream / unpack runs, a
+ * The ongoing low-priority notification of the cloud library flow ("מוריד ספרייה… 42%", "פורס את הספרייה… 45%",
+ * "מתקין את הספרייה…"): stage title, "1.4 GB / 3.2 GB" text, a progress bar and, while a stream / unpack runs, a
  * "ביטול" action (cancels the stream; the temp file is deleted). Tapping it brings the app back. Framework APIs only (no
  * androidx dependency), minSdk 24. Without the Android 13+ POST_NOTIFICATIONS permission the system simply does not
  * show it: the foreground service and the download run the same.

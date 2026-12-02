@@ -351,7 +351,7 @@ async function dropStaged(io: PartsIO, kind: 'core' | 'extended'): Promise<void>
  * The post-download finalization of a resumable (WorkManager) download, natively: the verified parts on the device are
  * read back to back, every part SHA-256 + the whole-zip SHA-256 are checked again on the fly, the zip is inflated
  * straight into the staging DB and quick_check-ed, on a native thread inside the session's foreground service
- * ("פורסת את הספרייה… 45%" -> "מאמתת את תקינות הקובץ…" -> "בודקת את תקינות מסד הנתונים…"). The parts stay until the
+ * ("פורס את הספרייה… 45%" -> "מאמת את תקינות הקובץ…" -> "בודק את תקינות מסד הנתונים…"). The parts stay until the
  * install (a failure here retries from them).
  */
 async function finalizeNative(pkg: CloudPackageView, tmp: string, win: { offset: number; total: number; label: string }): Promise<{ validated: boolean }> {

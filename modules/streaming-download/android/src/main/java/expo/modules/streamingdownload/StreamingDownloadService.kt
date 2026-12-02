@@ -17,7 +17,7 @@ import android.util.Log
  * The foreground service (foregroundServiceType="dataSync") of the cloud library: it gives the process the priority
  * that keeps Android from freezing or killing the work when the user switches apps or turns the screen off, holds a
  * partial WakeLock (CPU on, screen may sleep) and shows the low-priority ongoing notification ("מוריד ספרייה… 42%",
- * "פורסת את הספרייה… 45%", "מאמתת את תקינות הקובץ…", "מתקינה את הספרייה…"). The streams / finalize jobs run on the
+ * "פורס את הספרייה… 45%", "מאמת את תקינות הקובץ…", "מתקין את הספרייה…"). The streams / finalize jobs run on the
  * module's background threads; the JS install runs on the JS thread, which this service keeps alive.
  * Declared in the app manifest by plugins/withStreamingDownload.js.
  *

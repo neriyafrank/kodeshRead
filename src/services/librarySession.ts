@@ -8,7 +8,7 @@
  *                                            a refusal only hides the notification), runs the flow, ends the session
  *                                            in `finally` with its outcome: "הספרייה הותקנה ומוכנה לשימוש" /
  *                                            "התקנת הספרייה נכשלה" / nothing (cancelled, paused)
- *   setSessionStage(stage, fraction, detail) the ongoing notification for a JS-driven stage ("מתקינה את הספרייה…");
+ *   setSessionStage(stage, fraction, detail) the ongoing notification for a JS-driven stage ("מתקין את הספרייה…");
  *                                            native jobs update it themselves while they run
  *   sessionHoldsProcess()                    the session's service really holds the foreground right now
  *   waitForInstallWindow()                   resolves when the swap may run (session active or app in the

@@ -40,11 +40,11 @@ const ORDER = [STAGES.IDLE, STAGES.DOWNLOADING, STAGES.ASSEMBLING, STAGES.VERIFY
 const LABELS = Object.freeze({
   idle: 'מכינה את הספרייה…',
   downloading: 'מוריד ספרייה…',
-  assembling: 'מחברת את חלקי הספרייה…',
-  verifying: 'מאמתת את תקינות הקובץ…',
-  extracting: 'פורסת את הספרייה…',
-  validating: 'בודקת את תקינות מסד הנתונים…',
-  installing: 'מתקינה את הספרייה…',
+  assembling: 'מחבר את חלקי הספרייה…',
+  verifying: 'מאמת את תקינות הקובץ…',
+  extracting: 'פורס את הספרייה…',
+  validating: 'בודק את תקינות מסד הנתונים…',
+  installing: 'מתקין את הספרייה…',
   waiting_for_app: 'הספרייה מוכנה להתקנה',
 });
 

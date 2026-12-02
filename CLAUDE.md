@@ -333,8 +333,8 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > refuses starting one from the background) and held across streams, native jobs and JS steps until JS ends it; the end posts
 > `הספרייה הותקנה ומוכנה לשימוש` / `התקנת הספרייה נכשלה` (`CompletionNotification.showOutcome`, own ids) BEFORE the ongoing one goes, nothing on
 > cancel / pause. Before: the stream's service stopped with the last byte, the JS quick_check / install / next stream ran with no service and the
-> app freezer suspended them; `withJobService` started from the background was refused. Ongoing stages: `מוריד ספרייה… N%`, `מחברת את חלקי
-> הספרייה…`, `פורסת את הספרייה… N%`, `מאמתת את תקינות הקובץ…`, `בודקת את תקינות מסד הנתונים…`, `מתקינה את הספרייה…`, `הספרייה מוכנה להתקנה`.
+> app freezer suspended them; `withJobService` started from the background was refused. Ongoing stages: `מוריד ספרייה… N%`, `מחבר את חלקי
+> הספרייה…`, `פורס את הספרייה… N%`, `מאמת את תקינות הקובץ…`, `בודק את תקינות מסד הנתונים…`, `מתקין את הספרייה…`, `הספרייה מוכנה להתקנה`.
 > Native finalize: stream specs take `file://` sources (`specForLocalParts`: the WorkManager parts -> per-part + whole-zip SHA-256 -> unzip, no
 > assembled zip; `SourceInputStream.openLocal`, read errors = `disk`) and `validateSqlite` (`SqliteValidator` quick_check after the rename,
 > phase `validating`, result `validated`; JS skips only its own quick_check when it passed). Handoff: a validated staging DB is recorded in

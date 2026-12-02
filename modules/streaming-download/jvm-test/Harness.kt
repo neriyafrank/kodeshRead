@@ -35,15 +35,15 @@ private fun units() {
   check("notification: waiting / retrying / verifying titles",
     StreamingNotificationText.of(spec, p("waiting_for_network", 1L)).title == "ממתין לחיבור לרשת…" &&
       StreamingNotificationText.of(spec, p("retrying", 1L)).title.startsWith("הרשת נותקה זמנית") &&
-      StreamingNotificationText.of(spec, p("verifying", 200L)).title == "מאמתת את תקינות הקובץ…")
+      StreamingNotificationText.of(spec, p("verifying", 200L)).title == "מאמת את תקינות הקובץ…")
   val v = StreamingNotificationText.of(spec, p("validating", 200L))
-  check("notification: validating = DB check title, indeterminate, no ביטול", v.title == "בודקת את תקינות מסד הנתונים…" && v.percent == -1 && !v.cancellable, v)
+  check("notification: validating = DB check title, indeterminate, no ביטול", v.title == "בודק את תקינות מסד הנתונים…" && v.percent == -1 && !v.cancellable, v)
   val local = StreamSpec.parse(
     JSONObject().put("id", "l").put("dest", "/tmp/kodeshread-unit/l.db.tmp").put("compression", "zip").put("validateSqlite", true)
       .put("sources", JSONArray().put(JSONObject().put("url", "file:///tmp/p1").put("size", 100)).put(JSONObject().put("url", "file:///tmp/p2").put("size", 100))).toString(),
   )
   val lc = StreamingNotificationText.of(local, p("downloading", 90L, src = 0))
-  check("notification: local finalize = 'פורסת את הספרייה… 45%' + part text", local.isLocal && local.validateSqlite && lc.title == "פורסת את הספרייה… 45%" && lc.cancellable && lc.text.startsWith("חלק 1 מתוך 2"), lc)
+  check("notification: local finalize = 'פורס את הספרייה… 45%' + part text", local.isLocal && local.validateSqlite && lc.title == "פורס את הספרייה… 45%" && lc.cancellable && lc.text.startsWith("חלק 1 מתוך 2"), lc)
   check("spec: http sources are not local", !spec.isLocal && !spec.validateSqlite)
   LibrarySession.reset()
   val g1 = LibrarySession.begin()

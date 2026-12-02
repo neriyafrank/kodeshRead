@@ -25,7 +25,7 @@ import java.util.concurrent.Executors
  *                                       library was installed, never on cancel / failure (kept for older JS; sessions post it)
  *   beginSession(title, text) -> gen    holds the foreground service for a WHOLE library flow (LibrarySession): download,
  *                                       finalize, JS install, the next package. 0 = Android refused the service
- *   updateSession(title, text, percent, cancellable)  the ongoing notification for a JS step ("מתקינה את הספרייה…")
+ *   updateSession(title, text, percent, cancellable)  the ongoing notification for a JS step ("מתקין את הספרייה…")
  *   endSession(gen, outcome, title, body)  outcome "success" | "failure" posts that notification, then the service stops
  *   isSessionActive() -> boolean        the session's service really holds the foreground (false: refused / timed out)
  *   isNetworkAvailable()

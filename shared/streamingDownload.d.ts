@@ -117,7 +117,7 @@ export function specForRelease(release: { manifest: ReleaseManifest | null; asse
 export function chooseCloudStrategy(o: { preview?: boolean; platform?: string; streaming?: boolean; resumableBytes?: number }): CloudStrategy;
 export function chooseReleaseStrategy(o: { platform?: string; streaming?: boolean }): ReleaseStrategy;
 export function requiredFreeBytesStreaming(uncompressedDbBytes: number): number;
-/** `local`: the finalize job (parts on the device): "פורסת את הספרייה…" instead of "מוריד…". */
+/** `local`: the finalize job (parts on the device): "פורס את הספרייה…" instead of "מוריד…". */
 export interface ProgressContext {
   window?: ProgressWindow | null;
   expectedBytes?: number | null;

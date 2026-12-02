@@ -1278,11 +1278,11 @@ async function finalizeSessionTests() {
 
   await check('finalize session: ongoing notification of every stage (Hebrew titles, % where measurable, never ביטול on a JS step)', () => {
     const at = (stage, fraction, detail) => fz.ongoingNotification(fz.sessionReducer(fz.sessionReducer(null, { type: 'begin', id: 1 }), { type: 'stage', id: 1, stage, fraction, detail }));
-    assert.deepStrictEqual(at(S.ASSEMBLING, null), { title: 'מחברת את חלקי הספרייה…', text: '', percent: -1, cancellable: false });
-    assert.deepStrictEqual(at(S.EXTRACTING, 0.456, 'חלק 2 מתוך 3'), { title: 'פורסת את הספרייה… 45%', text: 'חלק 2 מתוך 3', percent: 45, cancellable: false });
-    assert.strictEqual(at(S.VERIFYING, null).title, 'מאמתת את תקינות הקובץ…');
-    assert.deepStrictEqual([at(S.VALIDATING, 0.99).title, at(S.VALIDATING, 0.99).percent], ['בודקת את תקינות מסד הנתונים…', -1], 'quick_check has no measurable progress');
-    assert.deepStrictEqual([at(S.INSTALLING, null).title, at(S.INSTALLING, null).percent], ['מתקינה את הספרייה…', -1]);
+    assert.deepStrictEqual(at(S.ASSEMBLING, null), { title: 'מחבר את חלקי הספרייה…', text: '', percent: -1, cancellable: false });
+    assert.deepStrictEqual(at(S.EXTRACTING, 0.456, 'חלק 2 מתוך 3'), { title: 'פורס את הספרייה… 45%', text: 'חלק 2 מתוך 3', percent: 45, cancellable: false });
+    assert.strictEqual(at(S.VERIFYING, null).title, 'מאמת את תקינות הקובץ…');
+    assert.deepStrictEqual([at(S.VALIDATING, 0.99).title, at(S.VALIDATING, 0.99).percent], ['בודק את תקינות מסד הנתונים…', -1], 'quick_check has no measurable progress');
+    assert.deepStrictEqual([at(S.INSTALLING, null).title, at(S.INSTALLING, null).percent], ['מתקין את הספרייה…', -1]);
     assert.strictEqual(at(S.DOWNLOADING, 0.42).title, 'מוריד ספרייה… 42%');
     const wait = at(S.WAITING, null);
     assert.ok(wait.title === 'הספרייה מוכנה להתקנה' && /פתחו את האפליקציה/.test(wait.text), JSON.stringify(wait));
@@ -1317,10 +1317,10 @@ async function finalizeSessionTests() {
     // the job card lines for the same events
     const ev = (phase) => ({ phase, bytesDownloaded: 50, totalBytes: 100, bytesWritten: 200, expectedBytes: 400, sourceIndex: 1, sourceCount: 3 });
     const local = sd.streamProgress(ev('downloading'), { local: true });
-    assert.deepStrictEqual([local.stage, local.download, local.fraction], ['פורסת את הספרייה…', 'completed', 0.5]);
+    assert.deepStrictEqual([local.stage, local.download, local.fraction], ['פורס את הספרייה…', 'completed', 0.5]);
     assert.strictEqual(sd.streamProgress(ev('downloading')).stage, 'מוריד…');
     const val = sd.streamProgress(ev('validating'), { window: { offset: 0, total: 100, label: 'ספריית יסוד' } });
-    assert.deepStrictEqual([val.stage, val.download], ['בודקת את תקינות מסד הנתונים…', 'completed']);
+    assert.deepStrictEqual([val.stage, val.download], ['בודק את תקינות מסד הנתונים…', 'completed']);
     assert.ok(val.detail.startsWith('ספריית יסוד'));
   });
 
@@ -1329,7 +1329,7 @@ async function finalizeSessionTests() {
     const spec = sd.specForLocalParts(pkg, (n) => `file:///data/user/0/app/files/core_library_parts/${n}`, 'file:///data/user/0/app/files/SQLite/extended_library.db.tmp');
     assert.strictEqual(spec.id, 'finalize-extended-aaaaaaaaaaaa');
     assert.deepStrictEqual(spec.sources.map((x) => [x.url.split('/').pop(), x.size, x.sha256[0]]), [['extended_library.db.zip.part-01', 10, 'b'], ['extended_library.db.zip.part-02', 5, 'c']]);
-    assert.deepStrictEqual([spec.compression, spec.sha256, spec.expectedBytes, spec.validateSqlite, spec.notificationTitle], ['zip', 'a'.repeat(64), 9000, true, 'פורסת את הספרייה…']);
+    assert.deepStrictEqual([spec.compression, spec.sha256, spec.expectedBytes, spec.validateSqlite, spec.notificationTitle], ['zip', 'a'.repeat(64), 9000, true, 'פורס את הספרייה…']);
     assert.ok(sd.isLocalSpec(spec) && !sd.isLocalSpec(sd.specForCloudPackage({ ...pkg }, 'https://h/r/library-manifest.json', 'file:///x/extended_library.db.tmp')));
     assert.throws(() => sd.buildStreamSpec({ id: 'x', dest: '/x.db', sources: [{ url: 'ftp://h/a' }] }), /http\(s\) or file URL/);
     assert.strictEqual(sd.specForCloudPackage(pkg, 'https://h/r/m.json', 'file:///x/e.db.tmp', undefined, { validateSqlite: true }).validateSqlite, true);
@@ -6245,8 +6245,8 @@ async function cloudLibraryTests() {
         assert.ok(fs.readFileSync(path.join(dir, 'core_library.db.tmp')).equals(dbBytes));
         assert.ok(manifest.parts.every((p) => fs.existsSync(path.join(dir, p.name))), 'parts stay until the install (a failed finalize retries from them)');
         assert.ok(JSON.parse(fs.readFileSync(path.join(dir, 'cloud-download.json'), 'utf8')).packages.core, 'download record kept: the caller replaces it with the staged record in one write');
-        assert.ok(seen.some((x) => x.stage === 'מחברת את חלקי הספרייה…') && !seen.some((x) => x.stage === 'מרכיב את החלקים…' || x.stage === 'מחלץ…'), 'no JS assembly / extraction');
-        assert.ok(seen.findIndex((x) => x.stage === 'awake') > seen.findIndex((x) => x.stage === 'מחברת את חלקי הספרייה…'), 'the finalize job runs under keepAwake');
+        assert.ok(seen.some((x) => x.stage === 'מחבר את חלקי הספרייה…') && !seen.some((x) => x.stage === 'מרכיב את החלקים…' || x.stage === 'מחלץ…'), 'no JS assembly / extraction');
+        assert.ok(seen.findIndex((x) => x.stage === 'awake') > seen.findIndex((x) => x.stage === 'מחבר את חלקי הספרייה…'), 'the finalize job runs under keepAwake');
       });
       await check('cloud download: GitHub 302 redirect -> the final CDN URL gets the SAME Range header (never stripped)', async () => {
         reset();

@@ -180,7 +180,7 @@ const WAITING_STAGE = 'ממתין לחיבור לרשת…';
 /** "הרשת נותקה זמנית — מנסה להמשיך הורדה…": online, but the server / connection failed; retried with backoff. */
 const NETWORK_RETRY_STAGE = 'הרשת נותקה זמנית — מנסה להמשיך הורדה…';
 // The same words as the native pipeline (shared/finalizeSession.js LABELS.verifying).
-const VERIFY_STAGE = 'מאמתת את תקינות הקובץ…';
+const VERIFY_STAGE = 'מאמת את תקינות הקובץ…';
 const DOWNLOAD_STAGE = 'מוריד…';
 const PAUSED_STAGE = 'ההורדה הושהתה';
 
@@ -362,7 +362,7 @@ async function stageCloudLibrary(io, manifest, opts) {
   // the library session's foreground service (no assembled zip, no JS thread). `finalize` resolves once the staging DB
   // is in place (or throws); it returns what the native check said ({ validated }).
   if (o.finalize) {
-    report({ stage: 'מחברת את חלקי הספרייה…', fraction: 0, detail: ctx.label || null, download: dl.STATES.COMPLETED });
+    report({ stage: 'מחבר את חלקי הספרייה…', fraction: 0, detail: ctx.label || null, download: dl.STATES.COMPLETED });
     // The download record stays until the caller recorded the package as staged (one write): a kill in between
     // resumes from the parts on disk instead of downloading them again.
     const out = await keepAwake(() => o.finalize({ pkg: manifest, dbName }));

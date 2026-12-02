@@ -51,7 +51,7 @@ data class StreamSpec(
   /** After the rename: `PRAGMA quick_check` of `dest` on this thread (phase "validating"; result `validated`). */
   val validateSqlite: Boolean = false,
 ) {
-  /** Every source is a local file: the post-download finalize job (notification "פורסת את הספרייה… 45%"). */
+  /** Every source is a local file: the post-download finalize job (notification "פורס את הספרייה… 45%"). */
   val isLocal: Boolean get() = sources.all { it.local }
 
   /** `<dest>.tmp`: the only file written while the stream runs. */

@@ -11,9 +11,9 @@ object StreamingNotificationText {
   data class Content(val title: String, val text: String, val percent: Int, val cancellable: Boolean = true)
 
   /** Stage titles of the post-download pipeline (shared/finalizeSession.js LABELS: the same words in the job card). */
-  const val TITLE_EXTRACTING = "פורסת את הספרייה…"
-  const val TITLE_VERIFYING = "מאמתת את תקינות הקובץ…"
-  const val TITLE_VALIDATING = "בודקת את תקינות מסד הנתונים…"
+  const val TITLE_EXTRACTING = "פורס את הספרייה…"
+  const val TITLE_VERIFYING = "מאמת את תקינות הקובץ…"
+  const val TITLE_VALIDATING = "בודק את תקינות מסד הנתונים…"
 
   /** "1.4 GB" / "320 MB" / "48 KB" (shared/multipart.js formatBytes). */
   fun formatBytes(n: Long): String {

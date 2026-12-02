@@ -265,7 +265,7 @@ export function useLibraryActions() {
             const r = release ?? (await fetchReleaseInfo(manifestUrl));
             const version = await downloadAndStageCore(r);
             await waitForInstallWindow(() => useLibraryJobs.getState().cancelRequested);
-            useLibraryJobs.getState().update({ stage: 'מתקינה את הספרייה…', fraction: null, detail: null });
+            useLibraryJobs.getState().update({ stage: 'מתקין את הספרייה…', fraction: null, detail: null });
             await ctl.installCore();
             return `ספריית הליבה הותקנה (גרסה ${version})`;
           }, () => ({ outcome: 'success' }), sessionOutcomeOf),
