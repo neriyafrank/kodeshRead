@@ -333,7 +333,7 @@ function mishnaItem(date) {
   const targets = [];
   for (const p of parts) {
     if (!p.seder) continue;
-    if (targets.some((t) => t.path === `משנה/${p.seder}/משנה ${p.name}` && t.loc.chapter === p.chapter)) continue;
+    if (targets.some((t) => t.path === `משנה/${p.seder}/משנה ${p.name}`)) continue;
     targets.push({ path: `משנה/${p.seder}/משנה ${p.name}`, bookTitle: `משנה ${p.name}`, label: `${p.name} ${num(p.chapter)}, ${num(p.mishna)}`, loc: { kind: 'chapter', chapter: p.chapter, sub: p.mishna }, ref: `משנה ${p.name} ${num(p.chapter)}, ${num(p.mishna)}` });
   }
   return { key: 'mishna', label: 'משנה יומית', title, detail: '', mishnayot: parts.map((p) => ({ tractate: p.tractate, chapter: p.chapter, mishna: p.mishna })), targets };

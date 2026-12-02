@@ -9511,6 +9511,17 @@ async function torahStudyTests() {
     db.close();
   }
 
+  await check('daily learning: Mishna Yomit chapter boundary in one tractate = a single target, a tractate boundary = two', () => {
+    const m = (d) => dl.computeDailyLearning(d, { il: true }).items.find((i) => i.key === 'mishna');
+    const same = m(new Date(2026, 11, 2));
+    assert.strictEqual(same.title, 'נגעים ד, יא – ה, א');
+    assert.deepStrictEqual(same.targets.map((t) => [t.path, t.loc]), [['משנה/סדר טהרות/משנה נגעים', { kind: 'chapter', chapter: 4, sub: 11 }]], 'no secondary chip inside one tractate; opens at ד, יא');
+    const cross = m(new Date(2026, 10, 17));
+    assert.strictEqual(cross.title, 'אהלות יח, י – נגעים א, א');
+    assert.deepStrictEqual(cross.targets.map((t) => t.bookTitle), ['משנה אהלות', 'משנה נגעים'], 'the next tractate keeps its chip');
+    assert.deepStrictEqual(cross.targets[1].loc, { kind: 'chapter', chapter: 1, sub: 1 });
+  });
+
   await check('daily learning: fixed date, ארץ ישראל (יום ב׳, י"ג בכסלו תשפ"ז)', () => {
     const s = dl.computeDailyLearning(new Date(2026, 10, 23, 15, 30), { il: true });
     assert.deepStrictEqual(s.errors, []);
