@@ -25,6 +25,14 @@
  * interrupted stream restarts that package. A package with resumable parts already on disk (from an older build or
  * the fallback engine) is finished by the resumable pipeline instead.
  *
+ * Background finalization (Android): the whole flow runs inside ONE library session (librarySession.ts,
+ * shared/finalizeSession.js): the foreground service of modules/streaming-download is begun with the download tap and
+ * held until the library is installed, so nothing after the last byte (SHA-256, unzip, quick_check, the swap, the next
+ * package) waits for the app to come back. A resumable (WorkManager) download is finalized by a NATIVE job too
+ * (specForLocalParts: parts -> SHA-256 -> unzip -> quick_check on a native thread, no assembled zip). A validated
+ * staging DB is recorded in cloud-download.json (`staged`): if the swap cannot run now (no session service and the app
+ * in the background) the flow waits for the foreground, and a launch after a kill installs it without a new download.
+ *
  * The orchestration is shared (pure, self-tested in Node); this file supplies the expo-file-system storage
  * backend, the engine and the app wiring.
  */
@@ -32,21 +40,23 @@ import Constants from 'expo-constants';
 import { Directory, File, FileMode, Paths } from 'expo-file-system';
 import { openDatabaseAsync } from 'expo-sqlite';
 
+import { hasStagedPackage, isStagedReady, LABELS, stagedRecord, stageOfNativePhase, STAGES } from '../../shared/finalizeSession';
 import { readMeta, SCHEMA_VERSION } from '../../shared/indexer';
 import { runStagedFlow, STAGE_TITLES, type InstalledState, type Plan } from '../../shared/libraryRelease';
 import { clearDownloadState, createHttpEngine, DownloadPausedError, patchDownloadState, readDownloadState, type Connectivity, type DownloadState, type PersistedDownload } from '../../shared/cloudDownload';
 import { checkFreeSpace, cloudManifestUrl, createMemoryIO, existingBytes, formatBytes, packageOf, planPackages, requiredFreeBytesForPlan, stageCloudLibrary, validateCloudManifest, type CloudManifest, type CloudPackageView, type PartsIO } from '../../shared/multipart';
-import { chooseCloudStrategy, createProgressMapper, isCancelledResult, isNotificationCancel, requiredFreeBytesStreaming, specForCloudPackage, streamErrorFrom } from '../../shared/streamingDownload';
+import { chooseCloudStrategy, createProgressMapper, isCancelledResult, isNotificationCancel, requiredFreeBytesStreaming, specForCloudPackage, specForLocalParts, streamErrorFrom } from '../../shared/streamingDownload';
 import { closeQuietly } from '../db/dbUtils';
-import { coreInfoFromMeta, CORE_TMP_DB, dbFile, EXTENDED_TMP_DB, isWeb, removeDbFiles, toAdapter } from '../db/library';
+import { CLOUD_PARTS_DIR, coreInfoFromMeta, CORE_TMP_DB, dbFile, EXTENDED_TMP_DB, isWeb, removeDbFiles, toAdapter } from '../db/library';
 import { CancelledError, useLibraryJobs } from '../state/libraryJobs';
 import { deviceDownloadEngine, hasNativeBackgroundDownloads, nativeTransferWasStopped, stopNativeDownload } from './backgroundDownload';
 import { hasStreamingDownloads, removeStreamTemp, runStreamingDownload } from './streamingDownload';
 import { withJobService } from './jobService';
 import { withKeepAwake } from './keepAwake';
+import { hasLibrarySessions, sessionHoldsProcess, setSessionStage, waitForInstallWindow } from './librarySession';
 
 const DEFAULT_REPO = 'neriyafrank/kodeshRead';
-const PARTS_DIR = 'core_library_parts';
+const PARTS_DIR = CLOUD_PARTS_DIR;
 /** Wake lock held through assembly + extraction (+ the DB swap in libraryActions). */
 export const CLOUD_KEEP_AWAKE_TAG = 'kodeshread-cloud-extract';
 
@@ -244,6 +254,19 @@ const pauseRequested = () => useLibraryJobs.getState().stopRequested === 'pause'
 async function stagePackage(pkg: CloudPackageView, manifest: CloudManifest, manifestUrl: string, win: { offset: number; total: number; label: string }): Promise<void> {
   const io = nativePartsIO();
   const tmp = tmpDbOf(pkg.kind);
+  // Staged + validated by an earlier run that could not install it (backgrounded without the service, or killed):
+  // only the install is left. The instant meta checks run again; the gigabytes are not downloaded / unpacked again.
+  if (await stagedReadyOf(io, pkg, manifest.version, tmp)) {
+    report({ stage: LABELS.validating, fraction: null, detail: win.label, download: 'completed' });
+    setSessionStage(STAGES.VALIDATING, null, win.label);
+    try {
+      await validateStagedCloud(manifest.version, tmp, partOf(pkg, manifest), { quickCheck: false });
+      return;
+    } catch (e) {
+      console.warn('staged library no longer valid: downloading it again', e);
+    }
+  }
+  await dropStaged(io, pkg.kind);
   removeDbFiles(tmp);
   removeStreamTemp(tmp);
   const strategy = chooseCloudStrategy({ platform: 'android', streaming: hasStreamingDownloads(), resumableBytes: hasStreamingDownloads() ? await resumableBytesOf(io, pkg) : 0 });
@@ -251,13 +274,17 @@ async function stagePackage(pkg: CloudPackageView, manifest: CloudManifest, mani
     clearCloudParts([pkg]); // stale bytes of another release / an older engine: free the space the stream needs
     return streamPackage(io, pkg, manifest, manifestUrl, win);
   }
-  // WorkManager runs the transfer in its own foreground service; the JS steps after it (assembly, extraction) run under
-  // the job's. Without the native module (Expo Go) the whole stage needs the job's service.
+  // WorkManager runs the transfer in its own foreground service. The steps after it run under the library session's
+  // service when there is one (Android with modules/streaming-download: native finalize, see finalizeNative), else
+  // under the job's (started while the app is in the foreground). Without WorkManager (Expo Go) the whole stage
+  // needs a service.
   const native = hasNativeBackgroundDownloads();
+  const nativeFinalize = hasLibrarySessions();
   await adoptLegacyPartials(io, pkg);
   const run = async () => {
+    let r: { validated?: boolean };
     try {
-      await stageCloudLibrary(io, pkg, {
+      r = await stageCloudLibrary(io, pkg, {
         manifestUrl,
         engine: deviceDownloadEngine(partsDir()),
         dbName: tmp,
@@ -266,22 +293,85 @@ async function stagePackage(pkg: CloudPackageView, manifest: CloudManifest, mani
         isPauseRequested: pauseRequested,
         report,
         pollMs: 500,
-        keepAwake: (fn) => withKeepAwake(CLOUD_KEEP_AWAKE_TAG, () => (native ? withJobService('מרכיב את הספרייה…', fn) : fn())),
+        keepAwake: (fn) => withKeepAwake(CLOUD_KEEP_AWAKE_TAG, () => (native && !sessionHoldsProcess() ? withJobService(LABELS.assembling, fn) : fn())),
+        finalize: nativeFinalize ? () => finalizeNative(pkg, tmp, win) : undefined,
       });
     } catch (e) {
       if (cancelled()) throw new CancelledError();
       throw e;
     }
-    report({ stage: 'בודק את מסד הנתונים…', fraction: null, detail: win.label });
-    // A release with an extended pack stamps its core database `part = core`; an older one-database release has no part.
-    await validateStagedCloud(manifest.version, tmp, pkg.kind === 'extended' ? 'extended' : manifest.extended ? 'core' : null);
+    report({ stage: LABELS.validating, fraction: null, detail: win.label, download: 'completed' });
+    setSessionStage(STAGES.VALIDATING, null, win.label);
+    // The native quick_check passed: only the instant meta / version / part / table checks are left for JS.
+    await validateStagedCloud(manifest.version, tmp, partOf(pkg, manifest), { quickCheck: !r.validated });
+    await markStaged(io, pkg, manifest.version, tmp, !!r.validated);
   };
   try {
-    await (native ? run() : withJobService('מוריד ספרייה מהענן…', run));
+    await (native || sessionHoldsProcess() ? run() : withJobService('מוריד ספרייה מהענן…', run));
   } catch (e) {
     removeDbFiles(tmp); // the parts stay: the next attempt resumes
     throw e;
   }
+}
+
+/** A release with an extended pack stamps its core database `part = core`; an older one-database release has no part. */
+const partOf = (pkg: CloudPackageView, manifest: CloudManifest): 'core' | 'extended' | null => (pkg.kind === 'extended' ? 'extended' : manifest.extended ? 'core' : null);
+
+type StagedMap = Record<string, unknown>;
+const stagedOf = (saved: PersistedDownload | null): StagedMap => (saved?.staged && typeof saved.staged === 'object' ? { ...(saved.staged as StagedMap) } : {});
+
+/** The package's staging DB is in place, of this release, with its recorded size: only the install is left. */
+async function stagedReadyOf(io: PartsIO, pkg: CloudPackageView, version: string, tmp: string): Promise<boolean> {
+  const rec = stagedOf(await readDownloadState(io))[pkg.kind];
+  const f = dbFile(tmp);
+  return isStagedReady(rec, pkg, version, f.exists ? f.size : null);
+}
+
+/**
+ * Records the package as staged + validated (one atomic write, together with the end of its download record): from
+ * here on a kill or a background stall costs nothing but the install (src/db/library.ts keeps the file on launch).
+ */
+async function markStaged(io: PartsIO, pkg: CloudPackageView, version: string, tmp: string, nativeValidated: boolean): Promise<void> {
+  const staged = stagedOf(await readDownloadState(io));
+  staged[pkg.kind] = stagedRecord(pkg, version, dbFile(tmp).size, nativeValidated);
+  // status stays in flight ('verifying', not the transfer's 'completed'): a kill before the install resumes on launch.
+  await patchDownloadState(io, { staged, status: 'verifying', packages: { [pkg.kind]: null } });
+}
+
+async function dropStaged(io: PartsIO, kind: 'core' | 'extended'): Promise<void> {
+  const cur = await readDownloadState(io);
+  if (!cur) return;
+  const staged = stagedOf(cur);
+  if (!(kind in staged)) return;
+  delete staged[kind];
+  await patchDownloadState(io, { staged });
+}
+
+/**
+ * The post-download finalization of a resumable (WorkManager) download, natively: the verified parts on the device are
+ * read back to back, every part SHA-256 + the whole-zip SHA-256 are checked again on the fly, the zip is inflated
+ * straight into the staging DB and quick_check-ed, on a native thread inside the session's foreground service
+ * ("פורסת את הספרייה… 45%" -> "מאמתת את תקינות הקובץ…" -> "בודקת את תקינות מסד הנתונים…"). The parts stay until the
+ * install (a failure here retries from them).
+ */
+async function finalizeNative(pkg: CloudPackageView, tmp: string, win: { offset: number; total: number; label: string }): Promise<{ validated: boolean }> {
+  const dir = partsDir();
+  const spec = specForLocalParts(pkg, (name) => new File(dir, name).uri, dbFile(tmp).uri);
+  const toLine = createProgressMapper({ expectedBytes: pkg.uncompressedDbBytes, local: true });
+  setSessionStage(STAGES.ASSEMBLING, 0, win.label);
+  const r = await runStreamingDownload(spec, {
+    isCancelled: cancelled,
+    onProgress: (e) => {
+      const line = toLine(e);
+      const detail = win.label ? `${win.label} · ${line.detail}` : line.detail;
+      report({ ...line, detail });
+      setSessionStage(stageOfNativePhase(e.phase, true), line.fraction, detail, { notify: false });
+    },
+  });
+  if (r.ok) return { validated: r.validated === true };
+  if (isNotificationCancel(r)) useLibraryJobs.getState().requestCancel();
+  if (isCancelledResult(r) || cancelled()) throw new CancelledError();
+  throw streamErrorFrom(r);
 }
 
 /** Bytes of a resumable parts download of THIS release already on disk (0: none, or bytes of another release). */
@@ -304,16 +394,28 @@ async function streamPackage(io: PartsIO, pkg: CloudPackageView, manifest: Cloud
   // Nothing of this package survives an interruption: the saved progress is that of the packages before it.
   await patchDownloadState(io, { mode: 'streaming', progress: { done: win.offset, total: win.total } });
   // The notification shows the WHOLE flow's percentage (core + extended in one bar), like the job card.
-  const spec = specForCloudPackage(pkg, manifestUrl, dbFile(tmp).uri, undefined, { notificationTitle: 'מוריד ספרייה…', progressOffset: win.offset, progressTotal: win.total });
+  // validateSqlite: the quick_check runs natively right after the rename, still inside the service.
+  const spec = specForCloudPackage(pkg, manifestUrl, dbFile(tmp).uri, undefined, { notificationTitle: 'מוריד ספרייה…', progressOffset: win.offset, progressTotal: win.total, validateSqlite: true });
   const toLine = createProgressMapper({ window: win, expectedBytes: pkg.uncompressedDbBytes });
   const stop = () => cancelled() || pauseRequested();
+  let validated = false;
   try {
     // The native stream runs in its own dataSync foreground service (WakeLock + notification): no job service here,
     // or Android would show two notifications.
     await withKeepAwake(CLOUD_KEEP_AWAKE_TAG, async () => {
         report({ stage: 'מוריד…', fraction: win.total ? win.offset / win.total : 0, detail: win.label, download: 'downloading' });
-        const r = await runStreamingDownload(spec, { isCancelled: stop, onProgress: (e) => report(toLine(e)) });
-        if (r.ok) return;
+        const r = await runStreamingDownload(spec, {
+          isCancelled: stop,
+          onProgress: (e) => {
+            const line = toLine(e);
+            report(line);
+            setSessionStage(stageOfNativePhase(e.phase, false), line.fraction, line.detail, { notify: false });
+          },
+        });
+        if (r.ok) {
+          validated = r.validated === true;
+          return;
+        }
         // "ביטול" in the notification = the app's ביטול.
         if (isNotificationCancel(r)) useLibraryJobs.getState().requestCancel();
         if (isCancelledResult(r) || stop()) {
@@ -325,9 +427,10 @@ async function streamPackage(io: PartsIO, pkg: CloudPackageView, manifest: Cloud
         await patchDownloadState(io, { status: 'error', error: { code: err.code, message: err.message, diagnostic: err.diagnostic } });
         throw err;
     });
-    report({ stage: 'בודק את מסד הנתונים…', fraction: null, detail: win.label, download: 'completed' });
-    await validateStagedCloud(manifest.version, tmp, pkg.kind === 'extended' ? 'extended' : manifest.extended ? 'core' : null);
-    await patchDownloadState(io, { packages: { [pkg.kind]: null } });
+    report({ stage: LABELS.validating, fraction: null, detail: win.label, download: 'completed' });
+    setSessionStage(STAGES.VALIDATING, null, win.label);
+    await validateStagedCloud(manifest.version, tmp, partOf(pkg, manifest), { quickCheck: !validated });
+    await markStaged(io, pkg, manifest.version, tmp, validated);
   } catch (e) {
     removeDbFiles(tmp);
     removeStreamTemp(tmp);
@@ -357,13 +460,16 @@ async function adoptLegacyPartials(io: PartsIO, pkg: CloudPackageView): Promise<
 }
 
 /** quick_check + meta + schema of a staged DB (returns its version). `part` = the expected `meta.part` (null: none). */
-export async function validateStagedCloud(expectedVersion: string, dbName: string = CORE_TMP_DB, part: 'core' | 'extended' | null = null): Promise<string> {
+export async function validateStagedCloud(expectedVersion: string, dbName: string = CORE_TMP_DB, part: 'core' | 'extended' | null = null, opts: { quickCheck?: boolean } = {}): Promise<string> {
   const db = await openDatabaseAsync(dbName);
   try {
     await db.execAsync('PRAGMA query_only = ON;');
-    const check = await db.getAllAsync<Record<string, string>>('PRAGMA quick_check');
-    const verdict = check.map((r) => Object.values(r)[0]);
-    if (verdict.length !== 1 || verdict[0] !== 'ok') throw new Error(`בדיקת שלמות SQLite נכשלה: ${verdict.slice(0, 3).join('; ')}`);
+    // Skipped only when the native finalize job's quick_check (system SQLite, same file) already said "ok".
+    if (opts.quickCheck !== false) {
+      const check = await db.getAllAsync<Record<string, string>>('PRAGMA quick_check');
+      const verdict = check.map((r) => Object.values(r)[0]);
+      if (verdict.length !== 1 || verdict[0] !== 'ok') throw new Error(`בדיקת שלמות SQLite נכשלה: ${verdict.slice(0, 3).join('; ')}`);
+    }
     const info = coreInfoFromMeta(await readMeta(toAdapter(db)), null);
     if (!info) throw new Error('הקובץ אינו ספריית קרן זוית (חסרה טבלת meta)');
     if (info.scriptVersion > SCHEMA_VERSION) throw new Error('הספרייה דורשת גרסה חדשה יותר של האפליקציה');
@@ -420,6 +526,8 @@ export interface PendingCloudDownload {
   updatedAt: string | null;
   /** It was a streamed download (Android): no bytes were kept, "המשך הורדה" restarts the package that was running. */
   streaming: boolean;
+  /** A package is staged + validated: only its install is left (resumed on launch, no download). */
+  staged: boolean;
 }
 
 /** The saved, unfinished cloud download (null when there is none). */
@@ -428,7 +536,10 @@ export async function pendingCloudDownload(): Promise<PendingCloudDownload | nul
   if (!io) return null;
   const s: PersistedDownload | null = await readDownloadState(io);
   if (!s || !s.manifest || !s.plan || !s.manifestUrl) return null;
-  const status = (s.status ?? 'paused') as DownloadState;
+  const staged = hasStagedPackage(s);
+  let status = (s.status ?? 'paused') as DownloadState;
+  // Only the install of a staged package is left: still in flight, whatever the last transfer recorded.
+  if (staged && (status === 'idle' || status === 'completed')) status = 'verifying';
   if (status === 'idle' || status === 'completed') return null;
   let manifest: CloudManifest;
   try {
@@ -436,7 +547,7 @@ export async function pendingCloudDownload(): Promise<PendingCloudDownload | nul
   } catch {
     return null;
   }
-  return { status, plan: s.plan as Plan, manifest, manifestUrl: String(s.manifestUrl), progress: s.progress ?? null, error: s.error ?? null, updatedAt: s.updatedAt ?? null, streaming: s.mode === 'streaming' };
+  return { status, plan: s.plan as Plan, manifest, manifestUrl: String(s.manifestUrl), progress: s.progress ?? null, error: s.error ?? null, updatedAt: s.updatedAt ?? null, streaming: s.mode === 'streaming', staged };
 }
 
 /**
@@ -445,6 +556,8 @@ export async function pendingCloudDownload(): Promise<PendingCloudDownload | nul
  */
 export async function shouldAutoResumeCloudDownload(p: PendingCloudDownload): Promise<boolean> {
   if (p.status !== 'downloading' && p.status !== 'waiting_for_network' && p.status !== 'verifying') return false;
+  // Downloaded and validated, the install was cut short (background / kill): finish it, whatever the transfer says.
+  if (p.staged) return true;
   // A streamed download has no WorkManager work: its status there (an older run) says nothing about it.
   if (p.streaming) return true;
   if (await nativeTransferWasStopped()) {
@@ -461,6 +574,19 @@ export async function discardCloudDownload(): Promise<void> {
   const io = cloudIO();
   if (io) await clearDownloadState(io);
   clearCloudParts();
+  removeStagedDbs();
+}
+
+/** The staging DBs of a flow that will not be installed (cancel / discard): never left behind as gigabytes. */
+function removeStagedDbs(): void {
+  if (isWeb) return;
+  for (const name of [CORE_TMP_DB, EXTENDED_TMP_DB]) {
+    try {
+      removeDbFiles(name);
+    } catch (e) {
+      console.warn('could not remove a staged library', e);
+    }
+  }
 }
 
 /**
@@ -492,10 +618,21 @@ export async function runCloudFlow(manifest: CloudManifest, manifestUrl: string,
       plan,
       stage: (p: CloudPackageView, win) => (preview ? stagePackageForPreview(p, manifestUrl, win) : stagePackage(p, manifest, manifestUrl, win)),
       install: async (p: CloudPackageView) => {
-        useLibraryJobs.getState().update({ stage: 'מתקין…', fraction: null, detail: STAGE_TITLES[p.kind], download: 'completed' });
         if (!preview) {
-          // The DB swap (drain readers, close, rename) must not be cut short by the device sleeping or the OS.
-          await withKeepAwake(CLOUD_KEEP_AWAKE_TAG, () => withJobService('מתקין את הספרייה…', () => (p.kind === 'core' ? hooks.installCore() : hooks.installExtended())));
+          // Background handoff: the swap runs now if the session's service holds the process or the app is in front;
+          // else the flow holds at the staged + validated state ("הספרייה מוכנה להתקנה") until the app is active.
+          if (!sessionHoldsProcess()) useLibraryJobs.getState().update({ stage: LABELS.waiting_for_app, fraction: null, detail: STAGE_TITLES[p.kind], download: 'completed' });
+          await waitForInstallWindow(cancelled);
+          if (cancelled()) throw new CancelledError();
+        }
+        useLibraryJobs.getState().update({ stage: LABELS.installing, fraction: null, detail: STAGE_TITLES[p.kind], download: 'completed' });
+        setSessionStage(STAGES.INSTALLING, null, STAGE_TITLES[p.kind]);
+        if (!preview) {
+          // The DB swap (drain readers, close, rename) must not be cut short by the device sleeping or the OS. Under the
+          // session its service already holds the process (starting the job service from the background would be refused).
+          const swap = () => (p.kind === 'core' ? hooks.installCore() : hooks.installExtended());
+          await withKeepAwake(CLOUD_KEEP_AWAKE_TAG, () => (sessionHoldsProcess() ? swap() : withJobService(LABELS.installing, swap)));
+          await dropStaged(io, p.kind);
           clearCloudParts([p]);
         }
         hooks.onInstalled(p.kind, manifest.version);
@@ -504,7 +641,10 @@ export async function runCloudFlow(manifest: CloudManifest, manifestUrl: string,
     await clearDownloadState(io);
     return { books: r.books, kinds: r.kinds };
   } catch (e) {
-    if (e instanceof CancelledError || cancelled()) await clearDownloadState(io);
+    if (e instanceof CancelledError || cancelled()) {
+      await clearDownloadState(io);
+      if (!preview) removeStagedDbs();
+    }
     else if (!(e as { paused?: boolean })?.paused) {
       const cur = await readDownloadState(io);
       // A DownloadError was recorded by the controller with its diagnostic; any later failure is recorded here.

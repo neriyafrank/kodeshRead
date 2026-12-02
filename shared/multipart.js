@@ -179,7 +179,8 @@ const cancelledError = () => new Error('cancelled');
 const WAITING_STAGE = 'ממתין לחיבור לרשת…';
 /** "הרשת נותקה זמנית — מנסה להמשיך הורדה…": online, but the server / connection failed; retried with backoff. */
 const NETWORK_RETRY_STAGE = 'הרשת נותקה זמנית — מנסה להמשיך הורדה…';
-const VERIFY_STAGE = 'מאמת SHA-256…';
+// The same words as the native pipeline (shared/finalizeSession.js LABELS.verifying).
+const VERIFY_STAGE = 'מאמתת את תקינות הקובץ…';
 const DOWNLOAD_STAGE = 'מוריד…';
 const PAUSED_STAGE = 'ההורדה הושהתה';
 
@@ -326,7 +327,7 @@ function describeSnapshot(snap, ctx) {
  * (with `.diagnostic`); the bytes are kept. The zip and a half-extracted DB are always removed.
  *
  * opts: { manifestUrl, engine? (default: createHttpEngine over io + fetch), request?, connectivity?, isCancelled,
- *         isPauseRequested, window: { offset, total, label }, report, keepAwake(fn), sleep, pollMs }
+ *         isPauseRequested, window: { offset, total, label }, report, keepAwake(fn), sleep, pollMs, finalize? }
  */
 async function stageCloudLibrary(io, manifest, opts) {
   const o = opts || {};
@@ -357,6 +358,16 @@ async function stageCloudLibrary(io, manifest, opts) {
     },
   });
   if (r.status === 'paused') throw new dl.DownloadPausedError({ doneBytes: ctx.overall(r.doneBytes), totalBytes: ctx.total });
+  // Android with modules/streaming-download: the parts -> SHA-256 -> unzip -> quick_check run as ONE native job inside
+  // the library session's foreground service (no assembled zip, no JS thread). `finalize` resolves once the staging DB
+  // is in place (or throws); it returns what the native check said ({ validated }).
+  if (o.finalize) {
+    report({ stage: 'מחברת את חלקי הספרייה…', fraction: 0, detail: ctx.label || null, download: dl.STATES.COMPLETED });
+    // The download record stays until the caller recorded the package as staged (one write): a kill in between
+    // resumes from the parts on disk instead of downloading them again.
+    const out = await keepAwake(() => o.finalize({ pkg: manifest, dbName }));
+    return out || {};
+  }
   // Assembly + extraction are the heavy disk steps: the device must not sleep in the middle of them.
   await keepAwake(async () => {
     report({ stage: 'מרכיב את החלקים…', fraction: 0, detail: null, download: dl.STATES.COMPLETED });
@@ -377,6 +388,7 @@ async function stageCloudLibrary(io, manifest, opts) {
   });
   // The package is staged: its download record is done (the parts were consumed by the assembly).
   await dl.patchDownloadState(io, { packages: { [manifest.kind || 'core']: null } });
+  return {};
 }
 
 /**

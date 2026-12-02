@@ -26,7 +26,8 @@ import { libraryState, STAGE_TITLES, type Plan } from '../../shared/libraryRelea
 import { formatBytes, type CloudManifest } from '../../shared/multipart';
 import { discardCloudDownload, isPreviewCloudDownload, runCloudFlow } from './cloudLibrary';
 import { defaultManifestUrl, downloadAndStageCore, fetchReleaseInfo, type ReleaseInfo } from './coreLibrary';
-import { hasStreamingDownloads, notifyLibraryDownloadComplete } from './streamingDownload';
+import { hasStreamingDownloads } from './streamingDownload';
+import { waitForInstallWindow, withLibrarySession } from './librarySession';
 import { startJobService } from './jobService';
 import {
   buildCoreFromFolder,
@@ -120,6 +121,13 @@ async function runJob(kind: JobKind, stage: string, fn: () => Promise<JobOutcome
     if (after) await after().catch((e) => console.warn('library refresh failed', e));
   }
   return true;
+}
+
+/** How a thrown error ends a library session: cancelled / paused post nothing, anything else "התקנת הספרייה נכשלה". */
+function sessionOutcomeOf(e: unknown): 'failure' | 'cancelled' | 'paused' {
+  if (e instanceof CancelledError || useLibraryJobs.getState().cancelRequested) return 'cancelled';
+  if (isPausedError(e) || (e as { paused?: boolean } | null)?.paused) return 'paused';
+  return 'failure';
 }
 
 /**
@@ -251,13 +259,16 @@ export function useLibraryActions() {
 
       /** Downloads (manifest -> .gz/.zip -> verify -> extract) and installs the core library. */
       downloadCore: (release?: ReleaseInfo) =>
-        runJob('download', 'בודק גרסה…', async () => {
-          const r = release ?? (await fetchReleaseInfo(manifestUrl));
-          const version = await downloadAndStageCore(r);
-          useLibraryJobs.getState().update({ stage: 'מתקין…', fraction: null, detail: null });
-          await ctl.installCore();
-          return `ספריית הליבה הותקנה (גרסה ${version})`;
-        },
+        runJob('download', 'בודק גרסה…', () =>
+          // One foreground service from the tap to the installed library (stream -> check -> swap), see librarySession.ts.
+          withLibrarySession('release', 'core', async () => {
+            const r = release ?? (await fetchReleaseInfo(manifestUrl));
+            const version = await downloadAndStageCore(r);
+            await waitForInstallWindow(() => useLibraryJobs.getState().cancelRequested);
+            useLibraryJobs.getState().update({ stage: 'מתקינה את הספרייה…', fraction: null, detail: null });
+            await ctl.installCore();
+            return `ספריית הליבה הותקנה (גרסה ${version})`;
+          }, () => ({ outcome: 'success' }), sessionOutcomeOf),
         undefined,
         // A streamed download brings its own foreground service (modules/streaming-download): never two notifications.
         { service: !hasStreamingDownloads() }),
@@ -273,7 +284,10 @@ export function useLibraryActions() {
         runJob(
           'download',
           'מתחיל הורדה…',
-          async () => {
+          // The whole flow (download -> SHA-256 -> unzip -> quick_check -> swap, every package) runs inside ONE library
+          // session: its foreground service + notification keep it going in the background / screen off, and its end
+          // posts "הספרייה הותקנה ומוכנה לשימוש" (success, after the install) or "התקנת הספרייה נכשלה" (never on cancel / pause).
+          () => withLibrarySession('cloud', plan === 'core' ? 'core' : 'full', async () => {
             const state = libraryState({ coreInfo: lib.core?.info ?? null, extendedInfo: lib.extended?.info ?? null, recorded: useLibrarySettings.getState().installedCloud });
             const { books } = await runCloudFlow(manifest, manifestUrl, plan, state, {
               installCore: () => ctl.installCore(),
@@ -286,11 +300,10 @@ export function useLibraryActions() {
                 useLibrarySettings.getState().setInstalledCloud(version, kind === 'core' && manifest.extended ? 'core' : 'full');
               },
             });
-            // Installed and reopened: only now tell the user (heads-up), so a tap opens a ready library. Not reached on cancel / failure.
-            notifyLibraryDownloadComplete(plan === 'core' ? 'core' : 'full');
+            // Installed and reopened: only now does the session end with "success" (heads-up), so a tap opens a ready library.
             const title = STAGE_TITLES[plan === 'extended' ? 'extended' : plan === 'core' ? 'core' : 'full'];
             return `ספריית הליבה הותקנה מהענן — ${title} (גרסה ${manifest.version}): ${books.toLocaleString('he-IL')} ספרים`;
-          },
+          }, () => ({ outcome: 'success' }), sessionOutcomeOf),
           undefined,
           { pausable: true, service: false },
         ),

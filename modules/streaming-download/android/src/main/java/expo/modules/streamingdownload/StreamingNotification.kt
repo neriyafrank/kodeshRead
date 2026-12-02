@@ -10,8 +10,9 @@ import android.os.Build
 import android.util.Log
 
 /**
- * The ongoing low-priority "מוריד ספרייה… 42%" notification of a streaming download: phase title, "1.4 GB / 3.2 GB"
- * text, a progress bar and a "ביטול" action (cancels the stream; the temp file is deleted). Framework APIs only (no
+ * The ongoing low-priority notification of the cloud library flow ("מוריד ספרייה… 42%", "פורסת את הספרייה… 45%",
+ * "מתקינה את הספרייה…"): stage title, "1.4 GB / 3.2 GB" text, a progress bar and, while a stream / unpack runs, a
+ * "ביטול" action (cancels the stream; the temp file is deleted). Tapping it brings the app back. Framework APIs only (no
  * androidx dependency), minSdk 24. Without the Android 13+ POST_NOTIFICATIONS permission the system simply does not
  * show it: the foreground service and the download run the same.
  */
@@ -32,8 +33,8 @@ internal object StreamingNotification {
     manager.createNotificationChannel(channel)
   }
 
-  /** `percent` 0..100, or -1 for an indeterminate bar. */
-  fun build(context: Context, title: String, text: String, percent: Int): Notification {
+  /** `percent` 0..100, or -1 for an indeterminate bar. `cancellable` = the "ביטול" action (not during a DB check / the install). */
+  fun build(context: Context, title: String, text: String, percent: Int, cancellable: Boolean = true): Notification {
     ensureChannel(context)
     val builder =
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -53,7 +54,7 @@ internal object StreamingNotification {
     if (percent >= 0) builder.setProgress(100, percent.coerceIn(0, 100), false) else builder.setProgress(0, 0, true)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
     contentIntent(context)?.let { builder.setContentIntent(it) }
-    cancelIntent(context)?.let {
+    if (cancellable) cancelIntent(context)?.let {
       @Suppress("DEPRECATION")
       builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "ביטול", it)
     }

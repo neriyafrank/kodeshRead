@@ -22,14 +22,21 @@ import java.util.concurrent.Executors
  *   activeDownloads() -> JSON           absolute paths owned by running streams (dest + `<dest>.tmp`): the startup
  *                                       cleanup of orphaned temp files never touches them
  *   notifyLibraryComplete(tier) -> boolean  heads-up completion notification (CompletionNotification.kt); JS calls it after the
- *                                       library was installed, never on cancel / failure
+ *                                       library was installed, never on cancel / failure (kept for older JS; sessions post it)
+ *   beginSession(title, text) -> gen    holds the foreground service for a WHOLE library flow (LibrarySession): download,
+ *                                       finalize, JS install, the next package. 0 = Android refused the service
+ *   updateSession(title, text, percent, cancellable)  the ongoing notification for a JS step ("מתקינה את הספרייה…")
+ *   endSession(gen, outcome, title, body)  outcome "success" | "failure" posts that notification, then the service stops
+ *   isSessionActive() -> boolean        the session's service really holds the foreground (false: refused / timed out)
  *   isNetworkAvailable()
  *   event onStreamProgress              { id, phase, bytesDownloaded, totalBytes, bytesWritten, expectedBytes,
  *                                         sourceIndex, sourceCount, attempt, delayMs, reason }, every ~200 ms
  *
  * Each job runs on its own background thread (never the JS or UI thread) inside [StreamingDownloadService], a dataSync
  * foreground service with a WakeLock and an ongoing notification updated at most once a second; the service stops when
- * the last stream ends (completed, failed or cancelled).
+ * the last stream ends (completed, failed or cancelled) and no session holds it. A job's source can be HTTP (the
+ * download) or `file://` (the finalize job: parts already downloaded -> SHA-256 -> unzip); `validateSqlite` adds the
+ * native `PRAGMA quick_check` of the result ([SqliteValidator]).
  */
 class StreamingDownloadModule : Module() {
   private val executor: ExecutorService = Executors.newCachedThreadPool { r -> Thread(r, "kodeshread-stream").apply { isDaemon = true } }
@@ -59,10 +66,11 @@ class StreamingDownloadModule : Module() {
             sendEvent(PROGRESS_EVENT, p.toMap())
             if (ctx != null && throttle.allow(p.phase)) {
               val c = StreamingNotificationText.of(spec, p)
-              StreamingDownloadService.update(ctx, c.title, c.text, c.percent)
+              StreamingDownloadService.update(ctx, c.title, c.text, c.percent, c.cancellable)
             }
           },
           networkAvailable = { networkAvailable(context) },
+          validator = { f -> SqliteValidator.validate(f) },
         )
       if (!StreamingJobs.add(spec, job)) {
         promise.reject("ERR_STREAM_BUSY", "a streaming download with id ${spec.id} is already running", null)
@@ -96,6 +104,26 @@ class StreamingDownloadModule : Module() {
       ctx != null && CompletionNotification.show(ctx, tier.ifEmpty { null })
     }
 
+    AsyncFunction("beginSession") { title: String, text: String ->
+      val ctx = context ?: return@AsyncFunction 0
+      StreamingDownloadService.beginSession(ctx, title.take(80), text.take(160))
+    }
+
+    AsyncFunction("updateSession") { title: String, text: String, percent: Int, cancellable: Boolean ->
+      val ctx = context ?: return@AsyncFunction false
+      if (!LibrarySession.open) return@AsyncFunction false
+      StreamingDownloadService.update(ctx, title.take(80), text.take(160), percent.coerceIn(-1, 100), cancellable)
+      true
+    }
+
+    AsyncFunction("endSession") { gen: Int, outcome: String, title: String, body: String ->
+      StreamingDownloadService.endSession(context, gen, outcome, title.take(80), body.take(240))
+    }
+
+    Function("isSessionActive") {
+      StreamingDownloadService.sessionActive()
+    }
+
     Function("isNetworkAvailable") {
       networkAvailable(context)
     }
@@ -103,6 +131,8 @@ class StreamingDownloadModule : Module() {
     OnDestroy {
       // The JS runtime is going away (reload): stop every stream; each job removes its own temp file.
       StreamingJobs.cancelAll("shutdown")
+      // ...and no session can outlive its JS runtime: stop quietly (a relaunch resumes the saved flow).
+      StreamingDownloadService.endSession(null, 0, "", "", "")
       executor.shutdown()
     }
   }

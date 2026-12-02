@@ -12,10 +12,10 @@ import android.os.Build
 import android.util.Log
 
 /**
- * The heads-up "הורדת הספרייה הושלמה" notification, posted natively (no Firebase / server) once a library download has
- * been INSTALLED (the staged database swapped in and reopened), so tapping it opens a ready library. JS calls
- * `StreamingDownload.notifyLibraryComplete(tier)` only on that success path (src/services/libraryActions.ts); a cancelled
- * or failed download never reaches it.
+ * The heads-up "הספרייה הותקנה ומוכנה לשימוש" notification, posted natively (no Firebase / server) once a library
+ * download has been INSTALLED (the staged database swapped in and reopened), so tapping it opens a ready library. JS
+ * ends its library session with outcome "success" only on that path (src/services/librarySession.ts); a cancelled
+ * download posts nothing, a failed one "התקנת הספרייה נכשלה" ([showOutcome], its own id).
  *
  * Deliberately separate from the ongoing progress notification ([StreamingNotification]):
  *  - its own channel, IMPORTANCE_HIGH (heads-up, sound), so the silent low-importance progress channel is never reused;
@@ -28,7 +28,9 @@ internal object CompletionNotification {
   const val CHANNEL_ID = "library_download_complete"
   const val CHANNEL_NAME = "סיום הורדת ספרייה"
   const val NOTIFICATION_ID = 0x4B43 // "KC": distinct from the progress notification (0x4B53) and the import service (0x4B52)
-  const val TITLE = "הורדת הספרייה הושלמה"
+  const val TITLE = OutcomeText.SUCCESS_TITLE
+  /** The failure / "open the app to finish" notification: same channel, its own id (never replaces a success). */
+  const val OUTCOME_NOTIFICATION_ID = 0x4B46 // "KF"
 
   /** Body text for the downloaded tier ("core" | "full"); anything else gets the generic wording. */
   fun bodyFor(tier: String?): String =
@@ -59,7 +61,9 @@ internal object CompletionNotification {
     return PendingIntent.getActivity(context, 2, launch, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
   }
 
-  fun build(context: Context, tier: String?): Notification {
+  fun build(context: Context, tier: String?): Notification = build(context, TITLE, bodyFor(tier), android.R.drawable.stat_sys_download_done)
+
+  fun build(context: Context, title: String, body: String, icon: Int): Notification {
     val builder =
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
         Notification.Builder(context, CHANNEL_ID)
@@ -68,18 +72,39 @@ internal object CompletionNotification {
         Notification.Builder(context).setPriority(Notification.PRIORITY_HIGH).setDefaults(Notification.DEFAULT_ALL)
       }
     builder
-      .setSmallIcon(android.R.drawable.stat_sys_download_done) // the system counterpart of the progress icon (stat_sys_download)
-      .setContentTitle(TITLE)
-      .setContentText(bodyFor(tier))
-      .setStyle(Notification.BigTextStyle().bigText(bodyFor(tier)))
+      .setSmallIcon(icon) // stat_sys_download_done: the system counterpart of the progress icon (stat_sys_download)
+      .setContentTitle(title)
+      .setContentText(body)
+      .setStyle(Notification.BigTextStyle().bigText(body))
       .setCategory(Notification.CATEGORY_STATUS)
       .setAutoCancel(true)
     contentIntent(context)?.let { builder.setContentIntent(it) }
     return builder.build()
   }
 
+  /**
+   * The end of a library session (StreamingDownloadService.endSession / onTimeout): success under the completion id
+   * (replaces nothing else), failure / timeout under [OUTCOME_NOTIFICATION_ID]. A success clears an older failure.
+   */
+  fun showOutcome(context: Context, c: OutcomeText.Content): Boolean {
+    val icon = if (c.failure) android.R.drawable.stat_notify_error else android.R.drawable.stat_sys_download_done
+    val success = c.success
+    if (success) cancel(context, OUTCOME_NOTIFICATION_ID)
+    return post(context, if (success) NOTIFICATION_ID else OUTCOME_NOTIFICATION_ID) { build(context, c.title, c.body, icon) }
+  }
+
+  private fun cancel(context: Context, id: Int) {
+    try {
+      (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(id)
+    } catch (e: Exception) {
+      Log.w("CompletionNotification", "cancel failed", e)
+    }
+  }
+
   /** Posts it; false when it could not be shown (permission denied, notifications blocked, any failure). */
-  fun show(context: Context, tier: String?): Boolean {
+  fun show(context: Context, tier: String?): Boolean = post(context, NOTIFICATION_ID) { build(context, tier) }
+
+  private fun post(context: Context, id: Int, make: () -> Notification): Boolean {
     if (!hasPermission(context)) {
       Log.i("CompletionNotification", "POST_NOTIFICATIONS not granted; completion notification skipped")
       return false
@@ -87,7 +112,7 @@ internal object CompletionNotification {
     return try {
       val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
       ensureChannel(manager)
-      manager.notify(NOTIFICATION_ID, build(context, tier))
+      manager.notify(id, make())
       true
     } catch (e: SecurityException) {
       Log.w("CompletionNotification", "notification permission revoked", e)

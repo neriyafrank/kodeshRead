@@ -10,10 +10,11 @@ export const PHASES: {
   readonly RETRYING: 'retrying';
   readonly WAITING: 'waiting_for_network';
   readonly VERIFYING: 'verifying';
+  readonly VALIDATING: 'validating';
   readonly COMPLETED: 'completed';
 };
-export type StreamPhase = 'downloading' | 'retrying' | 'waiting_for_network' | 'verifying' | 'completed';
-export const STAGES: { readonly download: string; readonly waiting: string; readonly retry: string; readonly verify: string };
+export type StreamPhase = 'downloading' | 'retrying' | 'waiting_for_network' | 'verifying' | 'validating' | 'completed';
+export const STAGES: { readonly download: string; readonly waiting: string; readonly retry: string; readonly verify: string; readonly validate: string; readonly extract: string };
 export const FREE_SPACE_MARGIN: number;
 
 export interface StreamSource {
@@ -41,6 +42,8 @@ export interface StreamSpec {
   /** The job card's window (compressed bytes before this stream / of the whole flow; 0 = none): the notification's %. */
   progressOffset: number;
   progressTotal: number;
+  /** Native PRAGMA quick_check of `dest` before the job resolves (result `validated`). */
+  validateSqlite: boolean;
 }
 export interface StreamSpecInput {
   id: string;
@@ -54,6 +57,7 @@ export interface StreamSpecInput {
   notificationTitle?: string;
   progressOffset?: number;
   progressTotal?: number;
+  validateSqlite?: boolean;
 }
 /** `onStreamProgress` event of the native module (bytes as numbers; -1 = unknown). */
 export interface StreamProgressEvent {
@@ -85,6 +89,9 @@ export interface StreamResult {
   expected?: number | null;
   attempts?: number;
   host?: string | null;
+  /** validateSqlite: the native quick_check passed (false: not ok / could not run: JS checks itself). */
+  validated?: boolean;
+  validation?: string | null;
 }
 export interface StreamProgressLine {
   stage: string;
@@ -104,14 +111,23 @@ export function tempPathOf(dest: string): string;
 export function nameOfUrl(url: string): string;
 export function buildStreamSpec(s: StreamSpecInput): StreamSpec;
 export function totalSourceBytes(spec: StreamSpec): number | null;
-export type StreamSpecExtra = Pick<StreamSpecInput, 'notificationTitle' | 'progressOffset' | 'progressTotal' | 'progressIntervalMs'>;
+export type StreamSpecExtra = Pick<StreamSpecInput, 'notificationTitle' | 'progressOffset' | 'progressTotal' | 'progressIntervalMs' | 'validateSqlite'>;
 export function specForCloudPackage(pkg: CloudPackageView, manifestUrl: string, dest: string, id?: string, extra?: StreamSpecExtra): StreamSpec;
 export function specForRelease(release: { manifest: ReleaseManifest | null; assetUrl: string; compression: Compression; size: number | null }, dest: string, id?: string, extra?: StreamSpecExtra): StreamSpec;
 export function chooseCloudStrategy(o: { preview?: boolean; platform?: string; streaming?: boolean; resumableBytes?: number }): CloudStrategy;
 export function chooseReleaseStrategy(o: { platform?: string; streaming?: boolean }): ReleaseStrategy;
 export function requiredFreeBytesStreaming(uncompressedDbBytes: number): number;
-export function streamProgress(ev: Partial<StreamProgressEvent>, ctx?: { window?: ProgressWindow | null; expectedBytes?: number | null }): StreamProgressLine;
-export function createProgressMapper(ctx?: { window?: ProgressWindow | null; expectedBytes?: number | null }): (ev: Partial<StreamProgressEvent>) => StreamProgressLine;
+/** `local`: the finalize job (parts on the device): "פורסת את הספרייה…" instead of "מוריד…". */
+export interface ProgressContext {
+  window?: ProgressWindow | null;
+  expectedBytes?: number | null;
+  local?: boolean;
+}
+export function streamProgress(ev: Partial<StreamProgressEvent>, ctx?: ProgressContext): StreamProgressLine;
+export function createProgressMapper(ctx?: ProgressContext): (ev: Partial<StreamProgressEvent>) => StreamProgressLine;
+/** The post-download finalize job: local parts (file:// via `partUri`) -> SHA-256 -> unzip -> `dest` -> quick_check. */
+export function specForLocalParts(pkg: CloudPackageView, partUri: (name: string) => string, dest: string, id?: string): StreamSpec;
+export function isLocalSpec(spec: StreamSpec | null | undefined): boolean;
 export function createThrottle(intervalMs?: number, now?: () => number): (force?: boolean) => boolean;
 export function parseStreamResult(raw: unknown): StreamResult;
 export function isCancelledResult(r: StreamResult | null | undefined): boolean;

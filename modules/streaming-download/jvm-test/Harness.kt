@@ -35,7 +35,29 @@ private fun units() {
   check("notification: waiting / retrying / verifying titles",
     StreamingNotificationText.of(spec, p("waiting_for_network", 1L)).title == "ממתין לחיבור לרשת…" &&
       StreamingNotificationText.of(spec, p("retrying", 1L)).title.startsWith("הרשת נותקה זמנית") &&
-      StreamingNotificationText.of(spec, p("verifying", 200L)).title == "מאמת את הספרייה…")
+      StreamingNotificationText.of(spec, p("verifying", 200L)).title == "מאמתת את תקינות הקובץ…")
+  val v = StreamingNotificationText.of(spec, p("validating", 200L))
+  check("notification: validating = DB check title, indeterminate, no ביטול", v.title == "בודקת את תקינות מסד הנתונים…" && v.percent == -1 && !v.cancellable, v)
+  val local = StreamSpec.parse(
+    JSONObject().put("id", "l").put("dest", "/tmp/kodeshread-unit/l.db.tmp").put("compression", "zip").put("validateSqlite", true)
+      .put("sources", JSONArray().put(JSONObject().put("url", "file:///tmp/p1").put("size", 100)).put(JSONObject().put("url", "file:///tmp/p2").put("size", 100))).toString(),
+  )
+  val lc = StreamingNotificationText.of(local, p("downloading", 90L, src = 0))
+  check("notification: local finalize = 'פורסת את הספרייה… 45%' + part text", local.isLocal && local.validateSqlite && lc.title == "פורסת את הספרייה… 45%" && lc.cancellable && lc.text.startsWith("חלק 1 מתוך 2"), lc)
+  check("spec: http sources are not local", !spec.isLocal && !spec.validateSqlite)
+  LibrarySession.reset()
+  val g1 = LibrarySession.begin()
+  check("session: open holds the service even with no stream", LibrarySession.open && !LibrarySession.canStop(true))
+  val g2 = LibrarySession.begin()
+  check("session: a stale end (older generation) is ignored", !LibrarySession.end(g1) && LibrarySession.open && g2 == g1 + 1)
+  LibrarySession.markTimedOut()
+  check("session: timeout recorded, current end closes it", LibrarySession.timedOut && LibrarySession.end(g2) && !LibrarySession.open && LibrarySession.canStop(true) && !LibrarySession.canStop(false))
+  check("session: a new begin clears the timeout", LibrarySession.begin() > g2 && !LibrarySession.timedOut && LibrarySession.end(0))
+  val ok = OutcomeText.of("success", "", null)
+  val bad = OutcomeText.of("failure", "התקנת הספרייה נכשלה", "x".repeat(400))
+  check("outcome: success / failure / timeout / none", ok != null && ok.success && !ok.failure && ok.title == "הספרייה הותקנה ומוכנה לשימוש" &&
+    bad != null && bad.failure && bad.body.length == 240 && OutcomeText.of("timeout", null, null)?.title == OutcomeText.TIMEOUT_TITLE &&
+    OutcomeText.of("cancelled", "a", "b") == null && OutcomeText.of("", null, null) == null)
   check("notification: GB formatting", StreamingNotificationText.formatBytes(1503238554L) == "1.4 GB" && StreamingNotificationText.formatBytes(0L) == "0 MB")
   var t = 0L
   val th = NotificationThrottle(1000L) { t }
@@ -88,6 +110,12 @@ fun main(args: Array<String>) {
           }
         },
         sleeper = { ms -> Thread.sleep(minOf(ms, 5L)) },
+        validator = when (job.optString("validator", "")) {
+          "ok" -> { f -> SqliteVerdict(f.length() > 0L, "ok") }
+          "bad" -> { _ -> SqliteVerdict(false, "*** in database main ***") }
+          "throw" -> { _ -> throw IllegalStateException("no such module: fts5") }
+          else -> null
+        },
       )
     val result = downloader.run()
     val out = JSONObject().put("id", spec.id).put("result", result).put("phases", JSONArray(phases)).put("events", events).put("maxGapMs", maxGap)

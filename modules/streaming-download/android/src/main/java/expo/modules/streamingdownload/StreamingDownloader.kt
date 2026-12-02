@@ -7,6 +7,12 @@ import java.io.IOException
 import java.io.InputStream
 import java.util.zip.GZIPInputStream
 
+/**
+ * Verdict of the native `PRAGMA quick_check` of a staged database: ok = true (passed), false (SQLite reported problems)
+ * or null (could not run here, e.g. the system SQLite cannot read the schema). Only `true` lets JS skip its own check.
+ */
+data class SqliteVerdict(val ok: Boolean?, val detail: String?)
+
 /** One throttled progress report (sent to JS as the `onStreamProgress` event). */
 data class StreamProgress(
   val id: String,
@@ -63,6 +69,8 @@ class StreamingDownloader(
   private val sleeper: (Long) -> Unit = { Thread.sleep(it) },
   private val maxAttempts: Int = SourceInputStream.MAX_ATTEMPTS,
   private val backoffBaseMs: Long = 2_000L,
+  /** `spec.validateSqlite`: the integrity check run on `dest` after the rename (SqliteValidator on Android). */
+  private val validator: ((File) -> SqliteVerdict)? = null,
 ) {
   @Volatile private var cancelled = false
   /** Who cancelled: "js" (the app's ביטול), "notification" (the notification's ביטול), "shutdown" (JS reload). */
@@ -111,9 +119,12 @@ class StreamingDownloader(
       s.use { stream(it, tmp) }
       if (cancelled) throw StreamCancelled()
       install(tmp, dest)
+      val verdict = validate(dest)
       state = StreamState(PHASE_COMPLETED)
       emit(force = true)
-      return result(true, null, s)
+      return result(true, null, s).also { o ->
+        if (verdict != null) o.put("validated", verdict.ok == true).put("validation", verdict.detail ?: JSONObject.NULL)
+      }
     } catch (e: StreamCancelled) {
       cleanup(tmp)
       return cancelledResult()
@@ -210,6 +221,23 @@ class StreamingDownloader(
     }
   }
 
+  /**
+   * `PRAGMA quick_check` of the staged database on this (background) thread, inside the foreground service: the
+   * longest step after the transfer for a multi-GB library, so it must not depend on the JS thread. Never fails the
+   * job: a non-ok or unavailable verdict only means JS runs its own check (expo-sqlite) before installing.
+   */
+  private fun validate(dest: File): SqliteVerdict? {
+    val v = validator ?: return null
+    if (!spec.validateSqlite) return null
+    state = StreamState(PHASE_VALIDATING)
+    emit(force = true)
+    return try {
+      v(dest)
+    } catch (e: Throwable) {
+      SqliteVerdict(null, e.javaClass.simpleName + ": " + (e.message ?: ""))
+    }
+  }
+
   /** GZIPInputStream reads the header in its constructor: a network error there is the stream's, not a format error. */
   private fun openDecoder(open: () -> InputStream): InputStream =
     try {
@@ -271,6 +299,7 @@ class StreamingDownloader(
 
   companion object {
     const val PHASE_VERIFYING = "verifying"
+    const val PHASE_VALIDATING = "validating"
     const val PHASE_COMPLETED = "completed"
     private const val SYNC_BYTES = 32L * 1024 * 1024
     private val SQLITE_HEADER = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)

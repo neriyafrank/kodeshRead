@@ -42,6 +42,7 @@ if (!JSON_JAR || !fs.existsSync(JSON_JAR)) {
 const STUBS = `
 package android.content
 abstract class Context { abstract fun getSystemService(name: String): Any?
+  open fun checkSelfPermission(p: String): Int = 0
   open val applicationContext: Context get() = this
   open val packageName: String get() = "app"
   open val packageManager: android.content.pm.PackageManager get() = throw IllegalStateException()
@@ -61,12 +62,13 @@ abstract class ConnectivityManager { abstract val activeNetwork: Network?
   abstract fun getNetworkCapabilities(n: Network?): NetworkCapabilities? }
 ---
 package android.util
-object Log { @JvmStatic fun w(tag: String, msg: String, t: Throwable?): Int = 0 }
+object Log { @JvmStatic fun w(tag: String, msg: String, t: Throwable?): Int = 0; @JvmStatic fun w(tag: String, msg: String): Int = 0; @JvmStatic fun i(tag: String, msg: String): Int = 0 }
 ---
 package android.os
 interface IBinder
 object Build { object VERSION { @JvmField val SDK_INT: Int = 34 }
-  object VERSION_CODES { const val O = 26; const val Q = 29; const val S = 31 } }
+  object VERSION_CODES { const val O = 26; const val Q = 29; const val S = 31; const val TIRAMISU = 33 } }
+object SystemClock { @JvmStatic fun elapsedRealtime(): Long = 0L }
 class Looper { companion object { @JvmStatic fun getMainLooper(): Looper = Looper() } }
 class Handler(l: Looper) { fun post(r: Runnable): Boolean { r.run(); return true } }
 class PowerManager { companion object { const val PARTIAL_WAKE_LOCK = 1 }
@@ -75,10 +77,20 @@ class PowerManager { companion object { const val PARTIAL_WAKE_LOCK = 1 }
 ---
 package android.content.pm
 object ServiceInfo { const val FOREGROUND_SERVICE_TYPE_DATA_SYNC = 1 }
-abstract class PackageManager { abstract fun getLaunchIntentForPackage(p: String): android.content.Intent? }
+abstract class PackageManager { abstract fun getLaunchIntentForPackage(p: String): android.content.Intent?
+  companion object { const val PERMISSION_GRANTED = 0 } }
+---
+package android.database
+interface Cursor { fun moveToNext(): Boolean; fun getString(i: Int): String?; fun close() }
+---
+package android.database.sqlite
+class SQLiteDatabase { companion object { const val OPEN_READONLY = 1; const val NO_LOCALIZED_COLLATORS = 16
+  @JvmStatic fun openDatabase(path: String, f: Any?, flags: Int): SQLiteDatabase = SQLiteDatabase() }
+  fun rawQuery(sql: String, args: Array<String>?): android.database.Cursor = throw IllegalStateException(); fun close() {} }
 ---
 package android
-object R { object drawable { const val stat_sys_download = 1; const val ic_menu_close_clear_cancel = 2 } }
+object R { object drawable { const val stat_sys_download = 1; const val ic_menu_close_clear_cancel = 2; const val stat_sys_download_done = 3; const val stat_notify_error = 4 } }
+object Manifest { object permission { const val POST_NOTIFICATIONS = "android.permission.POST_NOTIFICATIONS" } }
 ---
 package android.app
 import android.content.Context
@@ -95,8 +107,11 @@ abstract class Service : Context() {
   fun stopSelf() {}
   override fun getSystemService(name: String): Any? = null
   companion object { const val START_NOT_STICKY = 2; const val STOP_FOREGROUND_REMOVE = 1 } }
-class Notification { companion object { const val PRIORITY_LOW = -1; const val CATEGORY_PROGRESS = "progress"; const val FOREGROUND_SERVICE_IMMEDIATE = 1 }
+class Notification { companion object { const val PRIORITY_LOW = -1; const val PRIORITY_HIGH = 1; const val DEFAULT_ALL = -1; const val CATEGORY_PROGRESS = "progress"; const val CATEGORY_STATUS = "status"; const val FOREGROUND_SERVICE_IMMEDIATE = 1 }
+  open class Style
+  class BigTextStyle : Style() { fun bigText(s: CharSequence) = this }
   class Builder(c: Context, ch: String = "") {
+    fun setDefaults(d: Int) = this; fun setStyle(s: Style) = this; fun setAutoCancel(b: Boolean) = this
     fun setPriority(p: Int) = this; fun setSmallIcon(i: Int) = this; fun setContentTitle(s: CharSequence) = this
     fun setContentText(s: CharSequence) = this; fun setOngoing(b: Boolean) = this; fun setOnlyAlertOnce(b: Boolean) = this
     fun setShowWhen(b: Boolean) = this; fun setCategory(c: String) = this; fun setProgress(m: Int, p: Int, i: Boolean) = this
@@ -104,7 +119,8 @@ class Notification { companion object { const val PRIORITY_LOW = -1; const val C
     fun addAction(icon: Int, title: CharSequence, p: PendingIntent) = this; fun build(): Notification = Notification() } }
 class NotificationChannel(id: String, name: CharSequence, importance: Int) { var description: String? = null
   fun setShowBadge(b: Boolean) {}; fun enableVibration(b: Boolean) {}; fun setSound(u: Any?, a: Any?) {} }
-abstract class NotificationManager { companion object { const val IMPORTANCE_LOW = 2 }
+abstract class NotificationManager { companion object { const val IMPORTANCE_LOW = 2; const val IMPORTANCE_HIGH = 4 }
+  abstract fun cancel(id: Int)
   abstract fun getNotificationChannel(id: String): NotificationChannel?
   abstract fun createNotificationChannel(c: NotificationChannel)
   abstract fun notify(id: Int, n: Notification) }
@@ -128,7 +144,9 @@ class ModuleDefinitionBuilder {
   fun Events(vararg events: String) {}
   inline fun <reified R, reified P0> AsyncFunction(name: String, crossinline body: (p0: P0) -> R) {}
   inline fun <reified R, reified P0, reified P1> AsyncFunction(name: String, crossinline body: (p0: P0, p1: P1) -> R) {}
-  inline fun <reified R> Function(name: String, crossinline body: () -> R) {}
+  inline fun <reified R, reified P0, reified P1, reified P2, reified P3> AsyncFunction(name: String, crossinline body: (p0: P0, p1: P1, p2: P2, p3: P3) -> R) {}
+  @JvmName("FunctionWithoutArgs") inline fun Function(name: String, crossinline body: () -> Any?) {}
+  inline fun <reified R, reified P0> Function(name: String, crossinline body: (p0: P0) -> R) {}
   inline fun OnDestroy(crossinline body: () -> Unit) {}
 }
 @Suppress("FunctionName")
@@ -148,8 +166,8 @@ function kotlinc(args, label) {
 async function main() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kt-stream-'));
   // No android.* imports: these run on the JVM.
-  const core = ['StreamSpec.kt', 'StreamErrors.kt', 'SourceInputStream.kt', 'ZipEntryInputStream.kt', 'StreamingDownloader.kt', 'StreamingNotificationText.kt', 'StreamingJobs.kt'].map((f) => path.join(SRC, f));
-  const androidFiles = ['StreamingDownloadModule.kt', 'StreamingDownloadService.kt', 'StreamingNotification.kt'].map((f) => path.join(SRC, f));
+  const core = ['StreamSpec.kt', 'StreamErrors.kt', 'SourceInputStream.kt', 'ZipEntryInputStream.kt', 'StreamingDownloader.kt', 'StreamingNotificationText.kt', 'StreamingJobs.kt', 'LibrarySession.kt'].map((f) => path.join(SRC, f));
+  const androidFiles = ['StreamingDownloadModule.kt', 'StreamingDownloadService.kt', 'StreamingNotification.kt', 'CompletionNotification.kt', 'SqliteValidator.kt'].map((f) => path.join(SRC, f));
   const listed = fs.readdirSync(SRC).filter((f) => f.endsWith('.kt')).sort();
   assert.deepStrictEqual(listed, [...core, ...androidFiles].map((f) => path.basename(f)).sort(), 'every Kotlin file of the module is compiled here');
   console.log('compiling the core classes + harness…');
@@ -278,6 +296,20 @@ async function main() {
     { spec: { id: '404', dest: dest('keep.db'), compression: 'gzip', sources: [{ url: rel('missing.gz'), name: 'missing.gz' }] }, expect: 'http' },
     { spec: { id: 'cancel', dest: dest('keep.db'), compression: 'none', sources: [src('lib.db')] }, slow: 'lib.db', cancelAtBytes: 1000000, expect: 'cancelled' },
   ];
+  // The post-download finalize job: parts already on the device (file://) -> SHA-256 -> unzip -> rename -> quick_check.
+  const partsDir = path.join(tmp, 'parts');
+  fs.mkdirSync(partsDir);
+  parts.forEach((p, i) => fs.writeFileSync(path.join(partsDir, `p${i + 1}`), p));
+  const local = (i, extra) => ({ url: 'file://' + path.join(partsDir, `p${i + 1}`), size: parts[i].length, sha256: sha(parts[i]), name: `p${i + 1}`, ...(extra || {}) });
+  const localSpec = (id, d, extra) => ({ id, dest: dest(d), compression: 'zip', sources: parts.map((_, i) => local(i)), sha256: sha(zipBuf), expectedBytes: db.length, validateSqlite: true, ...(extra || {}) });
+  jobs.push(
+    { spec: localSpec('local-finalize', 'local.db'), validator: 'ok', expect: 'ok', validated: true },
+    { spec: localSpec('local-validate-bad', 'local-bad.db'), validator: 'bad', expect: 'ok', validated: false },
+    { spec: localSpec('local-validate-throws', 'local-throw.db'), validator: 'throw', expect: 'ok', validated: false },
+    { spec: localSpec('local-bad-sha', 'keep.db', { sources: parts.map((_, i) => local(i, i === 2 ? { sha256: sha(Buffer.from('z')) } : null)) }), validator: 'ok', expect: 'checksum' },
+    { spec: localSpec('local-missing-part', 'keep.db', { sources: parts.map((_, i) => local(i, i === 1 ? { url: 'file://' + path.join(partsDir, 'gone') } : null)) }), expect: 'disk' },
+    { spec: localSpec('local-wrong-size', 'keep.db', { sources: parts.map((_, i) => local(i, i === 0 ? { size: parts[0].length + 1 } : null)) }), expect: 'size' },
+  );
   if (infozip) jobs.push({ spec: { id: 'info-zip', dest: dest('info.db'), compression: 'zip', sources: [src('info.zip')], expectedBytes: db.length }, expect: 'ok' });
 
   for (const job of jobs) {
@@ -288,7 +320,7 @@ async function main() {
     if (job.slow) slow.add(job.slow);
     seen.length = 0;
     const jf = path.join(tmp, `${job.spec.id}.json`);
-    fs.writeFileSync(jf, JSON.stringify([{ spec: job.spec, cancelAtBytes: job.cancelAtBytes, offlineChecks: job.offlineChecks || 0 }]));
+    fs.writeFileSync(jf, JSON.stringify([{ spec: job.spec, cancelAtBytes: job.cancelAtBytes, offlineChecks: job.offlineChecks || 0, validator: job.validator || '' }]));
     // The harness runs in a child process while this one serves HTTP: spawn asynchronously.
     const line = await new Promise((resolve) => {
       const { spawn } = require('child_process');
@@ -324,6 +356,12 @@ async function main() {
         assert.ok(r.reconnects >= 1 && res.phases.includes('retrying'), 'the drop was continued');
         assert.ok(seen.some((s) => s.name === 'p2' && /^bytes=\d+-$/.test(s.range || '')), 'Range reached the CDN hop after the redirect');
       }
+      if (job.validated !== undefined) {
+        assert.strictEqual(r.validated, job.validated, `validated ${JSON.stringify(r)}`);
+        assert.ok(res.phases.includes('validating'), res.phases.join(','));
+        assert.strictEqual(r.bytesDownloaded, zipBuf.length, 'every local part byte was read');
+      }
+      if (String(job.spec.id).startsWith('local-')) assert.ok(!seen.length, 'a local finalize job makes no HTTP request');
       if (job.spec.id === 'offline') assert.ok(res.phases.includes('waiting_for_network'), res.phases.join(','));
       if (job.expect === 'ok') assert.ok(res.phases[res.phases.length - 1] === 'completed' && res.phases.includes('verifying'), res.phases.join(','));
       console.log(`✓ ${job.spec.id}${r.ok ? ` (${r.bytesDownloaded} -> ${r.bytesWritten} bytes, ${res.events} events, reconnects ${r.reconnects})` : ` -> ${r.code}: ${r.message}`}`);

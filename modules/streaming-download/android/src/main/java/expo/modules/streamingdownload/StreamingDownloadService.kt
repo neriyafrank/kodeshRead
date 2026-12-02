@@ -10,24 +10,35 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 
 /**
- * The foreground service (foregroundServiceType="dataSync") of a running streaming download: it gives the process the
- * priority that keeps Android from freezing or killing the transfer when the user switches apps or turns the screen
- * off, holds a partial WakeLock (CPU on, screen may sleep) and shows the low-priority ongoing notification
- * ("מוריד ספרייה… 42%", "1.4 GB / 3.2 GB", "ביטול"). The transfer itself runs on the module's background thread.
+ * The foreground service (foregroundServiceType="dataSync") of the cloud library: it gives the process the priority
+ * that keeps Android from freezing or killing the work when the user switches apps or turns the screen off, holds a
+ * partial WakeLock (CPU on, screen may sleep) and shows the low-priority ongoing notification ("מוריד ספרייה… 42%",
+ * "פורסת את הספרייה… 45%", "מאמתת את תקינות הקובץ…", "מתקינה את הספרייה…"). The streams / finalize jobs run on the
+ * module's background threads; the JS install runs on the JS thread, which this service keeps alive.
  * Declared in the app manifest by plugins/withStreamingDownload.js.
+ *
+ * Lifetime: while a stream / finalize job runs OR a [LibrarySession] is open (JS beginSession .. endSession: the
+ * whole download -> finalize -> install flow, see LibrarySession for why). endSession posts the outcome notification
+ * ("הספרייה הותקנה ומוכנה לשימוש" / "התקנת הספרייה נכשלה", [CompletionNotification], its own id + channel) BEFORE the
+ * ongoing one is removed, so the user is never left without either.
  *
  * Crash safety (Android kills the whole app for these, so every path is guarded; same rules as
  * modules/import-foreground-service):
- *  - after startForegroundService() the service MUST reach startForeground() in onStartCommand, even when the stream
- *    already ended: a stop that arrives first is remembered ([stopRequested]) and honoured right AFTER startForeground().
- *    Context.stopService() is never called on a service that may not have reached the foreground yet;
- *  - startForeground() can throw (ForegroundServiceStartNotAllowedException from the background on Android 12+, a
- *    missing permission): the service stops quietly and the download keeps running without it;
+ *  - after startForegroundService() the service MUST reach startForeground() in onStartCommand, even when the work
+ *    already ended: a stop that arrives first is remembered ([stopRequested]) and honoured right AFTER
+ *    startForeground(). Context.stopService() is never called on a service that may not have reached the foreground;
+ *  - startForeground() can throw (ForegroundServiceStartNotAllowedException from the background on Android 12+, the
+ *    dataSync budget exhausted on Android 15+, a missing permission): the service stops quietly, the work keeps
+ *    running without it and JS sees [sessionActive] == false (it then holds the install for the foreground);
  *  - Android 13+ without POST_NOTIFICATIONS: startForeground() still works, the notification is just not shown;
- *  - Android 15 dataSync time limit (onTimeout): the service stops at once (the stream continues as background work).
+ *  - Android 15+ dataSync time limit ([onTimeout]): stopForeground + stopSelf at once (never
+ *    ForegroundServiceDidNotStopInTimeException), a "פתחו את האפליקציה כדי להשלים" notification, session marked timed out;
+ *  - every stop path goes through [shutdown] (idempotent: WakeLock released, foreground removed, stopSelf) and the
+ *    WakeLock has a hard 10 h timeout, so neither a stuck notification nor a held CPU can outlive a lost stop.
  */
 class StreamingDownloadService : Service() {
   private var wakeLock: PowerManager.WakeLock? = null
@@ -42,7 +53,8 @@ class StreamingDownloadService : Service() {
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     if (intent?.action == ACTION_CANCEL) {
-      // The notification's "ביטול": the streams end, delete their temp files and the module stops this service.
+      // The notification's "ביטול": the streams end, delete their temp files and JS cancels the flow (its session
+      // end then stops this service).
       StreamingJobs.cancelAll("notification")
       if (inForeground) return START_NOT_STICKY
     }
@@ -56,21 +68,30 @@ class StreamingDownloadService : Service() {
       }
       inForeground = true
     } catch (e: Exception) {
-      Log.w(TAG, "startForeground refused; the download continues without the service", e)
+      Log.w(TAG, "startForeground refused; the work continues without the service", e)
       shutdown()
       return START_NOT_STICKY
     }
-    if (stopRequested || StreamingJobs.isEmpty) {
+    if (stopRequested || LibrarySession.canStop(StreamingJobs.isEmpty)) {
       shutdown()
       return START_NOT_STICKY
     }
     acquireWakeLock()
-    // Not sticky: a stream cannot outlive its process (nothing is resumable), so an empty restart would be pointless.
+    // Not sticky: nothing here can outlive its process (JS resumes a saved flow on the next launch).
     return START_NOT_STICKY
   }
 
-  /** Android 15+: dataSync services get a time budget; stop at once when it runs out. */
+  /** Android 15+: dataSync services get a time budget; stop at once when it runs out (a few seconds are allowed). */
   override fun onTimeout(startId: Int, fgsType: Int) {
+    Log.w(TAG, "dataSync time limit reached: stopping the foreground service")
+    LibrarySession.markTimedOut()
+    if (LibrarySession.open) {
+      try {
+        OutcomeText.of("timeout", null, null)?.let { CompletionNotification.showOutcome(this, it) }
+      } catch (e: Exception) {
+        Log.w(TAG, "timeout notification failed", e)
+      }
+    }
     shutdown()
   }
 
@@ -92,7 +113,11 @@ class StreamingDownloadService : Service() {
       }
       inForeground = false
     }
-    stopSelf()
+    try {
+      stopSelf()
+    } catch (e: Exception) {
+      Log.w(TAG, "stopSelf failed", e)
+    }
   }
 
   private fun acquireWakeLock() {
@@ -124,49 +149,121 @@ class StreamingDownloadService : Service() {
     const val ACTION_START = "expo.modules.streamingdownload.START"
     const val ACTION_CANCEL = "expo.modules.streamingdownload.CANCEL"
     const val EXTRA_TITLE = "title"
+    /** The service reaches the foreground asynchronously after startForegroundService(). */
+    private const val STARTING_MS = 5_000L
 
     @Volatile private var instance: StreamingDownloadService? = null
     @Volatile private var stopRequested = false
     @Volatile private var lastNotification: Notification? = null
     /** Bumped by every start: a stop posted for an earlier stream never stops a newer one. */
     @Volatile private var generation = 0
+    /** elapsedRealtime of the last startForegroundService() that did not throw (0 = none pending). */
+    @Volatile private var startRequestedAt = 0L
     private val main = Handler(Looper.getMainLooper())
+
+    private val inForeground: Boolean get() = instance?.inForeground == true
+
+    /** Asks for the service; false when Android refused it synchronously (Android 12+ from the background). */
+    private fun requestStart(ctx: Context, title: String): Boolean {
+      if (inForeground) return true
+      return try {
+        val i = Intent(ctx, StreamingDownloadService::class.java).setAction(ACTION_START).putExtra(EXTRA_TITLE, title)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(i) else ctx.startService(i)
+        startRequestedAt = SystemClock.elapsedRealtime()
+        true
+      } catch (e: Exception) {
+        // Android 12+ from the background (ForegroundServiceStartNotAllowedException), or a missing declaration.
+        Log.w(TAG, "foreground service unavailable; working without it", e)
+        false
+      }
+    }
 
     /** Starts (or keeps) the service for a new stream. Never throws: a refusal only means no foreground priority. */
     fun begin(ctx: Context, title: String) {
       generation += 1
       stopRequested = false
-      lastNotification = null
-      if (instance?.inForeground == true) return
-      try {
-        val i = Intent(ctx, StreamingDownloadService::class.java).setAction(ACTION_START).putExtra(EXTRA_TITLE, title)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(i) else ctx.startService(i)
-      } catch (e: Exception) {
-        // Android 12+ from the background (ForegroundServiceStartNotAllowedException), or a missing declaration.
-        Log.w(TAG, "foreground service unavailable; streaming without it", e)
-      }
+      // Inside a session the session's notification stays until the stream's first progress replaces it.
+      if (!LibrarySession.open) lastNotification = null
+      requestStart(ctx, title)
     }
 
-    /** Updates the ongoing notification (the caller throttles to ~1 s). */
-    fun update(ctx: Context, title: String, text: String, percent: Int) {
+    /**
+     * JS: a library flow begins (the download tap / the launch that resumes a saved flow, i.e. while the app is in the
+     * foreground). The service stays up until [endSession], across every stream, finalize job and JS step. Returns the
+     * session generation, or 0 when Android refused the service (the flow then runs without it).
+     */
+    fun beginSession(ctx: Context, title: String, text: String): Int {
+      val gen = LibrarySession.begin()
+      generation += 1
+      stopRequested = false
+      lastNotification =
+        try {
+          StreamingNotification.build(ctx, title, text, -1, cancellable = false)
+        } catch (e: Exception) {
+          null
+        }
+      if (inForeground) {
+        lastNotification?.let { StreamingNotification.notify(ctx, it) }
+        return gen
+      }
+      return if (requestStart(ctx, title)) gen else 0
+    }
+
+    /** True while the session's service really holds the foreground (or is about to: [STARTING_MS] grace). */
+    fun sessionActive(): Boolean {
+      if (!LibrarySession.open || LibrarySession.timedOut) return false
+      if (inForeground) return true
+      val at = startRequestedAt
+      return at > 0L && SystemClock.elapsedRealtime() - at < STARTING_MS
+    }
+
+    /**
+     * Updates the ongoing notification (the caller throttles to ~1 s). No-op once the service stopped (finished,
+     * refused or timed out), so a late tick never revives an orphan notification.
+     */
+    fun update(ctx: Context, title: String, text: String, percent: Int, cancellable: Boolean = true) {
       val n =
         try {
-          StreamingNotification.build(ctx, title, text, percent)
+          StreamingNotification.build(ctx, title, text, percent, cancellable)
         } catch (e: Exception) {
           return
         }
       lastNotification = n
-      if (instance?.inForeground == true) StreamingNotification.notify(ctx, n)
+      if (inForeground) StreamingNotification.notify(ctx, n)
     }
 
-    /** The last stream ended: stop without racing startForeground() (see the class comment). */
+    /** A stream / finalize job ended. Inside a session nothing stops: JS continues the flow under this service. */
     fun finish() {
+      if (LibrarySession.open) return
+      scheduleStop()
+    }
+
+    /**
+     * JS: the flow ended. `outcome` "success" | "failure" posts that notification first (tap = open the app); any
+     * other value ("cancelled", "paused", "") posts none. Then the service stops (once the last job is gone).
+     */
+    fun endSession(ctx: Context?, gen: Int, outcome: String, title: String, body: String): Boolean {
+      if (!LibrarySession.end(gen)) return false
+      if (ctx != null) {
+        try {
+          OutcomeText.of(outcome, title, body)?.let { CompletionNotification.showOutcome(ctx, it) }
+        } catch (e: Exception) {
+          Log.w(TAG, "outcome notification failed", e)
+        }
+      }
+      scheduleStop()
+      return true
+    }
+
+    /** Stops without racing startForeground() (see the class comment). */
+    private fun scheduleStop() {
       stopRequested = true
       lastNotification = null
+      startRequestedAt = 0L
       val gen = generation
       main.post {
         val svc = instance
-        if (gen == generation && stopRequested && StreamingJobs.isEmpty && svc != null && svc.inForeground) svc.shutdown()
+        if (gen == generation && stopRequested && LibrarySession.canStop(StreamingJobs.isEmpty) && svc != null && svc.inForeground) svc.shutdown()
       }
     }
   }

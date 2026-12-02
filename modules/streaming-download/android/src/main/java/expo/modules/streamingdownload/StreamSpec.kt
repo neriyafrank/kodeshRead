@@ -13,13 +13,21 @@ data class StreamSource(
   val sha256: String?,
   /** Short label for diagnostics (`core_library.db.zip.part-02`). */
   val name: String,
-)
+) {
+  /**
+   * A part already on the device (`file://…/core_library_parts/core_library.db.zip.part-01`): the post-download
+   * finalize job (parts downloaded by WorkManager -> SHA-256 -> unzip -> validate) reads it instead of an HTTP body.
+   */
+  val local: Boolean get() = url.startsWith("file:")
+}
 
 /**
  * The streaming job, as built by shared/streamingDownload.js (`buildStreamSpec`) and sent as JSON:
  *
  *   { id, dest, compression: 'gzip' | 'zip' | 'none', sources: [{ url, size, sha256, name }],
- *     sha256, expectedBytes, requireSqliteHeader, progressIntervalMs }
+ *     sha256, expectedBytes, requireSqliteHeader, progressIntervalMs, validateSqlite }
+ *
+ * A source URL is http(s) (a release asset) or `file://` (a part already downloaded: the finalize job).
  *
  * The sources are read back to back as ONE compressed byte stream (the parts of a split zip), decompressed on the fly
  * into `<dest>.tmp` and renamed over `dest` once every check passed. `dest` is a `file://` URI or an absolute path.
@@ -40,7 +48,12 @@ data class StreamSpec(
   /** The job card's window: compressed bytes of the packages before this stream / of the whole flow (0 = none). */
   val progressOffset: Long = 0L,
   val progressTotal: Long = 0L,
+  /** After the rename: `PRAGMA quick_check` of `dest` on this thread (phase "validating"; result `validated`). */
+  val validateSqlite: Boolean = false,
 ) {
+  /** Every source is a local file: the post-download finalize job (notification "פורסת את הספרייה… 45%"). */
+  val isLocal: Boolean get() = sources.all { it.local }
+
   /** `<dest>.tmp`: the only file written while the stream runs. */
   val temp: File get() = File(dest.path + TEMP_SUFFIX)
 
@@ -66,7 +79,7 @@ data class StreamSpec(
         (0 until arr.length()).map { i ->
           val s = arr.getJSONObject(i)
           val url = s.optString("url", "")
-          require(url.startsWith("https://") || url.startsWith("http://")) { "source ${i + 1} has no http(s) URL" }
+          require(url.startsWith("https://") || url.startsWith("http://") || url.startsWith("file:/")) { "source ${i + 1} has no http(s) or file URL" }
           val size = if (s.has("size") && !s.isNull("size")) s.getLong("size") else -1L
           require(size >= -1L) { "source ${i + 1} has an invalid size" }
           StreamSource(url = url, size = size, sha256 = hexOrNull(s, "sha256"), name = s.optString("name", "").ifEmpty { "source ${i + 1}" })
@@ -83,6 +96,7 @@ data class StreamSpec(
         notificationTitle = o.optString("notificationTitle", "").trim().ifEmpty { DEFAULT_TITLE }.take(80),
         progressOffset = o.optLong("progressOffset", 0L).coerceAtLeast(0L),
         progressTotal = o.optLong("progressTotal", 0L).coerceAtLeast(0L),
+        validateSqlite = o.optBoolean("validateSqlite", false),
       )
     }
 

@@ -37,7 +37,7 @@ const TEMP_SUFFIX = '.tmp';
 /** Progress events at most every ~200 ms (the native side throttles; `createThrottle` does the same in JS). */
 const PROGRESS_INTERVAL_MS = 200;
 const COMPRESSIONS = Object.freeze(['gzip', 'zip', 'none']);
-const PHASES = Object.freeze({ DOWNLOADING: 'downloading', RETRYING: 'retrying', WAITING: 'waiting_for_network', VERIFYING: 'verifying', COMPLETED: 'completed' });
+const PHASES = Object.freeze({ DOWNLOADING: 'downloading', RETRYING: 'retrying', WAITING: 'waiting_for_network', VERIFYING: 'verifying', VALIDATING: 'validating', COMPLETED: 'completed' });
 /** Slack on top of the extracted database (the same margin as shared/multipart.js FREE_SPACE_MARGIN). */
 const FREE_SPACE_MARGIN = 500 * 1024 * 1024;
 const BUFFER_BYTES = 64 * 1024;
@@ -93,7 +93,8 @@ function buildStreamSpec(s) {
   if (!Array.isArray(o.sources) || !o.sources.length) throw new Error('stream spec has no sources');
   const sources = o.sources.map((src, i) => {
     const url = String((src && src.url) || '');
-    if (!/^https?:\/\//i.test(url)) throw new Error(`source ${i + 1} has no http(s) URL`);
+    // http(s) = a release asset; file:// = a part already on the device (the post-download finalize job).
+    if (!/^https?:\/\//i.test(url) && !/^file:\//i.test(url)) throw new Error(`source ${i + 1} has no http(s) or file URL`);
     return { url, size: sizeOrNull(src.size, `source ${i + 1} size`), sha256: hexOrNull(src.sha256, `source ${i + 1} sha256`), name: String(src.name || nameOfUrl(url)) };
   });
   const interval = o.progressIntervalMs == null ? PROGRESS_INTERVAL_MS : Math.min(5000, Math.max(50, Number(o.progressIntervalMs) || PROGRESS_INTERVAL_MS));
@@ -110,8 +111,13 @@ function buildStreamSpec(s) {
     notificationTitle: String(o.notificationTitle || DEFAULT_NOTIFICATION_TITLE).slice(0, 80),
     progressOffset: sizeOrNull(o.progressOffset, 'progressOffset') || 0,
     progressTotal: sizeOrNull(o.progressTotal, 'progressTotal') || 0,
+    // Native PRAGMA quick_check of the result before the job resolves (result.validated; JS then skips its own).
+    validateSqlite: o.validateSqlite === true,
   };
 }
+
+/** Every source is a local file (the finalize job). */
+const isLocalSpec = (spec) => !!spec && Array.isArray(spec.sources) && spec.sources.length > 0 && spec.sources.every((x) => /^file:\//i.test(x.url));
 
 /** Sum of the source sizes (null when any is unknown). */
 function totalSourceBytes(spec) {
@@ -137,6 +143,25 @@ function specForCloudPackage(pkg, manifestUrl, dest, id, extra) {
     sources: pkg.parts.map((p) => ({ url: partUrlOf(manifestUrl, p), size: p.sizeBytes, sha256: p.sha256, name: p.name })),
     sha256: pkg.fullZipSha256,
     expectedBytes: pkg.uncompressedDbBytes,
+  });
+}
+
+/**
+ * The post-download finalize job of a package whose parts were downloaded (and SHA-256 verified) by the resumable engine
+ * (WorkManager): the parts on the device are read back to back (`partUri(name)` = their file:// URI), the per-part and
+ * whole-zip SHA-256 are checked again on the fly, the zip is inflated straight into `dest` and the result is
+ * quick_check-ed — all on a native thread inside the session's foreground service. No assembled zip is written.
+ */
+function specForLocalParts(pkg, partUri, dest, id) {
+  return buildStreamSpec({
+    id: id || `finalize-${pkg.kind || 'core'}-${String(pkg.fullZipSha256).slice(0, 12)}`,
+    dest,
+    compression: 'zip',
+    sources: pkg.parts.map((p) => ({ url: partUri(p.name), size: p.sizeBytes, sha256: p.sha256, name: p.name })),
+    sha256: pkg.fullZipSha256,
+    expectedBytes: pkg.uncompressedDbBytes,
+    notificationTitle: 'פורסת את הספרייה…',
+    validateSqlite: true,
   });
 }
 
@@ -207,7 +232,9 @@ const STAGES = Object.freeze({
   download: 'מוריד…',
   waiting: 'ממתין לחיבור לרשת…',
   retry: 'הרשת נותקה זמנית — מנסה להמשיך הורדה…',
-  verify: 'מאמת SHA-256…',
+  verify: 'מאמתת את תקינות הקובץ…',
+  validate: 'בודקת את תקינות מסד הנתונים…',
+  extract: 'פורסת את הספרייה…',
 });
 
 /**
@@ -260,10 +287,14 @@ function streamProgress(ev, ctx) {
         download: 'waiting_for_network',
       };
     case PHASES.VERIFYING:
-      return { stage: STAGES.verify, fraction, detail: progress, download: 'verifying' };
+      return { stage: STAGES.verify, fraction, detail: progress, download: c.local ? 'completed' : 'verifying' };
+    case PHASES.VALIDATING:
+      return { stage: STAGES.validate, fraction, detail: win && win.label ? `${win.label} · בדיקה אחרונה לפני ההתקנה` : 'בדיקה אחרונה לפני ההתקנה', download: 'completed' };
     case PHASES.COMPLETED:
       return { stage: STAGES.download, fraction, detail: progress, download: 'completed' };
     default:
+      // The finalize job (local parts): the parts are already here, this is the unpack.
+      if (c.local) return { stage: STAGES.extract, fraction, detail: progress, download: 'completed' };
       return { stage: STAGES.download, fraction, detail: progress, download: 'downloading' };
   }
 }
@@ -758,6 +789,8 @@ async function streamToFile(specIn, opts) {
 }
 
 module.exports = {
+  specForLocalParts,
+  isLocalSpec,
   TEMP_SUFFIX,
   PROGRESS_INTERVAL_MS,
   COMPRESSIONS,

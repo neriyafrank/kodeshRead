@@ -44,6 +44,9 @@ export const EXTENDED_TMP_DB = 'extended_library.db.tmp';
 export const STARTER_DB = 'starter_library.db';
 /** Staging name for a downloaded core DB before the atomic swap. */
 export const CORE_TMP_DB = 'core_library.db.tmp';
+/** Documents/<dir>/<file>: the cloud download's parts + its persisted state (src/services/cloudLibrary.ts). */
+export const CLOUD_PARTS_DIR = 'core_library_parts';
+export const CLOUD_STATE_FILE = 'cloud-download.json';
 /**
  * Working file of an on-device core build. Unlike CORE_TMP_DB it survives restarts: it holds
  * the build's checkpoint (ingestion_state), so an interrupted build resumes where it stopped.
@@ -191,9 +194,30 @@ async function openReadOnly(name: string): Promise<SQLiteDatabase> {
  * (meta.source "local:…") is now moved back to CORE_BUILD_DB, where the resume card offers to
  * install it. Anything else (an interrupted download) is deleted as before.
  */
+/**
+ * A cloud download staged + validated in `name` whose install is still pending (the app went to the background or
+ * died between the check and the swap): cloud-download.json (src/services/cloudLibrary.ts, shared/finalizeSession.js
+ * stagedRecord) names it with its exact size. Such a file is kept on launch; the resumed flow installs it without
+ * downloading anything again. Unreadable / mismatched = not pending.
+ */
+export async function stagedDownloadPending(kind: 'core' | 'extended', name: string): Promise<boolean> {
+  if (isWeb) return false;
+  try {
+    const state = new File(new Directory(Paths.document, CLOUD_PARTS_DIR), CLOUD_STATE_FILE);
+    if (!state.exists) return false;
+    const rec = (JSON.parse(await state.text()) as { staged?: Record<string, { validated?: boolean; bytes?: number } | null> } | null)?.staged?.[kind];
+    const tmp = dbFile(name);
+    return !!rec && rec.validated === true && tmp.exists && Number(rec.bytes) === tmp.size;
+  } catch {
+    return false;
+  }
+}
+
 async function salvageOrRemoveStaging(): Promise<void> {
   // A validated download whose install did not finish (marker still names it) is never thrown away.
   if (dbFile(swapMarkerOf(CORE_DB)).exists) return;
+  // Nor one staged + validated while the app was in the background (installed by the resumed flow).
+  if (await stagedDownloadPending('core', CORE_TMP_DB)) return;
   const tmp = dbFile(CORE_TMP_DB);
   if (tmp.exists && !dbFile(CORE_BUILD_DB).exists) {
     let local = false;
@@ -339,7 +363,7 @@ export async function openExtendedDatabase(): Promise<{ db: SQLiteDatabase; info
   if (isWeb) return null;
   await recoverSwap(EXTENDED_DB);
   // A staging file left by an interrupted download is never trusted (unless its install is pending: marker).
-  if (!dbFile(swapMarkerOf(EXTENDED_DB)).exists) removeDbFiles(EXTENDED_TMP_DB);
+  if (!dbFile(swapMarkerOf(EXTENDED_DB)).exists && !(await stagedDownloadPending('extended', EXTENDED_TMP_DB))) removeDbFiles(EXTENDED_TMP_DB);
   const file = dbFile(EXTENDED_DB);
   if (!file.exists) return null;
   let db: SQLiteDatabase | null = null;

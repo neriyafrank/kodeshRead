@@ -132,8 +132,13 @@ export function stageCloudLibrary(
     connectivity?: Connectivity;
     /** Two-stage flow: maps this package's download bytes onto one bar (offset = bytes of earlier packages, total = whole flow). */
     window?: { offset: number; total: number; label?: string };
-    /** Wraps assembly + extraction (wake lock / foreground service); must run and await `fn`. */
-    keepAwake?: (fn: () => Promise<void>) => Promise<void>;
+    /** Wraps assembly + extraction (wake lock / foreground service); must run and await `fn` and return its result. */
+    keepAwake?: <T>(fn: () => Promise<T>) => Promise<T>;
+    /**
+     * Native finalize (Android): replaces the JS assembly + extraction once every part is downloaded and verified;
+     * resolves when `dbName` holds the extracted database. The package's download record is left for the caller.
+     */
+    finalize?: (o: { pkg: CloudPackage & { kind?: 'core' | 'extended' }; dbName: string }) => Promise<{ validated?: boolean } | void>;
     isCancelled?: () => boolean;
     isPauseRequested?: () => boolean;
     report?: (p: { stage: string; fraction: number | null; detail: string | null; download?: DownloadState }) => void;
@@ -143,4 +148,4 @@ export function stageCloudLibrary(
     backoffBaseMs?: number;
     backoffCapMs?: number;
   },
-): Promise<void>;
+): Promise<{ validated?: boolean }>;

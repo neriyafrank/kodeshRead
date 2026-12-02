@@ -1,7 +1,10 @@
 package expo.modules.streamingdownload
 
+import java.io.File
+import java.io.FileInputStream
 import java.io.IOException
 import java.io.InputStream
+import java.net.URI
 import java.net.HttpURLConnection
 import java.net.MalformedURLException
 import java.net.URL
@@ -93,7 +96,7 @@ class SourceInputStream(
       }
       var input = body
       if (input == null) {
-        if (!connect(s)) continue
+        if (!(if (s.local) openLocal(s) else connect(s))) continue
         input = body ?: continue
       }
       // Never read past a source's end: the next source's bytes come from its own request.
@@ -106,10 +109,16 @@ class SourceInputStream(
         } catch (e: IOException) {
           if (isCancelled()) throw StreamCancelled()
           closeConnection()
+          // A local part has no network to wait for: a read error is a disk failure.
+          if (s.local) throw StreamError("disk", "cannot read ${s.name}: ${e.message ?: e.javaClass.simpleName}", s.name, bytes = offset, expected = s.size, host = LOCAL_HOST)
           transient(s, e.message ?: e.javaClass.simpleName)
           continue
         }
       if (n < 0) {
+        if (s.local && s.size >= 0L && offset < s.size) {
+          closeConnection()
+          throw StreamError("size", "${s.name} ended at $offset of ${s.size} bytes", s.name, bytes = offset, expected = s.size, host = LOCAL_HOST)
+        }
         val end = if (s.size >= 0L) s.size else bodyEnd // read before closeConnection() resets it
         closeConnection()
         if (end < 0L || offset >= end) {
@@ -161,6 +170,38 @@ class SourceInputStream(
     val w = whole ?: return
     val got = hex(w.digest())
     if (got != wholeSha256) throw StreamError("checksum", "SHA-256 of the whole archive mismatch ($got)", "archive", bytes = bytesRead, host = host)
+  }
+
+  /**
+   * A part already on the device (the finalize job): opened at the current offset. Missing or wrong-sized = fatal
+   * (`disk` / `size`): the JS controller verified it moments ago, so anything else is a real storage problem.
+   */
+  private fun openLocal(s: StreamSource): Boolean {
+    val f =
+      try {
+        File(URI(s.url))
+      } catch (e: Exception) {
+        throw StreamError("disk", "bad file URL: ${e.message}", s.name)
+      }
+    if (!f.isFile) throw StreamError("disk", "${s.name} is missing on the device", s.name, host = LOCAL_HOST)
+    val len = f.length()
+    if (s.size >= 0L && len != s.size) throw StreamError("size", "${s.name} is $len bytes on the device", s.name, bytes = len, expected = s.size, host = LOCAL_HOST)
+    val input =
+      try {
+        FileInputStream(f)
+      } catch (e: IOException) {
+        throw StreamError("disk", "cannot open ${s.name}: ${e.message}", s.name, host = LOCAL_HOST)
+      }
+    try {
+      if (offset > 0L) skipFully(input, offset)
+    } catch (e: IOException) {
+      input.close()
+      throw StreamError("disk", "cannot seek ${s.name}: ${e.message}", s.name, host = LOCAL_HOST)
+    }
+    host = LOCAL_HOST
+    bodyEnd = len
+    body = input
+    return true
   }
 
   /** One HTTP exchange; true when a body is ready to read. Throws [StreamError] when fatal; retries when transient. */
@@ -292,6 +333,8 @@ class SourceInputStream(
 
   companion object {
     const val MAX_ATTEMPTS = 8
+    /** `host` of a local part in diagnostics. */
+    const val LOCAL_HOST = "device"
     const val PHASE_DOWNLOADING = "downloading"
     const val PHASE_RETRYING = "retrying"
     const val PHASE_WAITING = "waiting_for_network"

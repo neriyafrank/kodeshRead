@@ -4,8 +4,10 @@
  * no file bytes in JS memory; the transfer runs on a native background thread and reports throttled progress events.
  *
  * The native side runs every stream inside its own dataSync foreground service (WakeLock + a low-priority ongoing
- * notification "מוריד ספרייה… 42%" with a "ביטול" action, updated about once a second, stopped when the stream ends), so
- * callers must NOT wrap it in the job service (jobService.ts): that would show a second notification. Android 13+:
+ * notification "מוריד ספרייה… 42%" with a "ביטול" action, updated about once a second). A cloud flow holds that service
+ * for its whole length as a library session (librarySession.ts): the stream, the native finalize job of downloaded parts
+ * (file:// sources, specForLocalParts) and the JS install all run under it. Callers must NOT wrap a stream in the job
+ * service (jobService.ts): that would show a second notification. Android 13+:
  * POST_NOTIFICATIONS is requested once before a stream; a refusal only hides the notification.
  *
  * `cleanupOrphanedStreamTempsOnStartup()` (LibraryProvider, on launch) deletes `<db>.tmp` files a hard OS kill left
@@ -30,9 +32,17 @@ interface NativeStreamingDownload {
   notifyLibraryComplete?(tier: string): boolean;
   activeDownloads(): string;
   addListener(event: 'onStreamProgress', listener: (e: StreamProgressEvent) => void): { remove(): void };
+  /** Library session (librarySession.ts): the foreground service held across the whole download -> install flow. */
+  beginSession?(title: string, text: string): Promise<number>;
+  updateSession?(title: string, text: string, percent: number, cancellable: boolean): Promise<boolean>;
+  endSession?(gen: number, outcome: string, title: string, body: string): Promise<boolean>;
+  isSessionActive?(): boolean;
 }
 
 const native: NativeStreamingDownload | null = Platform.OS === 'android' ? requireOptionalNativeModule<NativeStreamingDownload>('StreamingDownload') : null;
+
+/** The native module (null on web / iOS / builds without it). For librarySession.ts. */
+export const streamingNative = (): NativeStreamingDownload | null => native;
 
 /** True when this build streams library downloads natively (Android with modules/streaming-download). */
 export function hasStreamingDownloads(): boolean {

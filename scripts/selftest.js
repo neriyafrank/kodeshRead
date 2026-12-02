@@ -1194,6 +1194,7 @@ async function main() {
   await searchUpgradeTests();
   // 19. Streaming download: spec / progress / fallback choice + the JS reference of the Android module's contract.
   await streamingDownloadTests();
+  await finalizeSessionTests();
   // 20. Responsiveness: query cache, race / double-tap guards, coalesced persistence, one-pass filters, Quick Jump warm-up.
   await responsivenessTests();
   await vocalizationTests();
@@ -1215,6 +1216,219 @@ async function main() {
  * "GitHub release" (302 -> CDN, Range, drops, corrupt bytes). Covers progress calculation, temp-file cleanup, the atomic
  * swap and the fallback choice. The Kotlin classes run through the same scenarios in scripts/verify-streaming-kotlin.js.
  */
+/**
+ * Background finalization (shared/finalizeSession.js + the native library session in modules/streaming-download):
+ * the stage / progress state machine, the notification of every status (ongoing + outcome), the background ->
+ * foreground install handoff (staged + validated record kept across a kill, installDecision), and the wiring that keeps
+ * ONE foreground service from the download tap to the installed library.
+ */
+async function finalizeSessionTests() {
+  const fz = require('../shared/finalizeSession');
+  const sd = require('../shared/streamingDownload');
+  const S = fz.STAGES;
+  const src = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const kt = (f) => src('modules/streaming-download/android/src/main/java/expo/modules/streamingdownload/' + f);
+
+  await check('finalize session: stage machine runs forward through download -> unzip -> verify -> validate -> install -> completed', () => {
+    let st = fz.sessionReducer(null, { type: 'begin', id: 1, kind: 'cloud', tier: 'full' });
+    assert.strictEqual(st.stage, S.DOWNLOADING);
+    const path1 = [S.DOWNLOADING, S.ASSEMBLING, S.EXTRACTING, S.VERIFYING, S.VALIDATING, S.INSTALLING];
+    for (const stage of path1) st = fz.sessionReducer(st, { type: 'stage', id: 1, stage, fraction: 0.5 });
+    assert.strictEqual(st.stage, S.INSTALLING);
+    st = fz.sessionReducer(st, { type: 'end', id: 1, outcome: 'success' });
+    assert.deepStrictEqual([st.stage, st.outcome, st.fraction], [S.COMPLETED, 'success', 1]);
+    assert.ok(fz.isTerminal(st.stage));
+    // every pipeline stage has a rank, in order; terminal stages have none
+    const ranks = [S.DOWNLOADING, S.ASSEMBLING, S.VERIFYING, S.EXTRACTING, S.VALIDATING, S.WAITING, S.INSTALLING].map(fz.stageRank);
+    assert.ok(ranks.every((r, i) => r > 0 && (i === 0 || r > ranks[i - 1])), ranks.join(','));
+    assert.strictEqual(fz.stageRank(S.COMPLETED), -1);
+  });
+
+  await check('finalize session: stale / late updates are ignored (older session id, after a terminal stage, unknown stage)', () => {
+    let st = fz.sessionReducer(null, { type: 'begin', id: 3 });
+    const same = fz.sessionReducer(st, { type: 'begin', id: 2 });
+    assert.strictEqual(same, st, 'an older begin never replaces a newer session');
+    assert.strictEqual(fz.sessionReducer(st, { type: 'stage', id: 2, stage: S.INSTALLING }), st, 'a tick of the previous flow is dropped');
+    assert.strictEqual(fz.sessionReducer(st, { type: 'stage', id: 3, stage: 'bogus' }), st);
+    assert.strictEqual(fz.sessionReducer(st, { type: 'stage', id: 3, stage: S.COMPLETED }), st, 'terminal only through end');
+    st = fz.sessionReducer(st, { type: 'end', id: 3, outcome: 'cancelled' });
+    assert.strictEqual(st.stage, S.CANCELLED);
+    const late = fz.sessionReducer(st, { type: 'stage', id: 3, stage: S.VALIDATING, fraction: 0.9 });
+    assert.strictEqual(late, st, 'a native progress tick after the end never revives the session');
+    assert.strictEqual(fz.sessionReducer(st, { type: 'end', id: 3, outcome: 'success' }), st, 'ended once');
+    assert.strictEqual(fz.sessionReducer(fz.initialSession(), { type: 'stage', id: 0, stage: S.INSTALLING }).stage, S.IDLE, 'no session, no stage');
+    // paused / failed
+    const p = fz.sessionReducer(fz.sessionReducer(null, { type: 'begin', id: 1 }), { type: 'end', id: 1, outcome: 'paused' });
+    const f = fz.sessionReducer(fz.sessionReducer(null, { type: 'begin', id: 1 }), { type: 'end', id: 1, outcome: 'failure', message: 'x' });
+    assert.deepStrictEqual([p.stage, f.stage, f.message], [S.PAUSED, S.FAILED, 'x']);
+  });
+
+  await check('finalize session: progress within a stage never moves backwards; a new stage starts its own bar; fractions are clamped', () => {
+    let st = fz.sessionReducer(null, { type: 'begin', id: 1 });
+    st = fz.sessionReducer(st, { type: 'stage', id: 1, stage: S.EXTRACTING, fraction: 0.45 });
+    st = fz.sessionReducer(st, { type: 'stage', id: 1, stage: S.EXTRACTING, fraction: 0.3 });
+    assert.strictEqual(st.fraction, 0.45);
+    st = fz.sessionReducer(st, { type: 'stage', id: 1, stage: S.EXTRACTING, fraction: 7 });
+    assert.strictEqual(st.fraction, 1);
+    st = fz.sessionReducer(st, { type: 'stage', id: 1, stage: S.VALIDATING, fraction: null });
+    assert.strictEqual(st.fraction, null);
+    st = fz.sessionReducer(st, { type: 'stage', id: 1, stage: S.INSTALLING, fraction: NaN });
+    assert.strictEqual(st.fraction, null);
+  });
+
+  await check('finalize session: ongoing notification of every stage (Hebrew titles, % where measurable, never ביטול on a JS step)', () => {
+    const at = (stage, fraction, detail) => fz.ongoingNotification(fz.sessionReducer(fz.sessionReducer(null, { type: 'begin', id: 1 }), { type: 'stage', id: 1, stage, fraction, detail }));
+    assert.deepStrictEqual(at(S.ASSEMBLING, null), { title: 'מחברת את חלקי הספרייה…', text: '', percent: -1, cancellable: false });
+    assert.deepStrictEqual(at(S.EXTRACTING, 0.456, 'חלק 2 מתוך 3'), { title: 'פורסת את הספרייה… 45%', text: 'חלק 2 מתוך 3', percent: 45, cancellable: false });
+    assert.strictEqual(at(S.VERIFYING, null).title, 'מאמתת את תקינות הקובץ…');
+    assert.deepStrictEqual([at(S.VALIDATING, 0.99).title, at(S.VALIDATING, 0.99).percent], ['בודקת את תקינות מסד הנתונים…', -1], 'quick_check has no measurable progress');
+    assert.deepStrictEqual([at(S.INSTALLING, null).title, at(S.INSTALLING, null).percent], ['מתקינה את הספרייה…', -1]);
+    assert.strictEqual(at(S.DOWNLOADING, 0.42).title, 'מוריד ספרייה… 42%');
+    const wait = at(S.WAITING, null);
+    assert.ok(wait.title === 'הספרייה מוכנה להתקנה' && /פתחו את האפליקציה/.test(wait.text), JSON.stringify(wait));
+    const done = fz.sessionReducer(fz.sessionReducer(null, { type: 'begin', id: 1 }), { type: 'end', id: 1, outcome: 'success' });
+    assert.strictEqual(fz.ongoingNotification(done), null, 'a finished session has no ongoing notification (the service stops)');
+    // the native side uses the same words (StreamingNotificationText / OutcomeText)
+    const text = kt('StreamingNotificationText.kt');
+    assert.ok(text.includes(`TITLE_EXTRACTING = "${fz.LABELS.extracting}"`) && text.includes(`TITLE_VERIFYING = "${fz.LABELS.verifying}"`) && text.includes(`TITLE_VALIDATING = "${fz.LABELS.validating}"`));
+    assert.strictEqual(sd.STAGES.verify, fz.LABELS.verifying);
+    assert.strictEqual(sd.STAGES.validate, fz.LABELS.validating);
+    assert.strictEqual(sd.STAGES.extract, fz.LABELS.extracting);
+  });
+
+  await check('finalize session: outcome notification transitions (success by tier, failure with reason, nothing on cancel / pause)', () => {
+    assert.deepStrictEqual(fz.outcomeNotification('success', { tier: 'core' }), { outcome: 'success', title: 'הספרייה הותקנה ומוכנה לשימוש', body: 'ספריית היסוד מוכנה ללימוד גם בלי אינטרנט.' });
+    assert.strictEqual(fz.outcomeNotification('success', { tier: 'full' }).body, 'הספרייה המלאה מוכנה ללימוד גם בלי אינטרנט.');
+    assert.strictEqual(fz.outcomeNotification('success').body, 'הספרייה מוכנה ללימוד גם בלי אינטרנט.');
+    const f = fz.outcomeNotification('failure', { message: 'בדיקת שלמות SQLite נכשלה: x' });
+    assert.ok(f.title === 'התקנת הספרייה נכשלה' && f.body.startsWith('בדיקת שלמות SQLite נכשלה: x') && f.body.includes('הספרייה הקודמת נשמרה') && f.body.length <= 240);
+    assert.ok(fz.outcomeNotification('failure', { message: 'x'.repeat(999) }).body.length <= 240);
+    assert.strictEqual(fz.outcomeNotification('cancelled'), null);
+    assert.strictEqual(fz.outcomeNotification('paused'), null);
+    assert.deepStrictEqual([fz.outcomeOfResult({ ok: true }), fz.outcomeOfResult({ ok: true, paused: true }), fz.outcomeOfResult({ ok: false, cancelled: true }), fz.outcomeOfResult({ ok: false }), fz.outcomeOfResult(null)], ['success', 'paused', 'cancelled', 'failure', 'failure']);
+    // Kotlin defaults agree with the JS texts
+    const session = kt('LibrarySession.kt');
+    assert.ok(session.includes(`SUCCESS_TITLE = "${fz.OUTCOME.successTitle}"`) && session.includes(`FAILURE_TITLE = "${fz.OUTCOME.failureTitle}"`));
+  });
+
+  await check('finalize session: native progress phases map onto stages (HTTP stream vs local finalize job)', () => {
+    assert.deepStrictEqual(['downloading', 'retrying', 'waiting_for_network', 'verifying', 'validating', 'completed'].map((p) => fz.stageOfNativePhase(p, false)), [S.DOWNLOADING, S.DOWNLOADING, S.DOWNLOADING, S.VERIFYING, S.VALIDATING, S.VERIFYING]);
+    assert.deepStrictEqual(['downloading', 'verifying', 'validating', 'completed'].map((p) => fz.stageOfNativePhase(p, true)), [S.EXTRACTING, S.VERIFYING, S.VALIDATING, S.VALIDATING]);
+    // the job card lines for the same events
+    const ev = (phase) => ({ phase, bytesDownloaded: 50, totalBytes: 100, bytesWritten: 200, expectedBytes: 400, sourceIndex: 1, sourceCount: 3 });
+    const local = sd.streamProgress(ev('downloading'), { local: true });
+    assert.deepStrictEqual([local.stage, local.download, local.fraction], ['פורסת את הספרייה…', 'completed', 0.5]);
+    assert.strictEqual(sd.streamProgress(ev('downloading')).stage, 'מוריד…');
+    const val = sd.streamProgress(ev('validating'), { window: { offset: 0, total: 100, label: 'ספריית יסוד' } });
+    assert.deepStrictEqual([val.stage, val.download], ['בודקת את תקינות מסד הנתונים…', 'completed']);
+    assert.ok(val.detail.startsWith('ספריית יסוד'));
+  });
+
+  await check('finalize session: local-parts finalize spec (file:// parts, per-part + whole-zip SHA-256, DB size, native quick_check)', () => {
+    const pkg = { kind: 'extended', fullZipSha256: 'a'.repeat(64), uncompressedDbBytes: 9000, parts: [{ name: 'extended_library.db.zip.part-01', sizeBytes: 10, sha256: 'b'.repeat(64) }, { name: 'extended_library.db.zip.part-02', sizeBytes: 5, sha256: 'c'.repeat(64) }] };
+    const spec = sd.specForLocalParts(pkg, (n) => `file:///data/user/0/app/files/core_library_parts/${n}`, 'file:///data/user/0/app/files/SQLite/extended_library.db.tmp');
+    assert.strictEqual(spec.id, 'finalize-extended-aaaaaaaaaaaa');
+    assert.deepStrictEqual(spec.sources.map((x) => [x.url.split('/').pop(), x.size, x.sha256[0]]), [['extended_library.db.zip.part-01', 10, 'b'], ['extended_library.db.zip.part-02', 5, 'c']]);
+    assert.deepStrictEqual([spec.compression, spec.sha256, spec.expectedBytes, spec.validateSqlite, spec.notificationTitle], ['zip', 'a'.repeat(64), 9000, true, 'פורסת את הספרייה…']);
+    assert.ok(sd.isLocalSpec(spec) && !sd.isLocalSpec(sd.specForCloudPackage({ ...pkg }, 'https://h/r/library-manifest.json', 'file:///x/extended_library.db.tmp')));
+    assert.throws(() => sd.buildStreamSpec({ id: 'x', dest: '/x.db', sources: [{ url: 'ftp://h/a' }] }), /http\(s\) or file URL/);
+    assert.strictEqual(sd.specForCloudPackage(pkg, 'https://h/r/m.json', 'file:///x/e.db.tmp', undefined, { validateSqlite: true }).validateSqlite, true);
+    assert.strictEqual(sd.specForCloudPackage(pkg, 'https://h/r/m.json', 'file:///x/e.db.tmp').validateSqlite, false);
+  });
+
+  await check('finalize session: background -> foreground install handoff (installDecision, staged + validated record survives a kill)', () => {
+    // the swap runs while the session's service holds the process, or with the app in front; otherwise it waits
+    assert.strictEqual(fz.installDecision({ sessionActive: true, appState: 'background' }), 'install');
+    assert.strictEqual(fz.installDecision({ sessionActive: false, appState: 'active' }), 'install');
+    assert.strictEqual(fz.installDecision({ sessionActive: false, appState: 'background' }), 'wait');
+    assert.strictEqual(fz.installDecision({ sessionActive: false, appState: 'inactive' }), 'wait');
+    // simulated flow: finalization finished while backgrounded, the service timed out -> hold; AppState active -> install
+    const events = [];
+    let appState = 'background';
+    let sessionActive = false;
+    const tryInstall = () => (fz.installDecision({ sessionActive, appState }) === 'install' ? (events.push('install'), true) : (events.push('hold'), false));
+    assert.strictEqual(tryInstall(), false);
+    appState = 'active';
+    assert.strictEqual(tryInstall(), true);
+    assert.deepStrictEqual(events, ['hold', 'install']);
+    sessionActive = true;
+    appState = 'background';
+    assert.strictEqual(tryInstall(), true, 'screen off under the service: installed in the background, no wait');
+    // the staged record: exact release, version, size; a truncated file or another release is never installed
+    const pkg = { kind: 'core', fullZipSha256: 'f'.repeat(64), uncompressedDbBytes: 4096 };
+    const rec = fz.stagedRecord(pkg, 'v9', 4096, true);
+    assert.deepStrictEqual([rec.release, rec.version, rec.bytes, rec.validated, rec.native], ['f'.repeat(64), 'v9', 4096, true, true]);
+    assert.ok(fz.isStagedReady(rec, pkg, 'v9', 4096));
+    assert.ok(!fz.isStagedReady(rec, pkg, 'v9', 4095), 'size changed / truncated');
+    assert.ok(!fz.isStagedReady(rec, pkg, 'v8', 4096), 'other version');
+    assert.ok(!fz.isStagedReady(rec, { ...pkg, fullZipSha256: 'e'.repeat(64) }, 'v9', 4096), 'other release');
+    assert.ok(!fz.isStagedReady(rec, pkg, 'v9', null) && !fz.isStagedReady(null, pkg, 'v9', 4096) && !fz.isStagedReady({ ...rec, validated: false }, pkg, 'v9', 4096));
+    assert.ok(!fz.isStagedReady(fz.stagedRecord(pkg, 'v9', 100), pkg, 'v9', 100), 'not the manifest DB size');
+    // a saved flow with a staged package resumes on the next launch
+    assert.ok(fz.hasStagedPackage({ staged: { core: rec } }) && !fz.hasStagedPackage({ staged: { core: null } }) && !fz.hasStagedPackage({}) && !fz.hasStagedPackage(null));
+  });
+
+  await check('finalize session: app wiring (one service from tap to install, native finalize, staged file kept on launch, auto-resume)', () => {
+    const cloud = src('src/services/cloudLibrary.ts');
+    const act = src('src/services/libraryActions.ts');
+    const sess = src('src/services/librarySession.ts');
+    const lib = src('src/db/library.ts');
+    // the session wraps both download flows; success only after the install returned
+    assert.ok(/withLibrarySession\('release', 'core'/.test(act) && /withLibrarySession\('cloud'/.test(act));
+    assert.ok(/await ensureNotificationPermission\(\);\s*const note = ongoingNotification\(state\);/.test(sess), 'POST_NOTIFICATIONS asked before the session starts');
+    assert.ok(/\} finally \{\s*await end\(outcome, message, tier\);/.test(sess), 'the session always ends (success, failure, cancel, pause)');
+    // native finalize of a resumable (WorkManager) download; the HTTP stream is quick_check-ed natively
+    assert.ok(/finalize: nativeFinalize \? \(\) => finalizeNative\(pkg, tmp, win\) : undefined/.test(cloud) && /specForLocalParts\(pkg, /.test(cloud));
+    assert.ok(/validateSqlite: true \}\);/.test(cloud) && /quickCheck: !validated/.test(cloud) && /quickCheck: !r\.validated/.test(cloud), 'JS quick_check only when the native one did not pass');
+    // no second foreground service from the background while the session holds the process
+    assert.ok(/sessionHoldsProcess\(\) \? swap\(\) : withJobService\(LABELS\.installing, swap\)/.test(cloud));
+    assert.ok(/native && !sessionHoldsProcess\(\) \? withJobService\(LABELS\.assembling, fn\) : fn\(\)/.test(cloud));
+    // the install handoff and the staged record
+    const install = cloud.slice(cloud.indexOf('install: async (p: CloudPackageView)'), cloud.indexOf('hooks.onInstalled(p.kind'));
+    assert.ok(install.indexOf('await waitForInstallWindow(cancelled)') >= 0 && install.indexOf('await waitForInstallWindow(cancelled)') < install.indexOf('hooks.installCore()'), 'wait for the install window, then swap');
+    assert.ok(install.indexOf('await dropStaged(io, p.kind)') > install.indexOf('hooks.installCore()'), 'the staged record goes only after the swap');
+    assert.ok(/await markStaged\(io, pkg, manifest\.version, tmp, validated\)/.test(cloud) && /await markStaged\(io, pkg, manifest\.version, tmp, !!r\.validated\)/.test(cloud));
+    assert.ok(/if \(await stagedReadyOf\(io, pkg, manifest\.version, tmp\)\)/.test(cloud), 'a staged package is installed without a new download');
+    assert.ok(/if \(p\.staged\) return true;/.test(cloud), 'auto-resume on launch');
+    assert.ok(/staged, status: 'verifying', packages: \{ \[pkg\.kind\]: null \}/.test(cloud) && /if \(staged && \(status === 'idle' \|\| status === 'completed'\)\) status = 'verifying';/.test(cloud), 'a staged package counts as in flight (the transfer said completed)');
+    assert.ok(/if \(await stagedDownloadPending\('core', CORE_TMP_DB\)\) return;/.test(lib) && /stagedDownloadPending\('extended', EXTENDED_TMP_DB\)/.test(lib), 'the launch cleanup keeps a staged + validated download');
+    assert.ok(/removeStagedDbs\(\)/.test(cloud.slice(cloud.indexOf('export async function discardCloudDownload'))), 'discard / cancel never leaves gigabytes behind');
+  });
+
+  await check('finalize session: native service holds across steps, always stops (try/finally, onTimeout, never stopService), Android 13-15+', () => {
+    const svc = kt('StreamingDownloadService.kt');
+    const mod = kt('StreamingDownloadModule.kt');
+    const session = kt('LibrarySession.kt');
+    // held while a session is open, even with no stream running
+    assert.ok(/fun finish\(\) \{\s*if \(LibrarySession\.open\) return/.test(svc) && /fun canStop\(jobsEmpty: Boolean\): Boolean = !open && jobsEmpty/.test(session));
+    assert.ok(/fun beginSession\(ctx: Context, title: String, text: String\): Int/.test(svc) && /fun endSession\(ctx: Context\?, gen: Int, outcome: String, title: String, body: String\): Boolean/.test(svc));
+    // the outcome is posted BEFORE the ongoing notification is removed
+    const end = svc.slice(svc.indexOf('fun endSession'), svc.indexOf('private fun scheduleStop'));
+    assert.ok(end.indexOf('CompletionNotification.showOutcome') > 0 && end.indexOf('CompletionNotification.showOutcome') < end.indexOf('scheduleStop()'));
+    // Android 15+ time limit: stop at once (no ForegroundServiceDidNotStopInTimeException), session marked, user told
+    const timeout = svc.slice(svc.indexOf('override fun onTimeout'), svc.indexOf('override fun onDestroy'));
+    assert.ok(/LibrarySession\.markTimedOut\(\)/.test(timeout) && /shutdown\(\)/.test(timeout) && /OutcomeText\.of\("timeout"/.test(timeout));
+    assert.ok(/fun sessionActive\(\): Boolean \{\s*if \(!LibrarySession\.open \|\| LibrarySession\.timedOut\) return false/.test(svc), 'a timed-out session no longer counts as holding the process');
+    // every stop path: stopForeground(REMOVE) + stopSelf + WakeLock released, guarded
+    const shutdown = svc.slice(svc.indexOf('fun shutdown()'), svc.indexOf('private fun acquireWakeLock'));
+    assert.ok(/releaseWakeLock\(\)/.test(shutdown) && /stopForeground\(STOP_FOREGROUND_REMOVE\)/.test(shutdown) && /stopSelf\(\)/.test(shutdown));
+    assert.ok(/acquire\(10 \* 60 \* 60 \* 1000L\)/.test(svc), 'WakeLock with a hard timeout');
+    assert.ok(!svc.split('\n').some((l) => !/^\s*(\*|\/\/)/.test(l) && /stopService\(/.test(l)), 'never stopService()');
+    // a refused start (Android 12+ background, Android 15 budget) never crashes and reports 0
+    assert.ok(/return if \(requestStart\(ctx, title\)\) gen else 0/.test(svc) && /catch \(e: Exception\) \{\s*\/\/ Android 12\+ from the background/.test(svc));
+    // JS reload: no session outlives its runtime; jobs off the JS thread; validator wired; validation never cancellable
+    assert.ok(/StreamingDownloadService\.endSession\(null, 0, "", "", ""\)/.test(mod) && /validator = \{ f -> SqliteValidator\.validate\(f\) \}/.test(mod));
+    assert.ok(/OPEN_READONLY/.test(kt('SqliteValidator.kt')) && /PRAGMA quick_check/.test(kt('SqliteValidator.kt')));
+    assert.ok(/if \(cancellable\) cancelIntent\(context\)/.test(kt('StreamingNotification.kt')));
+    // local parts: read errors are disk failures, never "waiting for network"
+    assert.ok(/if \(s\.local\) throw StreamError\("disk"/.test(kt('SourceInputStream.kt')) && /openLocal\(s\)/.test(kt('SourceInputStream.kt')));
+    // manifest: the permissions the service needs are declared once by the existing plugins (no new permission)
+    const perms = require('../plugins/withStreamingDownload').PERMISSIONS;
+    assert.deepStrictEqual(perms, ['android.permission.FOREGROUND_SERVICE', 'android.permission.FOREGROUND_SERVICE_DATA_SYNC', 'android.permission.POST_NOTIFICATIONS', 'android.permission.WAKE_LOCK']);
+    assert.strictEqual(JSON.parse(src('app.json')).expo.android.versionCode, 2, 'versionCode unchanged');
+  });
+}
+
 async function streamingDownloadTests() {
   const http = require('http');
   const zlib = require('zlib');
@@ -1622,7 +1836,7 @@ async function streamingDownloadTests() {
     assert.ok(/FOREGROUND_SERVICE_TYPE_DATA_SYNC/.test(service) && /override fun onTimeout\(startId: Int, fgsType: Int\)/.test(service), 'typed foreground start + Android 15 time limit');
     assert.ok(/PARTIAL_WAKE_LOCK/.test(service) && /STOP_FOREGROUND_REMOVE/.test(service) && /START_NOT_STICKY/.test(service));
     assert.ok(/catch \(e: Exception\) \{\s*\/\/ Android 12\+ from the background/.test(service), 'a refused startForegroundService() never crashes');
-    assert.ok(/stopRequested \|\| StreamingJobs\.isEmpty/.test(service) && !service.split('\n').some((l) => !/^\s*(\*|\/\/)/.test(l) && /stopService\(/.test(l)), 'never stopService() before startForeground()');
+    assert.ok(/stopRequested \|\| LibrarySession\.canStop\(StreamingJobs\.isEmpty\)/.test(service) && !service.split('\n').some((l) => !/^\s*(\*|\/\/)/.test(l) && /stopService\(/.test(l)), 'never stopService() before startForeground()');
     assert.ok(/ACTION_CANCEL/.test(service) && /cancelAll\("notification"\)/.test(service));
     const note = kt('StreamingNotification.kt');
     assert.ok(/IMPORTANCE_LOW/.test(note) && /"ביטול"/.test(note) && /setOngoing\(true\)/.test(note) && /setOnlyAlertOnce\(true\)/.test(note));
@@ -6005,6 +6219,35 @@ async function cloudLibraryTests() {
         assert.ok(seen.some((r) => r.stage === 'מרכיב את החלקים…') && seen.some((r) => r.stage === 'מחלץ…'));
         assert.ok(isMonotonic(fractions(seen)), 'monotonic bar');
       });
+      await check('finalize session: the native finalize hook replaces the JS assembly + extraction (no zip written, parts kept, download record kept until staged)', async () => {
+        reset();
+        const { dir, io } = fresh('run-native-finalize');
+        const seen = [];
+        const calls = [];
+        const { opts } = quick({
+          dbName: 'core_library.db.tmp',
+          report: (r) => seen.push(r),
+          keepAwake: async (fn) => (seen.push({ stage: 'awake' }), fn()),
+          finalize: async ({ pkg: p, dbName }) => {
+            calls.push(dbName);
+            // what the native job sees: every verified part on the device, nothing assembled
+            assert.deepStrictEqual(p.parts.map((x) => fs.existsSync(path.join(dir, x.name))), p.parts.map(() => true));
+            assert.ok(!fs.readdirSync(dir).some((f) => f.endsWith('.zip')), 'no assembled zip');
+            const w = io.openWrite(dbName, false);
+            await w.write(new Uint8Array(dbBytes));
+            await w.close();
+            return { validated: true };
+          },
+        });
+        const r = await mp.stageCloudLibrary(io, pkg, opts);
+        assert.deepStrictEqual(r, { validated: true }, 'the native verdict reaches the caller (it then skips the JS quick_check)');
+        assert.deepStrictEqual(calls, ['core_library.db.tmp']);
+        assert.ok(fs.readFileSync(path.join(dir, 'core_library.db.tmp')).equals(dbBytes));
+        assert.ok(manifest.parts.every((p) => fs.existsSync(path.join(dir, p.name))), 'parts stay until the install (a failed finalize retries from them)');
+        assert.ok(JSON.parse(fs.readFileSync(path.join(dir, 'cloud-download.json'), 'utf8')).packages.core, 'download record kept: the caller replaces it with the staged record in one write');
+        assert.ok(seen.some((x) => x.stage === 'מחברת את חלקי הספרייה…') && !seen.some((x) => x.stage === 'מרכיב את החלקים…' || x.stage === 'מחלץ…'), 'no JS assembly / extraction');
+        assert.ok(seen.findIndex((x) => x.stage === 'awake') > seen.findIndex((x) => x.stage === 'מחברת את חלקי הספרייה…'), 'the finalize job runs under keepAwake');
+      });
       await check('cloud download: GitHub 302 redirect -> the final CDN URL gets the SAME Range header (never stripped)', async () => {
         reset();
         const { dir, io } = fresh('run-redirect');
@@ -8301,25 +8544,35 @@ async function navHistoryTests() {
     // distinct ids (progress 0x4B53, import 0x4B52)
     const ids = [kt, prog, src('modules/import-foreground-service/android/src/main/java/expo/modules/importforegroundservice/ImportNotification.kt')].map((t) => /NOTIFICATION_ID = (0x[0-9A-Fa-f]+)/.exec(t)[1]);
     assert.strictEqual(new Set(ids).size, 3, `three distinct notification ids: ${ids}`);
-    assert.ok(!/stopForeground|cancel\(/.test(kt), 'completion never cancels notifications');
+    assert.ok(!/stopForeground/.test(kt), 'the completion notification never touches the foreground service');
+    // the only notification it ever cancels is an older FAILURE (its own id), when a later run succeeded
+    assert.ok(/if \(success\) cancel\(context, OUTCOME_NOTIFICATION_ID\)/.test(kt) && (kt.match(/cancel\(context, /g) || []).length === 1);
+    assert.ok(/OUTCOME_NOTIFICATION_ID = 0x4B46/.test(kt) && !ids.includes('0x4B46'), 'the failure notification has its own id');
     // copy per tier
-    assert.ok(kt.includes('TITLE = "הורדת הספרייה הושלמה"') && kt.includes('"core" -> "ספריית היסוד מוכנה ללימוד גם בלי אינטרנט."') && kt.includes('"full" -> "הספרייה המלאה מוכנה ללימוד גם בלי אינטרנט."') && kt.includes('else -> "הספרייה מוכנה ללימוד גם בלי אינטרנט."'));
+    const session = src(dir + 'LibrarySession.kt');
+    assert.ok(kt.includes('TITLE = OutcomeText.SUCCESS_TITLE') && session.includes('SUCCESS_TITLE = "הספרייה הותקנה ומוכנה לשימוש"') && session.includes('FAILURE_TITLE = "התקנת הספרייה נכשלה"') && kt.includes('"core" -> "ספריית היסוד מוכנה ללימוד גם בלי אינטרנט."') && kt.includes('"full" -> "הספרייה המלאה מוכנה ללימוד גם בלי אינטרנט."') && kt.includes('else -> "הספרייה מוכנה ללימוד גם בלי אינטרנט."'));
     // tap + autoCancel
     assert.ok(kt.includes('.setAutoCancel(true)') && kt.includes('getLaunchIntentForPackage(context.packageName)') && kt.includes('PendingIntent.getActivity(') && kt.includes('PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE') && kt.includes('.setContentIntent('));
-    assert.ok(kt.includes('.setSmallIcon(android.R.drawable.'), 'small icon');
+    assert.ok(kt.includes('.setSmallIcon(icon)') && kt.includes('android.R.drawable.stat_sys_download_done') && kt.includes('android.R.drawable.stat_notify_error'), 'small icon (success / failure)');
     // Android 13+ permission guard, never throws
     assert.ok(kt.includes('Manifest.permission.POST_NOTIFICATIONS') && kt.includes('checkSelfPermission') && kt.includes('catch (e: SecurityException)') && kt.includes('catch (e: Exception)'));
     // native bridge + plugin conventions (permission already declared by withStreamingDownload)
-    assert.ok(src(dir + 'StreamingDownloadModule.kt').includes('Function("notifyLibraryComplete")') && src(dir + 'StreamingDownloadModule.kt').includes('CompletionNotification.show('));
+    const mod = src(dir + 'StreamingDownloadModule.kt');
+    assert.ok(mod.includes('Function("notifyLibraryComplete")') && mod.includes('CompletionNotification.show(') && mod.includes('AsyncFunction("endSession")'));
+    assert.ok(src(dir + 'StreamingDownloadService.kt').includes('CompletionNotification.showOutcome(ctx, it)'), 'the session end posts the outcome');
     assert.ok(require('../plugins/withStreamingDownload').PERMISSIONS.includes('android.permission.POST_NOTIFICATIONS'));
-    // fires on success only: after runCloudFlow (install + swap) returned; the cancel / failure paths throw before it
+    // fires on success only: the session's outcome is "success" only when runCloudFlow (install + swap) resolved;
+    // a throw (cancel / pause / failure) is classified by sessionOutcomeOf; cancel / pause post nothing
     const act = src('src/services/libraryActions.ts');
     const dl = act.slice(act.indexOf('downloadCloud: ('), act.indexOf('buildCoreFromDevice'));
-    assert.ok(dl.indexOf('await runCloudFlow(') > 0 && dl.indexOf('notifyLibraryDownloadComplete(') > dl.indexOf('await runCloudFlow('), 'notification after the install flow resolved');
-    assert.strictEqual((act.match(/notifyLibraryDownloadComplete\(/g) || []).length, 1, 'one call site');
-    assert.ok(dl.includes("plan === 'core' ? 'core' : 'full'"), 'tier-matched text');
+    assert.ok(dl.includes("withLibrarySession('cloud', plan === 'core' ? 'core' : 'full'") && dl.indexOf('await runCloudFlow(') > dl.indexOf('withLibrarySession('), 'the flow runs inside the session, tier-matched text');
+    assert.ok(/\}, \(\) => \(\{ outcome: 'success' \}\), sessionOutcomeOf\)/.test(dl), 'success = the flow returned');
+    assert.ok(!act.includes('notifyLibraryDownloadComplete('), 'no second success notification');
+    const fs2 = require('../shared/finalizeSession');
+    assert.strictEqual(fs2.outcomeNotification('cancelled'), null);
+    assert.strictEqual(fs2.outcomeNotification('paused'), null);
     const cl = src('src/services/cloudLibrary.ts');
-    assert.ok(!cl.includes('notifyLibraryDownloadComplete'), 'never from the cancel / failure paths');
+    assert.ok(!cl.includes('notifyLibraryDownloadComplete') && !cl.includes('endSession'), 'never from the cancel / failure paths inside the flow');
     assert.ok(src('src/services/streamingDownload.ts').includes('notifyLibraryComplete?(tier: string)'));
   });
   await check('about: attribution points at the repository the cloud library is built from; entry points and required sections', () => {

@@ -325,6 +325,25 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > `streamPackage` (job `streaming`, not pausable: only ביטול; storage rule = DBs + 500 MB), `coreLibrary.ts` `streamAndStageCore`.
 > Self-tested (section 19 `streaming:`), Kotlin on the JVM via `scripts/verify-streaming-kotlin.js`, `e2e:library`.
 
+> **Background library finalization (Android, no schema change):** a cloud download no longer stalls after its last byte. The whole flow
+> (download -> SHA-256 -> unzip -> `PRAGMA quick_check` -> install / swap, every package) runs inside ONE **library session**
+> (`shared/finalizeSession.js` = pure stage machine + Hebrew notification texts + install handoff; app wrapper `src/services/librarySession.ts`
+> `withLibrarySession`, used by `libraryActions.downloadCloud` / `downloadCore`; native `LibrarySession.kt` + `StreamingDownloadService`
+> `beginSession` / `updateSession` / `endSession` / `isSessionActive`): the dataSync foreground service is begun with the download tap (Android 12+
+> refuses starting one from the background) and held across streams, native jobs and JS steps until JS ends it; the end posts
+> `הספרייה הותקנה ומוכנה לשימוש` / `התקנת הספרייה נכשלה` (`CompletionNotification.showOutcome`, own ids) BEFORE the ongoing one goes, nothing on
+> cancel / pause. Before: the stream's service stopped with the last byte, the JS quick_check / install / next stream ran with no service and the
+> app freezer suspended them; `withJobService` started from the background was refused. Ongoing stages: `מוריד ספרייה… N%`, `מחברת את חלקי
+> הספרייה…`, `פורסת את הספרייה… N%`, `מאמתת את תקינות הקובץ…`, `בודקת את תקינות מסד הנתונים…`, `מתקינה את הספרייה…`, `הספרייה מוכנה להתקנה`.
+> Native finalize: stream specs take `file://` sources (`specForLocalParts`: the WorkManager parts -> per-part + whole-zip SHA-256 -> unzip, no
+> assembled zip; `SourceInputStream.openLocal`, read errors = `disk`) and `validateSqlite` (`SqliteValidator` quick_check after the rename,
+> phase `validating`, result `validated`; JS skips only its own quick_check when it passed). Handoff: a validated staging DB is recorded in
+> `cloud-download.json` `staged[kind]` (`stagedRecord` / `isStagedReady`: release + version + exact size); `install` waits in
+> `waitForInstallWindow` (`installDecision`: session service active or app `active`); launch keeps that file (`library.stagedDownloadPending` in
+> `salvageOrRemoveStaging` / `openExtendedDatabase`) and `shouldAutoResumeCloudDownload` resumes it straight to the install. `onTimeout`
+> (Android 15+) -> stopForeground + stopSelf + "פתחו את האפליקציה כדי להשלים". No new permission. Self-tested (`finalize session:`), Kotlin via
+> `scripts/verify-streaming-kotlin.js` (local-part scenarios, session units), `e2e:library`.
+
 > **Library cold start (< 500 ms target):** the Library screen no longer waits on pairing the whole library. `shared/libraryCatalog.js`
 > splits `assembleCatalog` into analyse (`derive` / `buildTrees`) and `finish`, and `catalog.toSnapshot()` / `catalogFromSnapshot()` persist
 > everything derived (compact JSON, ~0.7 MB for 7,700 books: restore ~12 ms vs ~800 ms desktop / seconds on Hermes). `shared/catalogCache.js`

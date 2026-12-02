@@ -7,7 +7,13 @@ package expo.modules.streamingdownload
  * expected when the compressed total is unknown; -1 = indeterminate).
  */
 object StreamingNotificationText {
-  data class Content(val title: String, val text: String, val percent: Int)
+  /** `cancellable` = the notification offers "ביטול" (not while the database is being checked: that cannot stop). */
+  data class Content(val title: String, val text: String, val percent: Int, val cancellable: Boolean = true)
+
+  /** Stage titles of the post-download pipeline (shared/finalizeSession.js LABELS: the same words in the job card). */
+  const val TITLE_EXTRACTING = "פורסת את הספרייה…"
+  const val TITLE_VERIFYING = "מאמתת את תקינות הקובץ…"
+  const val TITLE_VALIDATING = "בודקת את תקינות מסד הנתונים…"
 
   /** "1.4 GB" / "320 MB" / "48 KB" (shared/multipart.js formatBytes). */
   fun formatBytes(n: Long): String {
@@ -41,16 +47,19 @@ object StreamingNotificationText {
         p.expectedBytes > 0L -> ((p.bytesWritten.coerceIn(0L, p.expectedBytes) * 100L) / p.expectedBytes).toInt()
         else -> -1
       }
-    val base = spec.notificationTitle
+    // The finalize job (parts already on the device) unpacks; an HTTP stream downloads (and unpacks on the fly).
+    val base = if (spec.isLocal) TITLE_EXTRACTING else spec.notificationTitle
     val title =
       when (p.phase) {
         SourceInputStream.PHASE_WAITING -> "ממתין לחיבור לרשת…"
         SourceInputStream.PHASE_RETRYING -> "הרשת נותקה זמנית — מנסה להמשיך…"
-        StreamingDownloader.PHASE_VERIFYING -> "מאמת את הספרייה…"
+        StreamingDownloader.PHASE_VERIFYING -> TITLE_VERIFYING
+        StreamingDownloader.PHASE_VALIDATING -> TITLE_VALIDATING
         else -> if (percent >= 0) "$base $percent%" else base
       }
     val bytes = if (total > 0L) "${formatBytes(done)} / ${formatBytes(total)}" else formatBytes(done)
     val text = if (p.sourceCount > 1) "חלק ${minOf(p.sourceCount, p.sourceIndex + 1)} מתוך ${p.sourceCount} · $bytes" else bytes
+    if (p.phase == StreamingDownloader.PHASE_VALIDATING) return Content(title, "בדיקה אחרונה לפני ההתקנה", -1, cancellable = false)
     return Content(title, text, percent)
   }
 }
