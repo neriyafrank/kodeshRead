@@ -19,6 +19,12 @@
  * (only the vocalized words themselves, no punctuation) and fade out; visible results are prefetched and open
  * from the cache.
  *
+ * Exact jumps: Quick Jump (cold start / middle / end of שבת, inline verse + seif, an already-open book far + near, the
+ * same reference again after scrolling away) and the TOC (first / middle / last daf, a daf on the loaded window's edge,
+ * re-taps after scrolling) land the target's top on the reading line (±3 px) with the saved line + tab subtitle updated;
+ * on a slow device (__KODESHREAD_READER_DELAY_MS__) the newer of two overlapping jumps wins and a jump that lands while
+ * Search covers the reader is kept.
+ *
  *   npm run web                          # terminal 1 (Metro on :8081, sample DB)
  *   npm run e2e:reader [-- --shots=DIR]  # terminal 2
  */
@@ -1050,6 +1056,140 @@ try {
       assert.strictEqual(await tid(`term-glow-${line}`).count(), 1, 'the same result tapped again glows again');
       await shot('r7-search-jump-glow');
       step(`search -> reader: an already-open book lands on every new result (${landed.join(', ')}), even after scrolling away; the matched words glow and fade; ${prefetched}/5 targets prefetched, ${hits1 - hits0} zero-delay opens`);
+    }
+
+    // --- exact jumps into an open book: Quick Jump / TOC, in-window and far, re-jumps, races ------------------------
+    {
+      await page.goto(BASE + '/', { timeout: 180000 });
+      await tid('quick-jump-input').waitFor({ timeout: 180000 });
+      /** Px between the target paragraph's top and the reading line (list top + 8 px); null when it is not rendered. */
+      const offLine = (line) =>
+        page.evaluate((l) => {
+          const list = [...document.querySelectorAll('[data-testid="reader-list"]')].filter((e) => e.getBoundingClientRect().height > 0).pop();
+          // A Chumash verse that opens a parsha / aliyah: its row starts with the divider drawn above the verse.
+          const el = [...document.querySelectorAll(`[data-testid="torah-divider-${l}"], [data-testid="para-${l}"]`)].filter((e) => e.getBoundingClientRect().height > 0)[0];
+          return list && el ? el.getBoundingClientRect().top - list.getBoundingClientRect().top - 8 : null;
+        }, line);
+      const savedLine = (title) => page.evaluate((t) => JSON.parse(localStorage.getItem('kodeshread.tabs')).state.tabs.filter((x) => x.bookTitle === t).map((x) => x.currentLineIndex), title);
+      /** Lands exactly: on the reading line (±3 px), saved as the tab's line, the tab subtitle naming the section. */
+      const assertLanded = async (what, title, line, section) => {
+        await page.waitForFunction(
+          ([l]) => {
+            const list = [...document.querySelectorAll('[data-testid="reader-list"]')].filter((e) => e.getBoundingClientRect().height > 0).pop();
+            const el = [...document.querySelectorAll(`[data-testid="torah-divider-${l}"], [data-testid="para-${l}"]`)].filter((e) => e.getBoundingClientRect().height > 0)[0];
+            return list && el && Math.abs(el.getBoundingClientRect().top - list.getBoundingClientRect().top - 8) <= 3;
+          },
+          [line],
+          { timeout: 8000 },
+        ).catch(() => undefined);
+        await page.waitForTimeout(350); // past verification + a frame: still there, nothing pulled it away
+        const off = await offLine(line);
+        assert.ok(off != null && Math.abs(off) <= 3, `${what}: line ${line} on the reading line (off by ${off == null ? 'not rendered' : Math.round(off) + ' px'})`);
+        await page.waitForFunction(([t, l]) => JSON.parse(localStorage.getItem('kodeshread.tabs')).state.tabs.some((x) => x.bookTitle === t && x.currentLineIndex === l), [title, line], { timeout: 3000 }).catch(() => undefined);
+        assert.deepStrictEqual(await savedLine(title), [line], `${what}: saved position = the target`);
+        if (section) {
+          await page.waitForFunction((sec) => (document.querySelector('[data-testid^="tab-"][aria-selected="true"]')?.innerText || '').includes(sec), section, { timeout: 3000 }).catch(() => undefined);
+          assert.ok((await crumb()).includes(section), `${what}: tab subtitle "${section}" (${JSON.stringify(await crumb())})`);
+        }
+      };
+      const quick = async (q, title) => {
+        if (/\/reader/.test(new URL(page.url()).pathname)) await readerHome();
+        await tid('quick-jump-input').waitFor();
+        await tid('quick-jump-input').fill(q);
+        await page.waitForFunction((t) => [...document.querySelectorAll('[data-testid="quick-jump-result"]')].some((e) => e.innerText.startsWith(t)), title, { timeout: 20000 });
+        await page.locator('[data-testid="quick-jump-result"]', { hasText: title }).first().click();
+        await page.waitForURL(/\/reader/);
+      };
+      /** Opens the TOC, filters by the daf and taps the entry titled exactly "דף <daf>". */
+      const tocPick = async (daf, wait = true) => {
+        await tid('toc-button').click();
+        await tid('toc-filter').fill(daf);
+        const entry = page.locator('[data-testid^="toc-result-"]', { hasText: new RegExp(`^\\s*דף ${daf.replace('.', '\\.')}\\s*$`) }).last();
+        await entry.waitFor({ timeout: 10000 });
+        await entry.click();
+        if (wait) await page.waitForFunction(() => !document.querySelector('[data-testid="toc-col-0"]'), null, { timeout: 5000 }).catch(() => undefined);
+      };
+      const wheel = async (dy) => {
+        await page.mouse.move(200, 500);
+        for (let i = 0; i < 5; i++) {
+          await page.mouse.wheel(0, dy / 5);
+          await page.waitForTimeout(120);
+        }
+        await page.waitForTimeout(600);
+      };
+      // Lines of the sample שבת (4,091 lines): ב. 2, יט. 386, יט: 400, ע. 1778, פ. 1960, קנ. 3868, קנו. 4048, קנז: 4088.
+      const SHABBAT = 'שבת';
+      // (a) cold Quick Jump into a large book: start, middle, end; inline verse / seif targets.
+      await quick('שבת ב.', SHABBAT);
+      await assertLanded('Quick Jump cold "שבת ב."', SHABBAT, 2, 'דף ב.');
+      await quick('בראשית יב א', 'בראשית');
+      await assertLanded('Quick Jump "בראשית יב א" (inline verse)', 'בראשית', 313, 'פרק יב');
+      await quick('שוע אוח יט א', 'שולחן ערוך');
+      await assertLanded('Quick Jump "שוע אוח יט א" (inline seif)', 'שולחן ערוך, אורח חיים', 56, 'סימן יט');
+      // (b) the book is already open (inactive tab now): far away, then nearby, then the end of the book.
+      await quick('שבת ע.', SHABBAT);
+      await assertLanded('Quick Jump into the open שבת, far (ע.)', SHABBAT, 1778, 'דף ע.');
+      await quick('שבת ע:', SHABBAT);
+      const ayin2 = (await savedLine(SHABBAT))[0];
+      assert.ok(ayin2 > 1778 && ayin2 < 1800, `"שבת ע:" saved near ע. (${ayin2})`);
+      await assertLanded('Quick Jump into the open שבת, nearby (ע:)', SHABBAT, ayin2, 'דף ע:');
+      await quick('שבת קנז:', SHABBAT);
+      await assertLanded('Quick Jump to the end of the open שבת (קנז:)', SHABBAT, 4088, 'דף קנז:');
+      // (c) scroll away, then Quick Jump to the very same reference again.
+      await wheel(-2500);
+      assert.ok(Math.abs((await offLine(4088)) ?? 9999) > 40, 'scrolled away from קנז:');
+      await quick('שבת קנז:', SHABBAT);
+      await assertLanded('the same Quick Jump again after scrolling away', SHABBAT, 4088, 'דף קנז:');
+      step('jumps: Quick Jump lands exactly (cold start / middle / end, inline verse + seif, an already-open book far + near, the same reference again after scrolling away); saved line + tab subtitle follow');
+
+      // (d) TOC: far start, a section at the very bottom edge of the loaded window, nearby, end, re-taps after scrolling.
+      await tocPick('ב.');
+      await assertLanded('TOC far -> the first daf (ב.)', SHABBAT, 2, 'דף ב.');
+      await tocPick('יט:'); // line 400: the last row of the window [1, 400]
+      await assertLanded('TOC -> יט: (last row of the loaded window)', SHABBAT, 400, 'דף יט:');
+      await tocPick('יט.');
+      await assertLanded('TOC nearby (יט.)', SHABBAT, 386, 'דף יט.');
+      await tocPick('קנז:');
+      await assertLanded('TOC far -> the last daf (קנז:)', SHABBAT, 4088, 'דף קנז:');
+      await tocPick('קנו.');
+      await assertLanded('TOC nearby (קנו.)', SHABBAT, 4048, 'דף קנו.');
+      await wheel(-2500);
+      await tocPick('קנו.');
+      await assertLanded('TOC: the same entry again after scrolling up', SHABBAT, 4048, 'דף קנו.');
+      await tocPick('ע.');
+      await assertLanded('TOC far -> middle (ע.)', SHABBAT, 1778, 'דף ע.');
+      await wheel(2500);
+      await tocPick('ע.');
+      await assertLanded('TOC: the same entry again after scrolling down', SHABBAT, 1778, 'דף ע.');
+      step('jumps: TOC lands exactly (first / middle / last section, a section on the window edge, nearby, the same entry re-tapped after scrolling either way); saved line + tab subtitle follow');
+
+      // (e) races on a slow device: two overlapping jumps (the second wins), a jump in flight when Search covers the reader.
+      await page.evaluate(() => (globalThis.__KODESHREAD_READER_DELAY_MS__ = 1200));
+      await tocPick('קנ.', false); // far: its window takes 1.2 s
+      await page.waitForTimeout(150);
+      await tocPick('ב.', false); // far the other way, requested while the first is loading
+      await page.waitForTimeout(3200);
+      await assertLanded('overlapping far TOC jumps: the newer one wins', SHABBAT, 2, 'דף ב.');
+      await tocPick('פ.', false);
+      await page.waitForTimeout(150);
+      await tid('reader-search').click(); // covers the reader while the window is still loading
+      await tid('search-input').waitFor();
+      await page.waitForTimeout(2000);
+      await tid('header-back').click();
+      await page.waitForURL(/\/reader/);
+      await assertLanded('a jump that landed while Search covered the reader stays (no stale restore)', SHABBAT, 1960, 'דף פ.');
+      await page.evaluate(() => (globalThis.__KODESHREAD_READER_DELAY_MS__ = 0));
+      // Back from Search with no jump: the reading line is kept.
+      await wheel(900);
+      const keep = (await savedLine(SHABBAT))[0];
+      await tid('reader-search').click();
+      await tid('search-input').waitFor();
+      await tid('header-back').click();
+      await page.waitForURL(/\/reader/);
+      await page.waitForTimeout(600);
+      assert.deepStrictEqual(await savedLine(SHABBAT), [keep], 'Reader > Search > Back keeps the reading line');
+      assert.ok(Math.abs((await offLine(keep)) ?? 9999) <= 80, `the reading line is back on screen (${await offLine(keep)})`);
+      step('jumps: slow device - overlapping far jumps (latest wins), a jump landing while covered by Search is kept; plain Search > Back keeps the reading line');
     }
 
     // --- tablet: docked TOC stays open after a jump -------------------------------------------

@@ -1205,9 +1205,388 @@ async function main() {
   await bookPackTests();
   // 23. Library handoff (starter -> full, core update): released handles, verified swap, crash recovery, no heavy DDL.
   await libraryHandoffTests();
+  // 24. Reader jumps (Quick Jump / TOC / daily study / search / links -> BookReader): fresh nonce per request, saved line
+  //     preset, in-window vs re-centre plan, exact landing, latest-jump-wins tokens, refocus restore never over a jump.
+  await readerJumpTests();
 
   console.log(`\n${passes} passed, ${failures} failed`);
   process.exit(failures ? 1 : 0);
+}
+
+/**
+ * Reader jumps (section 24): shared/readerJump.js = the rules behind every navigation into BookReader, plus a small
+ * simulated reader (async window loads with controllable completion, a covered / focused flag, the pending request of
+ * tabsStore) that replays the race conditions: overlapping far loads, a verification pass of a superseded jump, a jump
+ * landing while the reader is covered, the same target requested twice, a refocus while a request is pending.
+ */
+async function readerJumpTests() {
+  const rj = require('../shared/readerJump');
+  const reader = require('../shared/reader');
+  const rowsOf = (from, to, skip = []) => {
+    const out = [];
+    for (let l = from; l <= to; l++) if (!skip.includes(l)) out.push({ line_index: l, toc_path: `p${l}` });
+    return out;
+  };
+
+  await check('reader jumps: plan - in-window scroll only when the target can reach the reading line, else re-centre', () => {
+    const total = 4091;
+    const range = { from: 1, to: 400 };
+    const rows = rowsOf(1, 400, [50]);
+    // Well inside the window: scroll to its row.
+    assert.deepStrictEqual(rj.planJump({ line: 200, total, rows, range }), { kind: 'scroll', target: 200, index: 198, line: 200 });
+    // A line with no paragraph lands on the next real one.
+    assert.deepStrictEqual(rj.planJump({ line: 50, total, rows, range }), { kind: 'scroll', target: 50, index: 49, line: 51 });
+    // The window's last rows (the window does not end the book): too little content below -> re-centre.
+    assert.deepStrictEqual(rj.planJump({ line: 400, total, rows, range }), { kind: 'load', target: 400 });
+    assert.strictEqual(rj.planJump({ line: 400 - rj.JUMP_ROOM_BELOW + 1, total, rows, range }).kind, 'load');
+    assert.strictEqual(rj.planJump({ line: 400 - rj.JUMP_ROOM_BELOW - 1, total, rows, range }).kind, 'scroll');
+    // ... unless the window ends the book (its footer leaves room for the very last line).
+    const endRange = { from: 3692, to: total };
+    assert.deepStrictEqual(rj.planJump({ line: total, total, rows: rowsOf(3692, total), range: endRange }), { kind: 'scroll', target: total, index: total - 3692, line: total });
+    // Outside the window (before / after), a search jump (recenter), a list not mounted yet: re-centre.
+    assert.strictEqual(rj.planJump({ line: 900, total, rows, range }).kind, 'load');
+    assert.strictEqual(rj.planJump({ line: 2, total, rows: rowsOf(260, 659), range: { from: 260, to: 659 } }).kind, 'load');
+    assert.strictEqual(rj.planJump({ line: 200, total, rows, range, recenter: true }).kind, 'load');
+    assert.strictEqual(rj.planJump({ line: 200, total, rows, range, listReady: false }).kind, 'load');
+    assert.strictEqual(rj.planJump({ line: 200, total, rows: [], range }).kind, 'load');
+    // The very first rows of a window that does not start the book: re-centre (a backward extend would shift them).
+    assert.strictEqual(rj.planJump({ line: 260, total, rows: rowsOf(260, 659), range: { from: 260, to: 659 } }).kind, 'load');
+    assert.strictEqual(rj.planJump({ line: 1, total, rows, range }).kind, 'scroll', 'line 1 of a window starting the book');
+    // Clamped to the book.
+    assert.strictEqual(rj.planJump({ line: 99999, total, rows, range }).target, total);
+    assert.strictEqual(rj.planJump({ line: -3, total, rows, range }).target, 1);
+    assert.strictEqual(rj.rowIndexAtOrAfter(rows, 50), reader.indexOfLine(rows, 50), 'same rule as the reader window');
+  });
+
+  await check('reader jumps: landing = the target top on the reading line (a few px), not merely on screen', () => {
+    const anchor = 8;
+    assert.strictEqual(rj.landingDelta({ rowY: 1000, firstItemOffset: 8, scrollY: 1000, anchor }), 0);
+    assert.ok(rj.isLanded(rj.landingDelta({ rowY: 17502.6, firstItemOffset: 8, scrollY: 17503, anchor })));
+    // Visible but 650 px down the screen (the old "on screen" check accepted this): not landed.
+    assert.ok(!rj.isLanded(rj.landingDelta({ rowY: 1000, firstItemOffset: 8, scrollY: 349, anchor })));
+    // Estimate drift of a remounted list (954 px), or several paragraphs off: not landed.
+    assert.ok(!rj.isLanded(954.6) && !rj.isLanded(-58.2) && !rj.isLanded(4) && rj.isLanded(-3) && !rj.isLanded(NaN));
+    // A saved offset into the row (restore): the row starts that much above the reading line.
+    assert.strictEqual(rj.landingDelta({ rowY: 1000, firstItemOffset: 8, scrollY: 1030, anchor, lineOffset: 30 }), 0);
+  });
+
+  await check('reader jumps: controller - monotonic tokens, latest wins, settle window, user drag, refocus rule', () => {
+    let t = 1000;
+    const ctl = rj.createJumpController({ now: () => t, settleMs: 700 });
+    assert.strictEqual(ctl.phase, 'idle');
+    assert.ok(!ctl.settling() && ctl.shouldRestore());
+    const a = ctl.begin();
+    const b = ctl.begin();
+    assert.ok(b > a && ctl.isCurrent(b) && !ctl.isCurrent(a));
+    assert.ok(ctl.settling(), 'loading: scroll events are the jump\'s own');
+    assert.ok(!ctl.shouldRestore(), 'no refocus restore while a jump is loading');
+    assert.strictEqual(ctl.landed(a), false, 'a superseded jump never commits');
+    assert.strictEqual(ctl.applied, 0);
+    assert.strictEqual(ctl.landed(b), true);
+    assert.strictEqual(ctl.applied, 1);
+    assert.ok(ctl.verifying(b) && !ctl.verifying(a), 'only the latest jump may re-align');
+    assert.ok(ctl.settling() && ctl.shouldRestore(), 'settling: a restore puts the landed target back (harmless)');
+    t += 701;
+    assert.ok(!ctl.settling(), 'scroll tracking resumes after the settle window');
+    assert.ok(ctl.verifying(b), 'verification may still finish its pass');
+    ctl.extend(b);
+    assert.ok(ctl.settling());
+    ctl.done(a); // a stale token cannot end the current jump
+    assert.strictEqual(ctl.phase, 'settling');
+    ctl.done(b);
+    assert.ok(!ctl.settling() && !ctl.verifying(b) && ctl.phase === 'idle');
+    // A user drag stops the verification (never fight the user) but never a load in flight.
+    const c = ctl.begin();
+    ctl.userScroll();
+    assert.strictEqual(ctl.phase, 'loading');
+    ctl.landed(c);
+    ctl.userScroll();
+    assert.ok(!ctl.verifying(c) && !ctl.settling());
+    // A pending request for the tab always wins over a restore.
+    assert.ok(!ctl.shouldRestore({ pendingForTab: true }));
+    // A hung load stops holding back scroll tracking / restores after LOAD_GUARD_MS.
+    ctl.begin();
+    t += rj.LOAD_GUARD_MS + 1;
+    assert.ok(!ctl.settling() && ctl.shouldRestore());
+  });
+
+  await check('reader jumps: requests - fresh nonce every time (same book, same line), saved line preset, tab reuse', () => {
+    let n = 0;
+    const ids = (tabId = `t${n + 1}`) => ({ nonce: ++n, tabId, now: 1000 + n });
+    let st = { tabs: [], activeTabId: null };
+    // Cold open (Quick Jump into a closed book).
+    let r = rj.openBookState(st, { bookId: 12, bookTitle: 'שבת' }, { line: 2, highlight: true }, ids('tA'), 40);
+    assert.strictEqual(r.tabId, 'tA');
+    assert.deepStrictEqual(r.pendingJump, { tabId: 'tA', line: 2, highlight: true, highlightEnd: undefined, terms: undefined, nonce: 1 });
+    assert.strictEqual(r.tabs[0].currentLineIndex, 2);
+    st = { tabs: r.tabs.map((x) => ({ ...x, currentLineIndex: 1700, lineOffset: 37, tocPath: 'דף ע.' })), activeTabId: 'tA' };
+    // Already open, far away: same tab, new nonce, saved line preset (offset 0), heading kept until the reader lands.
+    r = rj.openBookState(st, { bookId: 12, bookTitle: 'שבת' }, { line: 4063, highlight: true }, ids('unused'), 40);
+    assert.strictEqual(r.tabId, 'tA');
+    assert.strictEqual(r.tabs.length, 1);
+    assert.strictEqual(r.pendingJump.nonce, 2);
+    assert.deepStrictEqual([r.tabs[0].currentLineIndex, r.tabs[0].lineOffset, r.tabs[0].tocPath], [4063, 0, 'דף ע.']);
+    // The SAME target again after scrolling away: still a new request (the reader re-runs it).
+    st = { tabs: r.tabs.map((x) => ({ ...x, currentLineIndex: 3900, lineOffset: 12 })), activeTabId: 'tA' };
+    const again = rj.openBookState(st, { bookId: 12, bookTitle: 'שבת' }, { line: 4063, highlight: true }, ids('unused'), 40);
+    assert.ok(again.pendingJump.nonce > r.pendingJump.nonce && again.pendingJump.line === 4063);
+    assert.notStrictEqual(again.pendingJump, r.pendingJump);
+    assert.strictEqual(again.tabs[0].currentLineIndex, 4063);
+    // Opening from the tree without a target restores where you left off (no request, nothing preset).
+    const keep = rj.openBookState(st, { bookId: 12, bookTitle: 'שבת' }, {}, ids('unused'), 40);
+    assert.strictEqual(keep.pendingJump, null);
+    assert.deepStrictEqual([keep.tabs[0].currentLineIndex, keep.tabs[0].lineOffset], [3900, 12]);
+    // An inactive tab: activated, preset, requested.
+    st = { tabs: [...st.tabs, { tabId: 'tB', bookId: 1, bookTitle: 'בראשית', currentLineIndex: 313, tocPath: 'פרק יב', lineOffset: 0, lastUsed: 1 }], activeTabId: 'tA' };
+    r = rj.openBookState(st, { bookId: 1, bookTitle: 'בראשית' }, { line: 1559, highlight: true }, ids('unused'), 40);
+    assert.deepStrictEqual([r.activeTabId, r.pendingJump.tabId, r.pendingJump.line, r.tabs[1].currentLineIndex], ['tB', 'tB', 1559, 1559]);
+    // Search carries terms; commentary "פתח בספר" a highlighted range; newTab forces a second tab of the book.
+    r = rj.openBookState(st, { bookId: 12, bookTitle: 'שבת' }, { line: 10, highlight: true, terms: ['שבת'], highlightEnd: 14, newTab: true }, ids('tC'), 40);
+    assert.deepStrictEqual([r.tabId, r.tabs.length, r.pendingJump.terms, r.pendingJump.highlightEnd], ['tC', 3, ['שבת'], 14]);
+    // Beyond MAX_TABS the least recently used INACTIVE tab goes.
+    const many = { tabs: Array.from({ length: 3 }, (_, i) => ({ tabId: `x${i}`, bookId: 100 + i, bookTitle: `b${i}`, currentLineIndex: 1, tocPath: null, lineOffset: 0, lastUsed: [5, 1, 9][i] })), activeTabId: 'x1' };
+    r = rj.openBookState(many, { bookId: 200, bookTitle: 'new' }, { line: 1 }, ids('xn'), 3);
+    assert.deepStrictEqual(r.tabs.map((x) => x.tabId), ['x1', 'x2', 'xn'], 'x0 (oldest inactive) dropped, the active x1 kept');
+    // TOC (requestJump): preset + fresh nonce; re-tapping the same entry is a new request.
+    const t1 = rj.requestJumpState(st, 'tA', 4088, true, 50);
+    const t2 = rj.requestJumpState({ tabs: t1.tabs }, 'tA', 4088, true, 51);
+    assert.deepStrictEqual(t1.pendingJump, { tabId: 'tA', line: 4088, highlight: true, nonce: 50 });
+    assert.ok(t2.pendingJump.nonce !== t1.pendingJump.nonce);
+    assert.deepStrictEqual([t1.tabs[0].currentLineIndex, t1.tabs[0].lineOffset, t1.tabs[1].currentLineIndex], [4088, 0, 313], 'only the requested tab is preset');
+  });
+
+  /**
+   * A model of BookReader's jump pipeline (same rules, same order): pending request -> consumed by the focused, loaded
+   * reader -> planJump -> in-window scroll or a window load (resolved by the test) -> commit only for the current token
+   * -> highlight; covered / refocus with the restore rule; scroll events ignored while settling or covered.
+   */
+  function simReader({ total, saved }) {
+    const ctl = rj.createJumpController({ now: () => 0, settleMs: 1e9 });
+    const loads = [];
+    const r = {
+      ctl,
+      total,
+      focused: true,
+      covered: false,
+      pending: null,
+      win: null,
+      top: null, // line on the reading line
+      position: { ...saved },
+      highlight: null,
+      committed: [],
+      load(range) {
+        return new Promise((resolve) => loads.push({ range, resolve: () => resolve(rowsOf(range.from, range.to)) }));
+      },
+      loads,
+      async loadAround(token, target) {
+        const range = reader.windowAround(target, total);
+        const rows = await r.load(range);
+        if (!ctl.isCurrent(token)) return null;
+        r.win = { rows, range };
+        ctl.landed(token);
+        const idx = Math.max(0, reader.indexOfLine(rows, target));
+        r.top = rows[idx].line_index;
+        r.position = { currentLineIndex: r.top, lineOffset: 0 };
+        r.committed.push(r.top);
+        return r.top;
+      },
+      async jumpTo(line, { highlight = true, nonce = 0, recenter = false } = {}) {
+        const token = ctl.begin();
+        const plan = rj.planJump({ line, total, rows: r.win && r.win.rows, range: r.win && r.win.range, recenter, listReady: !!r.win });
+        let landed;
+        if (plan.kind === 'scroll') {
+          await Promise.resolve(); // scrollToIndex
+          if (!ctl.landed(token)) return;
+          landed = plan.line;
+          r.top = landed;
+          r.position = { currentLineIndex: landed, lineOffset: 0 };
+          r.committed.push(landed);
+        } else landed = await r.loadAround(token, plan.target);
+        if (landed == null || !ctl.isCurrent(token)) return;
+        ctl.done(token); // verification found it on the reading line
+        if (highlight) r.highlight = { line: landed, nonce };
+      },
+      request(line, nonce) {
+        r.pending = { line, nonce };
+        return r.consume();
+      },
+      consume() {
+        if (!r.pending || !r.focused || !r.win) return Promise.resolve();
+        const pj = r.pending;
+        r.pending = null;
+        return r.jumpTo(pj.line, { nonce: pj.nonce });
+      },
+      userScrollTo(line) {
+        if (!r.focused || ctl.settling()) return false;
+        r.top = line;
+        r.position = { currentLineIndex: line, lineOffset: 0 };
+        return true;
+      },
+      cover() {
+        r.focused = false;
+        r.covered = true;
+      },
+      /** Web: a hidden list's offset is reset; refocus restores the held position unless a jump wins. */
+      refocus({ resetTo } = {}) {
+        r.focused = true;
+        if (resetTo != null) r.top = resetTo;
+        const wasCovered = r.covered;
+        r.covered = false;
+        const consumed = r.consume();
+        if (wasCovered && ctl.shouldRestore({ pendingForTab: !!r.pending })) r.top = r.position.currentLineIndex;
+        return consumed;
+      },
+      async init() {
+        const token = ctl.begin();
+        const p = r.loadAround(token, r.position.currentLineIndex);
+        r.loads[r.loads.length - 1].resolve();
+        await p;
+        ctl.done(token);
+      },
+    };
+    return r;
+  }
+  const settle = () => new Promise((res) => setImmediate(res));
+
+  await check('reader jumps: race - a slow far load never lands over a newer jump (TOC far, then near / ‹ ›)', async () => {
+    const r = simReader({ total: 4091, saved: { currentLineIndex: 2, lineOffset: 0 } });
+    await r.init();
+    assert.strictEqual(r.top, 2);
+    const far = r.request(3868, 1); // outside the window: a load starts
+    await settle();
+    assert.strictEqual(r.loads.length, 2);
+    await r.request(100, 2); // in-window, lands at once
+    assert.strictEqual(r.top, 100);
+    r.loads[1].resolve(); // the far rows arrive late
+    await far;
+    assert.strictEqual(r.top, 100, 'the superseded far window is never committed');
+    assert.deepStrictEqual(r.highlight, { line: 100, nonce: 2 }, 'only the latest jump highlights');
+    assert.deepStrictEqual(r.committed, [2, 100]);
+    // Two far loads resolving out of order: the latest request wins.
+    const a = r.request(3000, 3);
+    await settle();
+    const b = r.request(1778, 4);
+    await settle();
+    r.loads[3].resolve();
+    await b;
+    r.loads[2].resolve();
+    await a;
+    assert.strictEqual(r.top, 1778);
+    assert.strictEqual(r.position.currentLineIndex, 1778);
+    assert.deepStrictEqual(r.highlight, { line: 1778, nonce: 4 });
+  });
+
+  await check('reader jumps: race - the same target again after scrolling away re-runs (new nonce), saved scroll never wins', async () => {
+    const r = simReader({ total: 4091, saved: { currentLineIndex: 4063, lineOffset: 0 } });
+    await r.init();
+    assert.ok(r.userScrollTo(3950));
+    assert.strictEqual(r.position.currentLineIndex, 3950);
+    await r.request(4063, 7);
+    assert.strictEqual(r.top, 4063);
+    assert.deepStrictEqual(r.highlight, { line: 4063, nonce: 7 });
+    assert.ok(r.userScrollTo(4000));
+    await r.request(4063, 8);
+    assert.deepStrictEqual([r.top, r.highlight.nonce], [4063, 8], 'identical (book, line) still jumps: the nonce differs');
+  });
+
+  await check('reader jumps: race - refocus restore never overrides a pending / in-flight / landed-while-covered jump', async () => {
+    // (1) Search result for the open book: the request is set while the reader is covered, then it is focused again.
+    let r = simReader({ total: 4091, saved: { currentLineIndex: 2, lineOffset: 0 } });
+    await r.init();
+    r.cover();
+    assert.ok(!r.userScrollTo(300), 'a covered reader ignores scroll events');
+    r.pending = { line: 1960, nonce: 11 };
+    await r.consume(); // not focused: waits
+    assert.strictEqual(r.top, 2);
+    const p = r.refocus({ resetTo: 1 });
+    await settle();
+    r.loads[r.loads.length - 1].resolve();
+    await p;
+    assert.strictEqual(r.top, 1960, 'the request wins over the covered position');
+    // (2) A far jump still loading when the reader is covered, landing while covered: refocus keeps the target.
+    r = simReader({ total: 4091, saved: { currentLineIndex: 2, lineOffset: 0 } });
+    await r.init();
+    const far = r.request(3868, 12);
+    await settle();
+    r.cover();
+    r.loads[1].resolve();
+    await far;
+    r.refocus({ resetTo: 1 }); // the web list offset was reset while hidden
+    assert.strictEqual(r.top, 3868, 'restored to the landed target, not to the line before the jump');
+    // (3) Still loading at refocus: no restore; the jump lands by itself.
+    r = simReader({ total: 4091, saved: { currentLineIndex: 2, lineOffset: 0 } });
+    await r.init();
+    const slow = r.request(3000, 13);
+    await settle();
+    r.cover();
+    r.refocus({ resetTo: 1 });
+    assert.strictEqual(r.top, 1, 'nothing restored over the jump in flight');
+    r.loads[1].resolve();
+    await slow;
+    assert.strictEqual(r.top, 3000);
+    // (4) Plain cover / refocus with no jump: the reading line comes back.
+    r = simReader({ total: 4091, saved: { currentLineIndex: 2, lineOffset: 0 } });
+    await r.init();
+    r.userScrollTo(120);
+    r.cover();
+    r.refocus({ resetTo: 1 });
+    assert.strictEqual(r.top, 120);
+  });
+
+  await check('reader jumps: wiring - every jump source goes through openBook / requestJump; BookReader uses the controller', () => {
+    const src = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
+    const tabs = src('src/state/tabsStore.ts');
+    assert.ok(tabs.includes('openBookState(get(),') && tabs.includes('requestJumpState(s, tabId, line, highlight, ++nonce)'), 'tabsStore delegates to shared/readerJump');
+    assert.ok(/nonce: \+\+nonce/.test(tabs), 'openBook: a fresh nonce per request');
+    // Nobody writes pendingJump directly outside the store.
+    for (const f of ['src/app/index.tsx', 'src/app/reader.tsx', 'src/app/search.tsx', 'src/app/advanced-search.tsx', 'src/services/dailyLearningNav.ts', 'src/components/reader/TabSwitcher.tsx', 'src/components/reader/BookReader.tsx']) {
+      assert.ok(!/[{,]\s*pendingJump\s*:/.test(src(f)) && !/setState\(\{\s*pendingJump/.test(src(f)), `${f} never sets pendingJump itself`);
+    }
+    assert.ok(/onJump = useCallback\(\(r: JumpResult\) => openBook\(r\.bookId, r\.bookTitle, r\.targetLine/.test(src('src/app/index.tsx')), 'Quick Jump opens with its target line');
+    assert.ok(/openBook\(\{ bookId: t\.bookId[^\n]*\{ line: t\.line \?\? 1, highlight: true \}/.test(src('src/services/dailyLearningNav.ts')), 'daily study jumps to its line');
+    assert.strictEqual((src('src/app/reader.tsx').match(/requestJump\(activeTab\.tabId, line, true\)/g) || []).length, 2, 'TOC (drawer + docked) requests a jump');
+    const r = src('src/components/reader/BookReader.tsx');
+    assert.ok(r.includes('createJumpController()') && r.includes('const token = jumps.begin();') && r.includes('planJump({ line, total, rows: w?.rows, range: w?.range'), 'jumpTo: token + plan');
+    assert.ok(r.includes('if (!jumps.isCurrent(token)) return null;'), 'a superseded window load commits nothing');
+    assert.ok(r.includes('if (!jumps.verifying(token)) return;') && r.includes('isLanded(delta)'), 'verification is token-bound and exact');
+    assert.ok(r.includes('list.scrollToOffset({ offset: Math.max(0, scrollY + delta), animated: false })'), 'corrections by exact offset (scrollToIndex is clamped short of the footer at the book end)');
+    assert.ok(/Promise\.race\(\[Promise\.resolve\(p\)/.test(r) && r.includes('await scrollSettled(listRef.current.scrollToIndex('), 'an in-window scroll never hangs a jump');
+    assert.ok(r.includes('if (jumps.settling()) return;'), 'scroll events of a settling jump never move the saved position');
+    assert.ok(r.includes('onScrollBeginDrag={jumps.userScroll}'), 'a user drag ends the verification');
+    assert.ok((r.match(/jumps\.shouldRestore\(\{ pendingForTab: pendingHere\(\) \}\)/g) || []).length === 2, 'refocus restore checked at refocus and one frame later');
+    assert.ok(r.includes('listHeight.current || windowHeight') && r.includes('ListFooterComponent={footer}'), 'end footer: stable element, the last line can reach the reading line');
+    assert.ok(!/verifyLanded\(row\.line_index\)/.test(r), 'no untokened verification left');
+  });
+
+  const dbFile = path.join(ROOT, 'assets/db/library.db');
+  if (fs.existsSync(dbFile)) {
+    await check('reader jumps: Quick Jump targets (start / middle / end of a large book, inline seif / verse) -> exact request lines', async () => {
+      const db = openDb(dbFile);
+      try {
+        const index = await loadBookIndex(db);
+        const cases = [
+          ['שבת ב.', 'שבת', 2],
+          ['שבת ע.', 'שבת', 1778],
+          ['שבת קנז:', 'שבת', 4088],
+          ['שוע אוח יט א', 'שולחן ערוך, אורח חיים', 56],
+          ['בראשית יב א', 'בראשית', 313],
+          ['בראשית נ א', 'בראשית', 1559],
+        ];
+        let st = { tabs: [], activeTabId: null };
+        let n = 0;
+        for (const [q, title, line] of cases) {
+          const [top] = await resolveReference(db, index, q);
+          assert.ok(top && top.bookTitle === title && top.targetLine === line, `"${q}" -> ${top && top.bookTitle}:${top && top.targetLine} (want ${title}:${line})`);
+          const r = rj.openBookState(st, { bookId: top.bookId, bookTitle: top.bookTitle }, { line: top.targetLine, highlight: true }, { nonce: ++n, tabId: `q${n}`, now: n }, 40);
+          assert.deepStrictEqual([r.pendingJump.line, r.pendingJump.nonce, r.tabs.find((t) => t.tabId === r.tabId).currentLineIndex], [line, n, line], q);
+          st = r;
+        }
+        assert.strictEqual(st.tabs.length, 3, 'one tab per book (re-used for every later jump into it)');
+      } finally {
+        db.close();
+      }
+    });
+  }
 }
 
 /**

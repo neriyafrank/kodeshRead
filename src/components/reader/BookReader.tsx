@@ -8,12 +8,17 @@
  *   typography-derived item-size estimate drives the draw distance instead.
  * - Jumps (Quick Jump / TOC / search) scroll inside the window when the target is
  *   loaded, otherwise the window is re-centred; the target row glows for 2s.
- * - Every jump request carries a fresh nonce (tabsStore.openBook), so tapping a search result for a book that is
- *   already open always lands on the new target: the request is consumed only by the FOCUSED reader (a copy kept
- *   underneath the search screen never swallows it), only once the window is loaded (a request arriving during
- *   the initial load is picked up when it finishes), it always wins over the saved scroll position, a search
- *   jump re-centres the window (a fresh list mounted at the target: no estimate drift), and in-window jumps are
- *   re-checked after layout and corrected if the row is not on screen.
+ * - Every jump request carries a fresh nonce (tabsStore.openBook / requestJump), so a Quick Jump / TOC tap / search
+ *   result for a book that is already open, or for the very same line after scrolling away, always lands on the new
+ *   target: the request is consumed only by the FOCUSED reader (a copy kept underneath the search screen never
+ *   swallows it), only once the window is loaded (a request arriving during the initial load is picked up when it
+ *   finishes), and it always wins over the saved scroll position. shared/readerJump.js decides the rest:
+ *   `planJump` scrolls inside the window only when the target can reach the reading line there (else the window is
+ *   re-centred on it; search jumps always re-centre), every jump / window load holds a monotonic token
+ *   (`createJumpController`: a superseded far load commits nothing, an old verification never scrolls back), each
+ *   landing is verified after layout and corrected by exact offset until the row's top is on the reading line, scroll
+ *   events of a settling jump never move the saved position, the landed line is saved at once (tab subtitle + TOC
+ *   highlight), and the refocus restore never runs over a pending or loading jump.
  * - Search jumps carry the searched terms: the matched words (niqqud / te'amim-aware, shared/search.js
  *   markTerms) glow warmly in the target paragraph and fade out smoothly after ~2.5 s.
  * - Prefetched windows (src/services/searchPrefetch.ts) open a search result without any query: the reader's
@@ -64,6 +69,7 @@ import { attachLinkCounts, fetchLinkCounts } from '../../../shared/commentary';
 import { lineHeightMultiplier, splitVerseMarker, verseGutterWidth } from '../../../shared/typography';
 import { formatCopy } from '../../../shared/copyFormat';
 import { markTerms } from '../../../shared/search';
+import { VERIFY_ATTEMPTS, createJumpController, isLanded, landingDelta, planJump } from '../../../shared/readerJump';
 import { parallelMember } from '../../../shared/parallelWorks';
 import type { ReaderWindow } from '../../../shared/prefetchCache';
 import type { LineDivider } from '../../../shared/torahParshiot';
@@ -84,15 +90,13 @@ import { ParagraphToolbar, useCopyMode, useCopyToast } from './CopyToolbar';
  * top padding) is the tab's current line; its offset is saved relative to it.
  */
 const ANCHOR = spacing.sm;
-/** Scroll events right after a programmatic jump are not user scrolling. */
+/** Scroll events right after a programmatic (non-jump) scroll are not user scrolling. */
 const JUMP_SETTLE_MS = 600;
 const HIGHLIGHT_MS = 2000;
 /** Searched words: full glow, then a smooth fade (stepped: nested text spans cannot use the native driver). */
 const TERM_GLOW_HOLD_MS = 1500;
 const TERM_GLOW_FADE_MS = 1000;
 const TERM_GLOW_STEPS = 10;
-/** In-window jumps: re-check that the target row is on screen this many times after layout. */
-const VERIFY_ATTEMPTS = 3;
 const SAVE_DEBOUNCE_MS = 300;
 const useNative = Platform.OS !== 'web';
 
@@ -192,6 +196,8 @@ function BookReaderImpl({ tab }: Props) {
     setWin(next);
   }, []);
   const loadingEdge = useRef({ forward: false, backward: false });
+  // Jump tokens (shared/readerJump.js): only the latest jump may commit a window, scroll, verify or highlight.
+  const [jumps] = useState(() => createJumpController());
   const epochRef = useRef(win ? win.epoch : 0);
 
   // --- typography -----------------------------------------------------------
@@ -225,6 +231,8 @@ function BookReaderImpl({ tab }: Props) {
 
   // --- scroll tracking ---------------------------------------------------------------
   const lastY = useRef(0);
+  /** Window epoch of the list that reported `lastY` (a freshly mounted list may not have scrolled yet). */
+  const lastYEpoch = useRef(-1);
   const settleUntil = useRef(0);
 
   // --- window loading -----------------------------------------------------------
@@ -232,88 +240,131 @@ function BookReaderImpl({ tab }: Props) {
   const loadRows = useCallback(
     async (from: number, to: number): Promise<ReaderRow[]> => {
       const [rows, counts] = await Promise.all([fetchRange(adapter, bookId, from, to), fetchLinkCounts(adapter, bookId, from, to)]);
+      // e2e: a slow device (window loads that overlap a newer jump).
+      const delay = (globalThis as { __KODESHREAD_READER_DELAY_MS__?: number }).__KODESHREAD_READER_DELAY_MS__;
+      if (delay) await new Promise((r) => setTimeout(r, delay));
       return attachLinkCounts(rows, counts);
     },
     [adapter, bookId],
   );
 
-  /** Re-centre the window on `target`, `lineOffset` px into that row at the reading line. */
+  /**
+   * After a jump: once laid out, the target row's top must sit on the reading line (`lineOffset` px into the row),
+   * re-aligned a bounded number of times (FlashList estimates, variable-height rows, a chunk merged above). Only the
+   * jump's own token may act: a newer jump or a user drag ends it. The landed line is then saved at once.
+   */
+  const verifyLanded = useCallback(
+    (token: number, line: number, lineOffset = 0, attempt = 0) => {
+      requestAnimationFrame(() =>
+        setTimeout(() => {
+          if (!jumps.verifying(token)) return;
+          // Covered meanwhile (a screen pushed on top): the refocus restore puts the landed target back on the reading line.
+          if (!focusedRef.current) return jumps.done(token);
+          const list = listRef.current;
+          const w = winRef.current;
+          const idx = w ? indexOfLine(w.rows, line) : -1;
+          const row = idx >= 0 && w ? w.rows[idx] : undefined;
+          if (!list || !w || !row || row.line_index !== line) return jumps.done(token);
+          const layout = list.getLayout(idx);
+          if (!layout || !listHeight.current) {
+            if (attempt >= VERIFY_ATTEMPTS) return jumps.done(token);
+            return verifyLanded(token, line, lineOffset, attempt + 1);
+          }
+          // The offset the list really reported (clamped at the content's end); FlashList's own record is the requested
+          // one, used only before the freshly mounted list sent a scroll event.
+          const scrollY = lastYEpoch.current === w.epoch ? lastY.current : list.getAbsoluteLastScrollOffset();
+          const delta = landingDelta({ rowY: layout.y, firstItemOffset: list.getFirstItemOffset(), scrollY, anchor: ANCHOR, lineOffset });
+          if (isLanded(delta) || attempt >= VERIFY_ATTEMPTS) {
+            jumps.done(token);
+            position.current = { currentLineIndex: row.line_index, tocPath: row.toc_path, lineOffset };
+            flush();
+            return;
+          }
+          // Exact correction from the measured layout. Not scrollToIndex: FlashList clamps it to the end of its items (the
+          // footer's room is ignored), so a target near the book's end could never reach the reading line through it.
+          jumps.extend(token);
+          list.scrollToOffset({ offset: Math.max(0, scrollY + delta), animated: false });
+          verifyLanded(token, line, lineOffset, attempt + 1);
+        }, 60),
+      );
+    },
+    [jumps, flush],
+  );
+
+  /**
+   * Re-centre the window on `target`, `lineOffset` px into that row at the reading line. Returns the landed line, or
+   * null when a newer jump superseded this one while its rows were loading (nothing is committed then).
+   */
   const loadAround = useCallback(
-    async (target: number, total: number, lineOffset: number) => {
+    async (token: number, target: number, total: number, lineOffset: number) => {
       // A prefetched window (search result) opens without a query; the reader extends it while scrolling.
       const hit = takePrefetched<ReaderRow>(adapter, generation, bookId, target);
       const range = hit ? hit.range : windowAround(target, total);
       const rows = hit ? hit.rows : await loadRows(range.from, range.to);
+      if (!jumps.isCurrent(token)) return null;
       let idx = indexOfLine(rows, target);
       if (idx < 0) idx = rows.length - 1;
       epochRef.current += 1;
       loadingEdge.current = { forward: false, backward: false };
       settleUntil.current = Date.now() + JUMP_SETTLE_MS;
       commitWin({ rows, range, epoch: epochRef.current, initialIndex: Math.max(0, idx), initialViewOffset: lineOffset - ANCHOR });
+      jumps.landed(token);
       const row = rows[idx];
       if (row) {
+        // Saved at once: the tab subtitle and the TOC highlight follow the jump immediately.
         position.current = { currentLineIndex: row.line_index, tocPath: row.toc_path, lineOffset };
-        scheduleSave();
-      }
+        flush();
+        verifyLanded(token, row.line_index, lineOffset);
+      } else jumps.done(token);
       return row?.line_index ?? target;
     },
-    [adapter, generation, bookId, loadRows, scheduleSave, commitWin],
+    [adapter, generation, bookId, loadRows, flush, commitWin, jumps, verifyLanded],
   );
-
-  /** After an in-window jump: once laid out, the target row must be on screen (FlashList estimates can drift). */
-  const verifyLanded = useCallback((line: number, attempt = 0) => {
-    requestAnimationFrame(() =>
-      setTimeout(() => {
-        const list = listRef.current;
-        const w = winRef.current;
-        if (!list || !w) return;
-        const idx = indexOfLine(w.rows, line);
-        const layout = idx >= 0 ? list.getLayout(idx) : undefined;
-        const height = listHeight.current;
-        if (idx < 0 || !height) return;
-        const top = layout ? layout.y + list.getFirstItemOffset() - lastY.current : NaN;
-        const onScreen = layout != null && top >= -2 && top < height - Math.min(48, layout.height);
-        if (onScreen || attempt >= VERIFY_ATTEMPTS) return;
-        settleUntil.current = Date.now() + JUMP_SETTLE_MS;
-        void Promise.resolve(list.scrollToIndex({ index: idx, animated: false, viewOffset: -ANCHOR })).then(() => verifyLanded(line, attempt + 1));
-      }, 60),
-    );
-  }, []);
 
   const jumpTo = useCallback(
     async (line: number, withHighlight: boolean, terms?: string[], end?: number, opts?: { recenter?: boolean; nonce?: number }) => {
       const total = totalLines;
       if (total == null) return;
-      const target = Math.min(Math.max(1, line), total);
-      const w = winRef.current;
-      const idx = w ? indexOfLine(w.rows, target) : -1;
+      // A new token: any older jump (a far load still in flight, a verification pass) can no longer act.
+      const token = jumps.begin();
       settleUntil.current = Date.now() + JUMP_SETTLE_MS;
-      let landed: number;
-      // Search results re-centre: a fresh list mounted at the target is exact on every platform.
-      if (!opts?.recenter && w && idx >= 0 && target >= w.range.from && target <= w.range.to && listRef.current) {
-        // Place the target on the reading line, just below the breadcrumb bar.
-        const row = w.rows[idx];
-        landed = row.line_index;
-        await listRef.current.scrollToIndex({ index: idx, animated: false, viewOffset: -ANCHOR });
-        // The final programmatic scroll does not always emit onScroll: record the position here.
-        position.current = { currentLineIndex: row.line_index, tocPath: row.toc_path, lineOffset: 0 };
-        scheduleSave();
-        verifyLanded(row.line_index);
-      } else {
-        landed = await loadAround(target, total, 0);
+      // An explicit jump: a pending save of the old reading position must never land after it.
+      if (saveTimer.current) clearTimeout(saveTimer.current);
+      const w = winRef.current;
+      // Search results re-centre (a fresh list mounted at the target is exact on every platform); in-window scrolls only
+      // when the target can reach the reading line there.
+      const plan = planJump({ line, total, rows: w?.rows, range: w?.range, recenter: !!opts?.recenter, listReady: !!listRef.current });
+      let landed: number | null;
+      try {
+        if (plan.kind === 'scroll' && w && listRef.current) {
+          const row = w.rows[plan.index];
+          landed = row.line_index;
+          // Place the target on the reading line, just below the tools bar.
+          // FlashList renders + measures the rows on the way; verification then aligns the row exactly.
+          await scrollSettled(listRef.current.scrollToIndex({ index: plan.index, animated: false, viewOffset: -ANCHOR }));
+          if (!jumps.landed(token)) return;
+          // The final programmatic scroll does not always emit onScroll: record the position here (saved at once).
+          position.current = { currentLineIndex: row.line_index, tocPath: row.toc_path, lineOffset: 0 };
+          flush();
+          verifyLanded(token, row.line_index);
+        } else {
+          landed = await loadAround(token, plan.target, total, 0);
+        }
+      } catch (e) {
+        jumps.done(token);
+        throw e;
       }
+      if (landed == null || !jumps.isCurrent(token)) return;
       if (withHighlight) setHighlight({ line: landed, end: end != null && end > landed ? end : undefined, nonce: opts?.nonce ?? Date.now(), terms });
     },
-    [totalLines, loadAround, scheduleSave, verifyLanded],
+    [totalLines, loadAround, flush, verifyLanded, jumps],
   );
 
   /** Runs one jump request (consumed first, so it runs exactly once). */
   const runJump = useCallback(
     (pj: JumpRequest) => {
       consumeJump(pj.nonce);
-      // Explicit jump: the saved scroll position of this tab must never override it.
-      if (saveTimer.current) clearTimeout(saveTimer.current);
-      void jumpTo(pj.line, pj.highlight, pj.terms, pj.highlightEnd, { recenter: !!pj.terms?.length, nonce: pj.nonce });
+      void jumpTo(pj.line, pj.highlight, pj.terms, pj.highlightEnd, { recenter: !!pj.terms?.length, nonce: pj.nonce }).catch((e) => console.error(e));
     },
     [consumeJump, jumpTo],
   );
@@ -325,12 +376,15 @@ function BookReaderImpl({ tab }: Props) {
     if (boot) {
       // Hydrated from the prefetch cache on the first render: no query at all.
       consumeJump(boot.pj.nonce);
+      const token = jumps.begin();
+      jumps.landed(token);
       const row = boot.hit.rows[Math.max(0, indexOfLine(boot.hit.rows, boot.pj.line))];
       settleUntil.current = Date.now() + JUMP_SETTLE_MS;
       if (row) {
         position.current = { currentLineIndex: row.line_index, tocPath: row.toc_path, lineOffset: 0 };
-        scheduleSave();
-      }
+        flush();
+        verifyLanded(token, row.line_index);
+      } else jumps.done(token);
       return;
     }
     (async () => {
@@ -344,13 +398,16 @@ function BookReaderImpl({ tab }: Props) {
         if (!book) throw new Error('הספר לא נמצא');
         setTotalLines(book.total_lines);
         const pj = useTabs.getState().pendingJump;
+        const token = jumps.begin();
         if (pj && pj.tabId === tabId && focusedRef.current) {
           consumeJump(pj.nonce);
-          const landed = await loadAround(pj.line, book.total_lines, 0);
-          if (alive && pj.highlight) setHighlight({ line: landed, end: pj.highlightEnd != null && pj.highlightEnd > landed ? pj.highlightEnd : undefined, nonce: pj.nonce, terms: pj.terms });
+          const landed = await loadAround(token, pj.line, book.total_lines, 0);
+          if (alive && landed != null && pj.highlight) setHighlight({ line: landed, end: pj.highlightEnd != null && pj.highlightEnd > landed ? pj.highlightEnd : undefined, nonce: pj.nonce, terms: pj.terms });
         } else {
+          // The saved position (preset to the target by a request this covered reader has not consumed yet: the request
+          // itself still runs once the reader is focused).
           const saved = useTabs.getState().tabs.find((t) => t.tabId === tabId);
-          await loadAround(saved?.currentLineIndex ?? 1, book.total_lines, saved?.lineOffset ?? 0);
+          await loadAround(token, saved?.currentLineIndex ?? 1, book.total_lines, saved?.lineOffset ?? 0);
         }
       } catch (e) {
         console.error(e);
@@ -380,32 +437,40 @@ function BookReaderImpl({ tab }: Props) {
     };
   }, [pendingJump, totalLines, ready, focused, runJump]);
 
-  // Covered by another screen (Search, Library ...): the reading position is frozen. On the web a hidden list's
-  // scroll offset can be reset, so when the reader is focused again (and no jump is waiting) the saved reading line is
-  // put back on the reading line instead of whatever the reset offset shows.
-  const coveredAt = useRef<{ currentLineIndex: number; lineOffset?: number } | null>(null);
+  // Covered by another screen (Search, Library ...): the reading position is frozen (scroll events are ignored). On the
+  // web a hidden list's scroll offset can be reset, so when the reader is focused again its reading position is put back
+  // on the reading line instead of whatever the reset offset shows. Never over a jump: not while one is pending for this
+  // tab (it runs instead) or still loading (it lands by itself); a jump that landed while covered already moved the
+  // position to its target (shared/readerJump.js shouldRestore).
+  const covered = useRef(false);
   useEffect(() => {
     if (!focused) {
-      coveredAt.current = { ...position.current };
+      covered.current = true;
       return;
     }
-    const saved = coveredAt.current;
-    coveredAt.current = null;
-    if (!saved || useTabs.getState().pendingJump?.tabId === tabId) return;
+    if (!covered.current) return;
+    covered.current = false;
+    const pendingHere = () => useTabs.getState().pendingJump?.tabId === tabId;
+    if (!jumps.shouldRestore({ pendingForTab: pendingHere() })) return;
+    // Taken now: scroll events of a reset hidden list may arrive before the next frame.
+    const saved = { ...position.current };
     requestAnimationFrame(() => {
       const list = listRef.current;
       const w = winRef.current;
-      if (!list || !w || !focusedRef.current) return;
+      // Re-checked one frame later: a request consumed in this frame (search result, Quick Jump) wins.
+      if (!list || !w || !focusedRef.current || !jumps.shouldRestore({ pendingForTab: pendingHere() })) return;
       const idx = indexOfLine(w.rows, saved.currentLineIndex);
-      if (idx < 0) return;
+      if (idx < 0 || w.rows[idx].line_index !== saved.currentLineIndex) return;
+      position.current = saved;
       const layout = list.getLayout(idx);
       const top = layout ? layout.y + list.getFirstItemOffset() - lastY.current : NaN;
       if (layout && Math.abs(top + (saved.lineOffset ?? 0) - ANCHOR) <= 4) return; // still where it was
       settleUntil.current = Date.now() + JUMP_SETTLE_MS;
-      position.current = { ...position.current, ...saved };
-      void list.scrollToIndex({ index: idx, animated: false, viewOffset: (saved.lineOffset ?? 0) - ANCHOR });
+      // Measured: an exact offset (also at the book's end, where scrollToIndex stops short); otherwise by index.
+      if (layout) list.scrollToOffset({ offset: Math.max(0, lastY.current + top + (saved.lineOffset ?? 0) - ANCHOR), animated: false });
+      else void list.scrollToIndex({ index: idx, animated: false, viewOffset: (saved.lineOffset ?? 0) - ANCHOR });
     });
-  }, [focused, tabId]);
+  }, [focused, tabId, jumps]);
 
   // The row glows for 2 seconds; searched words glow a little longer and fade out.
   useEffect(() => {
@@ -446,6 +511,9 @@ function BookReaderImpl({ tab }: Props) {
     if (!focusedRef.current) return;
     const y = e.nativeEvent.contentOffset.y;
     lastY.current = y;
+    lastYEpoch.current = winRef.current?.epoch ?? -1;
+    // The jump's own scroll (loading / being re-aligned): the jump records the landed line itself.
+    if (jumps.settling()) return;
 
     const list = listRef.current;
     const w = winRef.current;
@@ -596,7 +664,7 @@ function BookReaderImpl({ tab }: Props) {
   const stepTo = (row: ReaderRow | null) => {
     if (!row) return;
     setSelected({ line: row.line_index, tocPath: row.toc_path });
-    jumpTo(row.line_index, false);
+    void jumpTo(row.line_index, false).catch((e) => console.error(e));
   };
 
   // Stable list callbacks: FlashList gets the same functions on every reader re-render (scroll saves, highlight, drawer).
@@ -619,6 +687,22 @@ function BookReaderImpl({ tab }: Props) {
     ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [typo, highlight, selectedLine, onPressRow, onLongPressRow, dividers, copyMode.state],
+  );
+
+  // One stable footer element per state: a new element on every reader render (highlight, drawer, copy mode) let the list
+  // drop its height for a frame, and the browser clamped a jump at the book's end back above its target.
+  const atEnd = totalLines != null && win != null && win.range.to >= totalLines;
+  const endRoom = Math.round(Math.max(windowHeight * 0.6, listHeight.current || windowHeight));
+  const footer = useMemo(
+    () =>
+      atEnd ? (
+        // Extra room so even the book's last line can be scrolled up to the reading line (a TOC / Quick Jump target at the
+        // very end lands on the reading line like any other).
+        <Text style={[styles.end, { color: palette.textMuted, paddingBottom: endRoom }]}>— סוף הספר —</Text>
+      ) : (
+        <View style={styles.moreRoom} />
+      ),
+    [atEnd, endRoom, palette.textMuted],
   );
 
   return (
@@ -647,16 +731,10 @@ function BookReaderImpl({ tab }: Props) {
           onStartReached={() => extend('backward')}
           onStartReachedThreshold={1.5}
           onScroll={onScroll}
+          onScrollBeginDrag={jumps.userScroll}
           scrollEventThrottle={16}
           ListHeaderComponent={LIST_HEADER}
-          ListFooterComponent={
-            totalLines != null && win.range.to >= totalLines ? (
-              // Extra room so the last lines can still be scrolled up to the reading line.
-              <Text style={[styles.end, { color: palette.textMuted, paddingBottom: Math.round(windowHeight * 0.6) }]}>— סוף הספר —</Text>
-            ) : (
-              <View style={{ height: 120 }} />
-            )
-          }
+          ListFooterComponent={footer}
           contentContainerStyle={styles.content}
           testID="reader-list"
         />
@@ -710,6 +788,13 @@ function BookReaderImpl({ tab }: Props) {
 }
 
 const keyOfRow = (r: ReaderRow) => String(r.line_index);
+/**
+ * FlashList's scrollToIndex runs in steps (a render each) and resolves ~200 ms after its final scroll; waiting for it
+ * keeps that final scroll from landing over the exact correction. Bounded: a list that stops rendering never hangs a jump.
+ */
+const SCROLL_WAIT_MS = 700;
+const scrollSettled = (p: Promise<void> | void) =>
+  Promise.race([Promise.resolve(p).catch(() => undefined), new Promise<void>((r) => setTimeout(r, SCROLL_WAIT_MS))]);
 const LIST_HEADER = <View style={{ height: spacing.sm }} />;
 
 interface RowProps {
@@ -948,4 +1033,5 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   end: { textAlign: 'center', paddingVertical: spacing.xl * 2, fontSize: 14 },
+  moreRoom: { height: 120 },
 });

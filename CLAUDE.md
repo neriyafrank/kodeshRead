@@ -448,6 +448,18 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > `icon.png`, `play-store-icon-512.png`, `adaptive-icon(-monochrome).png` (66% safe circle), `splash-icon.png`
 > (`expo-splash-screen`, navy `#16263B` = adaptive background), `favicon.png`. Self-tested (`app identity:`).
 
+> **Exact reader jumps (Quick Jump / TOC / daily study / search / links, no schema change):** `shared/readerJump.js` is the model.
+> `openBookState` / `requestJumpState` (used by `tabsStore.openBook` / `requestJump`): a fresh nonce per request (the same book, the
+> same line again = a new request) and an existing tab's saved line preset to the target. `planJump`: in-window scroll only with
+> `JUMP_ROOM_BELOW` (40) rows after the target (or the window ends the book), else re-centre. `createJumpController` (one per
+> `BookReader`): monotonic tokens (only the latest may commit a window / scroll / verify / highlight), `settling()` (scroll events
+> never move the saved position meanwhile), `userScroll()` (a drag ends verification), `shouldRestore` (refocus restore never over a
+> pending / loading jump; it restores the position held at refocus). Landing = the row's top on the reading line (`isLanded`, 3 px),
+> corrected by `scrollToOffset` (FlashList's `scrollToIndex` is clamped to the end of its items, ignoring the footer) for up to
+> `VERIFY_ATTEMPTS`; the scrollToIndex promise is bounded (`scrollSettled`); the end footer gives the last line a full viewport; the
+> landed line is flushed at once. e2e hook `__KODESHREAD_READER_DELAY_MS__` (slow window loads). Self-tested (`reader jumps:`, incl. a
+> simulated reader replaying the races), `e2e:reader` (`jumps:` steps).
+
 ### Key Architectural Decision: Pre-Built Bundled SQLite Database
 - The entire library is **bundled inside the APK** (zero runtime file importing needed on the device).
 - A build-time Node.js ingestion script (`scripts/build-db.js`) runs on the developer's PC before building the app. It parses Otzaria folders, `.txt` files (with HTML heading tags), and commentary links into a single pre-indexed SQLite database (`assets/db/library.db`) with **SQLite FTS5**, book acronyms/aliases, and clean TOC reference keys.

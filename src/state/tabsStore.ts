@@ -3,13 +3,15 @@
  * position ({ tabId, bookId, bookTitle, currentLineIndex, tocPath } plus the pixel
  * offset into that line), persisted to AsyncStorage.
  *
- * Jump requests (Quick Jump, TOC taps, re-opening a book) are transient and not
- * persisted: the active BookReader consumes them.
+ * Jump requests (Quick Jump, TOC taps, daily study, search results, re-opening a book) are transient and not
+ * persisted: the FOCUSED BookReader of the tab consumes them. Each carries a fresh nonce and presets the tab's saved
+ * line to the target (shared/readerJump.js openBookState / requestJumpState).
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 
+import { openBookState, requestJumpState } from '../../shared/readerJump';
 import { useHistory } from './historyStore';
 
 export interface ReaderTab {
@@ -77,34 +79,13 @@ export const useTabs = create<TabsState>()(
       pendingJump: null,
 
       openBook: ({ bookId, bookTitle }, opts = {}) => {
-        const { tabs } = get();
-        const line = Math.max(1, opts.line ?? 1);
-        const existing = opts.newTab ? undefined : tabs.find((t) => t.bookId === bookId);
-        // Opening a book from the tree without a target restores where you left off.
-        const keepPosition = existing && opts.line == null;
-        const tabId = existing?.tabId ?? newTabId();
-        const now = Date.now();
-        let next = existing ? tabs.map((t) => (t.tabId === tabId ? { ...t, lastUsed: now } : t)) : tabs;
-        if (!existing) {
-          next = [...tabs, { tabId, bookId, bookTitle, currentLineIndex: line, tocPath: null, lineOffset: 0, lastUsed: now }];
-          if (next.length > MAX_TABS) {
-            // Drop the least recently used inactive tab.
-            const active = get().activeTabId;
-            const candidates = next.filter((t) => t.tabId !== active && t.tabId !== tabId);
-            const drop = candidates.reduce<ReaderTab | undefined>((a, t) => (!a || (t.lastUsed ?? 0) < (a.lastUsed ?? 0) ? t : a), undefined);
-            next = next.filter((t) => t !== drop);
-          }
-        }
-        set({
-          tabs: next,
-          activeTabId: tabId,
-          pendingJump: keepPosition
-            ? null
-            : { tabId, line, highlight: !!opts.highlight, highlightEnd: opts.highlightEnd, terms: opts.terms?.length ? opts.terms : undefined, nonce: ++nonce },
-        });
+        // Every request gets a fresh nonce (the same book / the same line again is still a new jump); an existing tab's
+        // saved line is preset to the target (shared/readerJump.js).
+        const next = openBookState(get(), { bookId, bookTitle }, opts, { nonce: ++nonce, tabId: newTabId(), now: Date.now() }, MAX_TABS);
+        set({ tabs: next.tabs, activeTabId: next.activeTabId, pendingJump: next.pendingJump });
         // `היסטוריה` holds closed tabs only: a book that is open again leaves it.
         useHistory.getState().forget(bookId);
-        return tabId;
+        return next.tabId;
       },
 
       activate: (tabId) => {
@@ -159,7 +140,7 @@ export const useTabs = create<TabsState>()(
           return { tabs, activeTabId, pendingJump };
         }),
 
-      requestJump: (tabId, line, highlight = true) => set({ pendingJump: { tabId, line, highlight, nonce: ++nonce } }),
+      requestJump: (tabId, line, highlight = true) => set((s) => requestJumpState(s, tabId, line, highlight, ++nonce)),
 
       consumeJump: (n) => set((s) => (s.pendingJump?.nonce === n ? { pendingJump: null } : s)),
 
