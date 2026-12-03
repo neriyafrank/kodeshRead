@@ -1,9 +1,10 @@
 import { useFonts } from 'expo-font';
 import { Stack } from 'expo-router';
+import { NavigationBar } from 'expo-navigation-bar';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Platform, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 
 import { LibraryProvider } from '../db/LibraryContext';
 import { CloudDownloadLifecycle, IngestionLifecycle } from '../services/ingestionLifecycle';
@@ -64,8 +65,12 @@ export default function RootLayout() {
 
   return (
     <SafeAreaProvider>
-      <View style={[styles.root, { backgroundColor: theme.background }]}>
+      {/* Edge-to-edge: the bottom inset (3-button bar / gesture handle) is reserved HERE, once, in the theme colour,
+          so no screen draws behind the system buttons; screens never add insets.bottom again (shared/systemBars.js).
+          Overlay Modals are their own windows and pad themselves. */}
+      <SafeAreaView edges={['bottom']} style={[styles.root, { backgroundColor: theme.background }]} testID="root-safe-bottom">
         <StatusBar style={theme.statusBar} />
+        <NavigationBar style={theme.navigationBar} />
         {ready ? (
           <LibraryProvider fallback={(error) => <BootScreen error={error} />}>
             <IngestionLifecycle />
@@ -87,7 +92,7 @@ export default function RootLayout() {
         ) : (
           <BootScreen error={null} />
         )}
-      </View>
+      </SafeAreaView>
     </SafeAreaProvider>
   );
 }

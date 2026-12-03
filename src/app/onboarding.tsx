@@ -71,7 +71,7 @@ export default function OnboardingScreen() {
   }, [setSeen, nav]);
 
   return (
-    <View style={[s.screen, { paddingTop: insets.top, paddingBottom: insets.bottom }]} testID="onboarding-screen">
+    <View style={[s.screen, { paddingTop: insets.top } /* bottom inset: root layout */]} testID="onboarding-screen">
       <Stack.Screen options={{ headerShown: false, gestureEnabled: false }} />
       <View style={s.topBar}>
         {index < LAST ? (

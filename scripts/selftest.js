@@ -9296,6 +9296,54 @@ async function navHistoryTests() {
     assert.ok(home.includes('<Text style={s.tabsBtnText}>הגדרות</Text>') && home.includes('accessibilityLabel="הגדרות"') && home.includes("nav.open('/library-manager')"), 'Home settings button: label + a11y הגדרות, same route');
     assert.ok(!src('src/app/reader.tsx').includes('/about'), 'the reader stays distraction free');
   });
+  await check('system bars: Light / Sepia -> dark status + navigation buttons, Dark -> light buttons; palettes follow it', () => {
+    const { systemBarStyles } = require('../shared/systemBars');
+    for (const t of ['light', 'sepia']) assert.deepStrictEqual(systemBarStyles(t), { statusBar: 'dark', navigationBar: 'dark', lightNavigationBar: true }, t);
+    assert.deepStrictEqual(systemBarStyles('dark'), { statusBar: 'light', navigationBar: 'light', lightNavigationBar: false });
+    assert.strictEqual(systemBarStyles('nope').navigationBar, 'dark', 'unknown theme = Light fallback (never white buttons on cream)');
+    const theme = fs.readFileSync(path.join(ROOT, 'src/theme.ts'), 'utf8');
+    for (const t of ['light', 'sepia', 'dark']) assert.ok(theme.includes(`name: '${t}',\n    ...bars('${t}'),`), `${t} palette takes its bars from systemBarStyles`);
+    assert.ok(!/statusBar: '(dark|light)',/.test(theme), 'no hand-written bar style left in a palette');
+  });
+  await check('system bars: expo-navigation-bar wired (no contrast scrim, dark buttons from the first frame, live theme style in the root)', () => {
+    const src = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+    const { expo } = JSON.parse(src('app.json'));
+    const nb = expo.plugins.find((p) => Array.isArray(p) && p[0] === 'expo-navigation-bar');
+    assert.ok(nb, 'expo-navigation-bar config plugin');
+    assert.strictEqual(nb[1].enforceContrast, false, 'transparent bar: the app paints the inset area itself (no grey scrim)');
+    assert.strictEqual(nb[1].style, 'dark', 'windowLightNavigationBar = dark buttons before JS runs (Light default)');
+    assert.ok(expo.plugins.includes('expo-status-bar'));
+    assert.ok(JSON.parse(src('package.json')).dependencies['expo-navigation-bar'], 'dependency');
+    assert.strictEqual(expo.android.versionCode, 2, 'versionCode unchanged');
+    const layout = src('src/app/_layout.tsx');
+    assert.ok(layout.includes("from 'expo-navigation-bar'") && layout.includes('<NavigationBar style={theme.navigationBar} />'), 'navigation buttons follow the theme');
+    assert.ok(layout.includes('<StatusBar style={theme.statusBar} />'), 'status bar follows the theme');
+  });
+  await check('bottom inset: reserved once by the root (theme background), never again by a screen; Modal overlays pad their own window', () => {
+    const { bottomInsetPadding } = require('../shared/systemBars');
+    assert.strictEqual(bottomInsetPadding('root', 48), 48, '3-button bar');
+    assert.strictEqual(bottomInsetPadding('root', 0), 0, 'no inset (web / older Android with an opaque bar)');
+    assert.strictEqual(bottomInsetPadding('screen', 48, 24), 24, 'a screen keeps only its own spacing (no double padding)');
+    assert.strictEqual(bottomInsetPadding('modal', 34, 12), 46, 'a bottom sheet window pads the inset + its spacing');
+    assert.strictEqual(bottomInsetPadding('root', -3), 0);
+    const src = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+    const layout = src('src/app/_layout.tsx');
+    assert.ok(/<SafeAreaView edges=\{\['bottom'\]\} style=\{\[styles\.root, \{ backgroundColor: theme\.background \}\]\}/.test(layout), 'root reserves the bottom inset in the theme colour');
+    assert.ok(layout.indexOf('<SafeAreaView') < layout.indexOf('<Stack') && layout.indexOf('</SafeAreaView>') > layout.indexOf('</Stack>'), 'every Stack screen (incl. the library-manager modal presentation) is inside it');
+    // No screen / component inside the Stack adds insets.bottom again.
+    const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : /\.tsx?$/.test(e.name) ? [path.join(dir, e.name)] : []));
+    const offenders = walk(path.join(ROOT, 'src'))
+      .filter((f) => !f.endsWith(path.join('components', 'Overlay.tsx')))
+      .filter((f) => /insets\.bottom|edges=\{\[[^\]]*'bottom'/.test(fs.readFileSync(f, 'utf8')) && !f.endsWith(path.join('app', '_layout.tsx')));
+    assert.deepStrictEqual(offenders.map((f) => path.relative(ROOT, f)), [], 'double bottom padding');
+    // Every RN Modal lives in Overlay.tsx, drawn under the bars, and pads insets.bottom.
+    const modalUsers = walk(path.join(ROOT, 'src')).filter((f) => /<Modal\b/.test(fs.readFileSync(f, 'utf8')));
+    assert.deepStrictEqual(modalUsers.map((f) => path.relative(ROOT, f)), [path.join('src', 'components', 'Overlay.tsx')]);
+    const overlay = src('src/components/Overlay.tsx');
+    assert.strictEqual((overlay.match(/<Modal [^>]*statusBarTranslucent navigationBarTranslucent>/g) || []).length, 2, 'BottomSheet + SideDrawer windows are edge-to-edge');
+    assert.ok(overlay.includes('paddingBottom: insets.bottom + 12'), 'BottomSheet (Aa, tabs, scope) clears the buttons');
+    assert.ok(overlay.includes('paddingTop: insets.top, paddingBottom: insets.bottom'), 'SideDrawer (TOC) clears both bars');
+  });
   await check('app identity: קרן זוית name, Play package / bundle id / scheme / slug, icon set wired in app.json', () => {
     const src = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
     const { ABOUT } = require('../shared/about');

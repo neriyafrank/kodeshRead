@@ -5,6 +5,7 @@
  */
 import { useMemo } from 'react';
 
+import { systemBarStyles } from '../shared/systemBars';
 import { useSettings, type ThemeName } from './state/settingsStore';
 
 export interface Palette {
@@ -27,12 +28,21 @@ export interface Palette {
   verseNumber: string;
   danger: string;
   backdrop: string;
+  /** Status bar icons ('dark' = dark icons for a light background). */
   statusBar: 'dark' | 'light';
+  /** Android 3-button navigation bar buttons, same rule as the status bar (shared/systemBars.js). */
+  navigationBar: 'dark' | 'light';
+}
+
+function bars(theme: ThemeName): Pick<Palette, 'statusBar' | 'navigationBar'> {
+  const { statusBar, navigationBar } = systemBarStyles(theme);
+  return { statusBar, navigationBar };
 }
 
 export const palettes: Record<ThemeName, Palette> = {
   light: {
     name: 'light',
+    ...bars('light'),
     background: '#FBF8F1',
     surface: '#FFFFFF',
     surfaceMuted: '#F3EEE2',
@@ -47,10 +57,10 @@ export const palettes: Record<ThemeName, Palette> = {
     verseNumber: '#9A8F7E',
     danger: '#A3361F',
     backdrop: 'rgba(20, 14, 4, 0.38)',
-    statusBar: 'dark',
   },
   sepia: {
     name: 'sepia',
+    ...bars('sepia'),
     background: '#F3E9D2',
     surface: '#F8F0DD',
     surfaceMuted: '#EADDBE',
@@ -65,10 +75,10 @@ export const palettes: Record<ThemeName, Palette> = {
     verseNumber: '#9A8462',
     danger: '#9C3317',
     backdrop: 'rgba(40, 24, 6, 0.4)',
-    statusBar: 'dark',
   },
   dark: {
     name: 'dark',
+    ...bars('dark'),
     background: '#212121',
     surface: '#2A2A2A',
     surfaceMuted: '#303030',
@@ -83,7 +93,6 @@ export const palettes: Record<ThemeName, Palette> = {
     verseNumber: '#8C8A86',
     danger: '#F08A6E',
     backdrop: 'rgba(0, 0, 0, 0.55)',
-    statusBar: 'light',
   },
 };
 

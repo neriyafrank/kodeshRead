@@ -7,7 +7,6 @@ import Constants from 'expo-constants';
 import { Stack } from 'expo-router';
 import type { ReactNode } from 'react';
 import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ABOUT } from '../../shared/about';
 import { HomeBackButton } from '../components/HomeBackButton';
@@ -21,11 +20,10 @@ const ltr = (text: string) => `⁦${text}⁩`;
 export default function AboutScreen() {
   const nav = useAppNav();
   const s = useThemedStyles(createStyles);
-  const insets = useSafeAreaInsets();
   const version = Constants.expoConfig?.version ?? '—';
 
   return (
-    <ScrollView style={s.screen} contentContainerStyle={[s.content, { paddingBottom: spacing.xl + insets.bottom }]} testID="about-screen">
+    <ScrollView style={s.screen} contentContainerStyle={[s.content, { paddingBottom: spacing.xl }]} /* bottom inset: root layout */ testID="about-screen">
       <Stack.Screen options={{ title: 'אודות', headerBackVisible: false, headerLeft: () => <HomeBackButton onPress={nav.back} /> }} />
 
       <Section title="על האפליקציה" testID="about-app">

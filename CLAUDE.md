@@ -485,6 +485,13 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > Self-tested (`rambam navigation:`: Otzaria-format fixture with intro nodes, multi-paragraph halachot, a sub-heading, `(א)` / `א.` /
 > `<h3>הלכה א</h3>`, ספר המצוות, כסף משנה, פירוש המשנה lookalikes; Quick Jump, daily study 2026-12-02 / cross-book / הקדמה, TOC, commentary).
 
+> **System bars & bottom inset (Android edge-to-edge, 3-button navigation):** `shared/systemBars.js` `systemBarStyles(theme)` = Light /
+> Sepia -> dark status + navigation buttons, Dark -> light (`theme.ts` palettes spread `bars(name)`). `expo-navigation-bar` plugin
+> (`enforceContrast: false`, `style: 'dark'` = `windowLightNavigationBar` from the first frame) + `<NavigationBar style={theme.navigationBar} />`
+> next to `<StatusBar>` in `_layout.tsx` (`expo-status-bar` never touched the navigation buttons: they stayed white on cream). The root
+> reserves the bottom inset ONCE (`SafeAreaView edges={['bottom']}`, theme background, around the Stack): screens never add `insets.bottom`;
+> only `Overlay.tsx` Modals (own windows, `navigationBarTranslucent`) pad it. Self-tested (`system bars:` / `bottom inset:` incl. source guards).
+
 ### Key Architectural Decision: Pre-Built Bundled SQLite Database
 - The entire library is **bundled inside the APK** (zero runtime file importing needed on the device).
 - A build-time Node.js ingestion script (`scripts/build-db.js`) runs on the developer's PC before building the app. It parses Otzaria folders, `.txt` files (with HTML heading tags), and commentary links into a single pre-indexed SQLite database (`assets/db/library.db`) with **SQLite FTS5**, book acronyms/aliases, and clean TOC reference keys.
