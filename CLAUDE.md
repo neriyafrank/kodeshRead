@@ -73,7 +73,13 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 >
 > **Commentator dropdown (replaces the chip strip and the `סנכרון` toggle, no schema change):** the drawer ALWAYS follows the reading
 > line while the user scrolls (`BookReader` `followRef = drawer open`; the app's own scroll, a tapped paragraph revealed above the drawer,
-> is skipped through `settleUntil`); `settingsStore.commentaryFollow` is gone. Where `סנכרון` was, the title bar has the trigger
+> is skipped through `settleUntil`); `settingsStore.commentaryFollow` is gone. Sync trigger = `shared/readerSync.js` `syncRowIndex`: the
+> synced row is the first non-heading row whose LAST text line is fully visible under the viewport's top edge, i.e.
+> `viewTop <= rowTop + rowHeight - ROW_PADDING_Y (6) - lineHeight + SYNC_CLIP_EPSILON_PX (3)` with `lineHeight = textLineHeightPx(Aa font
+> size, effective leading)` (the rows use the same function + padding); clipping that line hands over to the next paragraph, scrolling back
+> restores it. `trackSync` runs on every scroll event from FlashList's measured layouts, records the synced line in a ref and calls
+> `followReadingLine` only when it changes (silently during a jump's settle / a tap's reveal). Rows expose `aria-selected`. Self-tested
+> (`auto-sync:`), `e2e:commentary` (edge set to half of verse ב's last line -> ג, back -> ב, 1-line ג -> ד). Where `סנכרון` was, the title bar has the trigger
 > `CommentatorPicker.tsx` (`commentary-picker-trigger`): `הכל ▾` / `רש"י ▾` / `רש"י +2 ▾` (`commentaryRank.selectionLabel`: first selected
 > name in rank order + the count of the others, the `+N` in an LTR isolate; names remembered at pick time in `commentaryStore.names` name a
 > selection absent from the paragraph). It opens `Overlay.tsx` `Popover` (own Modal window: never clipped by the drawer on Android / web;

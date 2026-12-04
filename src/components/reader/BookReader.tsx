@@ -70,6 +70,7 @@ import { lineHeightMultiplier, splitVerseMarker, verseGutterWidth } from '../../
 import { formatCopy } from '../../../shared/copyFormat';
 import { markTerms } from '../../../shared/search';
 import { VERIFY_ATTEMPTS, createJumpController, isLanded, landingDelta, planJump } from '../../../shared/readerJump';
+import { ROW_PADDING_Y, syncRowIndex, textLineHeightPx } from '../../../shared/readerSync';
 import { parallelMember } from '../../../shared/parallelWorks';
 import type { ReaderWindow } from '../../../shared/prefetchCache';
 import type { LineDivider } from '../../../shared/torahParshiot';
@@ -511,12 +512,17 @@ function BookReaderImpl({ tab }: Props) {
     const y = e.nativeEvent.contentOffset.y;
     lastY.current = y;
     lastYEpoch.current = winRef.current?.epoch ?? -1;
-    // The jump's own scroll (loading / being re-aligned): the jump records the landed line itself.
-    if (jumps.settling()) return;
+    // The jump's own scroll (loading / being re-aligned): the jump records the landed line itself, and the landed row
+    // becomes the synced row without moving the drawer.
+    if (jumps.settling()) return void trackSync(y, false);
 
     const list = listRef.current;
     const w = winRef.current;
     if (!list || !w || !w.rows.length) return;
+    // Auto-sync (always on while the drawer is open): the first paragraph whose last line is still whole under the top
+    // edge. Not during the app's own scroll (a tapped paragraph revealed above the drawer): only the user's scrolling
+    // moves it.
+    trackSync(y, followRef.current && Date.now() >= settleUntil.current);
     // Row under the reading line (content coordinates, excluding the list header). A couple of
     // px of tolerance so a row placed exactly on the line by a jump counts as the current one.
     const lineY = y - list.getFirstItemOffset() + ANCHOR;
@@ -528,10 +534,6 @@ function BookReaderImpl({ tab }: Props) {
     if (!row || !layout) return;
     const lineOffset = Math.max(0, Math.round(lineY - layout.y));
     const prev = position.current;
-    if (prev.currentLineIndex !== row.line_index) {
-      // Not during the app's own scroll (a tapped paragraph revealed above the drawer): only the user's scrolling moves it.
-      if (followRef.current && Date.now() >= settleUntil.current) followReadingLine(w.rows, i);
-    }
     if (prev.currentLineIndex !== row.line_index || prev.lineOffset !== lineOffset) {
       position.current = { currentLineIndex: row.line_index, tocPath: row.toc_path, lineOffset };
       scheduleSave();
@@ -569,7 +571,35 @@ function BookReaderImpl({ tab }: Props) {
   const followRef = useRef(false);
   followRef.current = selectedLine != null;
 
-  /** Drawer open: show the first paragraph with links at/after the reading line (a few rows ahead). */
+  /**
+   * Synced paragraph (shared/readerSync.js): the first content row whose LAST line is still fully visible below the
+   * viewport's top edge (clipping that line hands over to the next paragraph; scrolling back restores it). Computed
+   * from FlashList's measured layouts on every scroll event (a few rows walked, no React state); the drawer is moved
+   * only when the synced line actually changes and `dispatch` is set (otherwise it is just recorded, so a jump's or a
+   * tap's own scroll never moves the drawer later either).
+   */
+  const syncLineRef = useRef<number | null>(null);
+  const trackSync = (y: number, dispatch: boolean) => {
+    const list = listRef.current;
+    const w = winRef.current;
+    if (!list || !w || !w.rows.length) return;
+    const rows = w.rows;
+    const t = typoRef.current;
+    const idx = syncRowIndex({
+      viewTop: y - list.getFirstItemOffset(),
+      start: Math.max(0, list.getFirstVisibleIndex()),
+      count: rows.length,
+      layoutOf: (i) => list.getLayout(i),
+      lineHeight: textLineHeightPx(t.fontSize, t.lineHeight),
+      paddingBottom: ROW_PADDING_Y,
+      isContent: (i) => !rows[i].is_heading,
+    });
+    if (idx < 0 || rows[idx].line_index === syncLineRef.current) return;
+    syncLineRef.current = rows[idx].line_index;
+    if (dispatch) followReadingLine(rows, idx);
+  };
+
+  /** Drawer open: show the first paragraph with links at/after the synced row (a few rows ahead). */
   const followReadingLine = useCallback((rows: ReaderRow[], from: number) => {
     for (let j = from; j < Math.min(rows.length, from + 6); j++) {
       const r = rows[j];
@@ -921,7 +951,8 @@ const ParagraphView = memo(function ParagraphView({ row, typo, selected, onPress
   }
 
   const links = row.link_count;
-  const lineHeightPx = Math.ceil(size * typo.lineHeight);
+  // Same rounding as the auto-sync threshold (shared/readerSync.js textLineHeightPx).
+  const lineHeightPx = textLineHeightPx(size, typo.lineHeight);
   const text = (
     <RichText
       html={html}
@@ -950,6 +981,8 @@ const ParagraphView = memo(function ParagraphView({ row, typo, selected, onPress
       delayLongPress={450}
       style={[styles.row, selected && { backgroundColor: c.selection }, marked && { backgroundColor: c.accentSoft }]}
       accessibilityHint={links ? `${links} מפרשים` : undefined}
+      accessibilityState={selected ? { selected: true } : undefined}
+      aria-selected={selected || undefined}
       testID={`para-${row.line_index}`}
     >
       {glowing ? <View pointerEvents="none" style={styles.probe} testID={`term-glow-${row.line_index}`} /> : null}
@@ -1003,7 +1036,8 @@ const styles = StyleSheet.create({
   noSelect: { userSelect: 'none' } as ViewStyle,
   content: { paddingHorizontal: spacing.md },
   copyBar: { position: 'absolute', top: spacing.xs, start: spacing.sm, end: spacing.sm, zIndex: 30 },
-  row: { paddingVertical: 6, paddingHorizontal: spacing.sm },
+  // ROW_PADDING_Y: the auto-sync threshold subtracts it from the row's bottom to find the last line (shared/readerSync.js).
+  row: { paddingVertical: ROW_PADDING_Y, paddingHorizontal: spacing.sm },
   glow: { position: 'absolute', top: 0, bottom: 0, start: 0, end: 0, borderRadius: 6 },
   // Zero-size marker (e2e: the searched words of this row are glowing).
   probe: { position: 'absolute', width: 0, height: 0 },

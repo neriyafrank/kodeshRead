@@ -813,6 +813,68 @@ try {
     await shot('6b-dropdown-after-steps');
     step('dropdown entries follow the paragraph on every ‹ › step (8 -> 7 -> 8), card list back at the top');
 
+    // --- auto-sync trigger (shared/readerSync.js): a paragraph's LAST line clipped at the top edge hands over ---------
+    // בראשית א: verse ב = 2 lines, verse ג = 1 line (400px wide). The reader is scrolled by hand to exact offsets: the
+    // drawer must move while the previous verse is still PARTLY on screen, and come back when its last line is whole.
+    await page.evaluate(() => localStorage.removeItem('kodeshread.commentary'));
+    await openBereshit();
+    await tid('para-4').last().click();
+    await page.waitForTimeout(900); // past the tap's own settle window (its reveal scroll never moves the drawer)
+    const readerScroller = `(() => { const l = [...document.querySelectorAll('[data-testid="reader-list"]')]; return l[l.length - 1]; })()`;
+    const lineGeo = (n) =>
+      page.evaluate(([sc, n]) => {
+        const list = eval(sc);
+        const tx = list.querySelector(`[data-testid="verse-text-${n}"]`);
+        const row = list.querySelector(`[data-testid="para-${n}"]`);
+        const lh = parseFloat(getComputedStyle(tx).lineHeight);
+        const r = tx.getBoundingClientRect();
+        return { viewTop: list.getBoundingClientRect().top, lh, lines: Math.round(r.height / lh), firstLineTop: r.top, lastLineTop: r.bottom - lh, lastLineBottom: r.bottom, rowBottom: row.getBoundingClientRect().bottom };
+      }, [readerScroller, n]);
+    /** Scrolls the reader so its top edge is at viewport y `y` (a real scroll event, like a finger drag). */
+    const topEdgeTo = (y) => page.evaluate(([sc, y]) => { const list = eval(sc); list.scrollTop += y - list.getBoundingClientRect().top; }, [readerScroller, y]);
+    const syncedRows = () => page.evaluate((sc) => [...eval(sc).querySelectorAll('[data-testid^="para-"][aria-selected="true"]')].map((e) => e.dataset.testid), readerScroller);
+    const syncedIs = async (id, msg) => {
+      await page.waitForFunction(([sc, id]) => { const s = [...eval(sc).querySelectorAll('[data-testid^="para-"][aria-selected="true"]')]; return s.length === 1 && s[0].dataset.testid === id; }, [readerScroller, id], { timeout: 4000 }).catch(() => undefined);
+      assert.deepStrictEqual(await syncedRows(), [id], msg);
+    };
+    const stays = async (id, msg) => {
+      await page.waitForTimeout(500);
+      assert.deepStrictEqual(await syncedRows(), [id], msg);
+    };
+    await syncedIs('para-4', 'tapped verse ב');
+    const v2 = await lineGeo(4);
+    assert.ok(v2.lines >= 2, `verse ב wraps (${v2.lines} lines of ${v2.lh}px)`);
+    // 1. Lines 1..N-1 of verse ב scrolled off, the edge exactly on top of its last line (still whole): verse ב stays.
+    await topEdgeTo(v2.lastLineTop);
+    const v2b = await lineGeo(4);
+    assert.ok(v2b.firstLineTop + (v2.lines - 1) * v2.lh <= v2b.viewTop + 1, `line 1 is off screen (${v2b.firstLineTop} / ${v2b.viewTop})`);
+    await stays('para-4', 'lines 1..N-1 clipped: still verse ב');
+    // 2. The edge cuts the LAST line in half (verse ב still partly on screen): verse ג already.
+    let gv = await lineGeo(4);
+    await topEdgeTo(gv.lastLineTop + gv.lh / 2);
+    gv = await lineGeo(4);
+    assert.ok(gv.lastLineBottom > gv.viewTop + 5 && gv.rowBottom > gv.viewTop, `verse ב still partly visible (last line bottom ${gv.lastLineBottom} under the edge ${gv.viewTop})`);
+    assert.ok(gv.lastLineTop < gv.viewTop - 3, 'and its last line is clipped');
+    await syncedIs('para-5', 'last line of verse ב clipped -> the drawer is on verse ג');
+    assert.strictEqual(await tid('commentary-pane').count(), 1, 'drawer open');
+    await shot('14-sync-last-line-clipped');
+    // 3. Back up until the last line is whole again (1px under the edge): verse ב again.
+    gv = await lineGeo(4);
+    await topEdgeTo(gv.lastLineTop - 1);
+    await syncedIs('para-4', 'last line of verse ב whole again -> back to verse ב');
+    // 4. Single-line verse ג: on the edge it stays; its line starting to be clipped -> verse ד.
+    let v3 = await lineGeo(5);
+    assert.strictEqual(v3.lines, 1, 'verse ג is one line');
+    await topEdgeTo(v3.firstLineTop);
+    await syncedIs('para-5', 'verse ג line exactly at the top edge: verse ג');
+    await stays('para-5', 'and it stays there');
+    v3 = await lineGeo(5);
+    await topEdgeTo(v3.firstLineTop + v3.lh / 2);
+    v3 = await lineGeo(5);
+    assert.ok(v3.lastLineBottom > v3.viewTop, 'verse ג still half visible');
+    await syncedIs('para-6', 'verse ג line half clipped -> verse ד');
+    step(`auto-sync switches as soon as the last line is clipped at the top edge (2-line verse ב -> ג while ב is still half visible, back up -> ב; 1-line ג -> ד; line ${v2.lh}px)`);
+
     // --- progressive first frame (shared/commentaryLoad.js): phase 2 held back 2.5 s by the e2e hook ----------------
     await page.evaluate(() => localStorage.removeItem('kodeshread.commentary'));
     await page.goto(BASE + '/', { timeout: 180000 });

@@ -1387,9 +1387,143 @@ async function main() {
   // 24. Reader jumps (Quick Jump / TOC / daily study / search / links -> BookReader): fresh nonce per request, saved line
   //     preset, in-window vs re-centre plan, exact landing, latest-jump-wins tokens, refocus restore never over a jump.
   await readerJumpTests();
+  // 25. Reader -> commentary auto-sync: the synced paragraph switches as soon as its LAST line is clipped at the top edge.
+  await readerSyncTests();
 
   console.log(`\n${passes} passed, ${failures} failed`);
   process.exit(failures ? 1 : 0);
+}
+
+/**
+ * Reader -> commentary auto-sync (section 25): shared/readerSync.js over a model of BookReader's rows (ParagraphView:
+ * paddingVertical ROW_PADDING_Y, N text lines of textLineHeightPx(fontSize, leading), optional parsha divider above the
+ * body, heading rows). viewTop = scrollY minus the list header, the coordinates FlashList's getLayout uses.
+ */
+async function readerSyncTests() {
+  const rs = require('../shared/readerSync');
+  const rj = require('../shared/readerJump');
+  const { ROW_PADDING_Y: PAD, SYNC_CLIP_EPSILON_PX: EPS } = rs;
+  const ANCHOR = 8; // BookReader: the reading line, spacing.sm below the viewport top (jumps land row tops there)
+  /** Row layouts: { lines, heading?, divider? } -> { y, height } with the reader's paddings. */
+  const model = (specs, lh) => {
+    let y = 0;
+    return specs.map((r) => {
+      const height = (r.divider || 0) + PAD + r.lines * lh + PAD;
+      const l = { y, height, heading: !!r.heading, lastLineTop: y + height - PAD - lh, firstLineTop: y + (r.divider || 0) + PAD };
+      y += height;
+      return l;
+    });
+  };
+  const pick = (rows, lh, viewTop, start = 0) =>
+    rs.syncRowIndex({ viewTop, start, count: rows.length, layoutOf: (i) => rows[i], lineHeight: lh, isContent: (i) => !rows[i].heading });
+
+  await check('auto-sync: helpers - line box = ceil(font x leading) like the rows; threshold = last line top + epsilon', () => {
+    assert.strictEqual(PAD, 6, 'BookReader row padding');
+    assert.ok(EPS >= 2 && EPS <= 3, 'a 2-3 px tolerance');
+    assert.strictEqual(rs.textLineHeightPx(20, 1.55), 31);
+    assert.strictEqual(rs.textLineHeightPx(20, 1.75), 35);
+    assert.strictEqual(rs.textLineHeightPx(28, 2.05), 58);
+    assert.strictEqual(rs.lastLineThreshold({ top: 100, height: 6 + 3 * 31 + 6, lineHeight: 31 }), 100 + 6 + 2 * 31 + EPS);
+    const l = { y: 100, height: 6 + 31 + 6 };
+    assert.ok(rs.lastLineVisible(106 + EPS, l, 31) && !rs.lastLineVisible(106 + EPS + 0.5, l, 31), 'exactly at the threshold = still visible');
+    assert.strictEqual(rs.syncRowIndex({ viewTop: 0, count: 0, layoutOf: () => undefined, lineHeight: 31 }), -1, 'nothing measured');
+    const src = fs.readFileSync(path.join(ROOT, 'src/components/reader/BookReader.tsx'), 'utf8');
+    assert.ok(/row: \{ paddingVertical: ROW_PADDING_Y,/.test(src), 'the rows use the same padding');
+    assert.ok(/const lineHeightPx = textLineHeightPx\(size, typo\.lineHeight\);/.test(src) && /lineHeight: textLineHeightPx\(t\.fontSize, t\.lineHeight\)/.test(src), 'rows and sync use the same line box (Aa font size x leading)');
+    assert.ok(/isContent: \(i\) => !rows\[i\]\.is_heading/.test(src), 'headings are never synced');
+    assert.ok(/if \(idx < 0 \|\| rows\[idx\]\.line_index === syncLineRef\.current\) return;/.test(src), 'dispatches only when the synced line changes');
+    assert.ok(/if \(jumps\.settling\(\)\) return void trackSync\(y, false\);/.test(src) && /trackSync\(y, followRef\.current && Date\.now\(\) >= settleUntil\.current\);/.test(src), "a jump's / tap's own scroll is recorded, never dispatched");
+  });
+
+  await check('auto-sync: multi-line paragraph - lines 1..N-1 clipped keep it; the last line clipped by > epsilon switches to the next', () => {
+    const lh = 31;
+    const rows = model([{ lines: 4 }, { lines: 2 }, { lines: 1 }], lh);
+    const [a] = rows;
+    assert.strictEqual(pick(rows, lh, a.y - ANCHOR), 0, 'landed on the reading line');
+    for (let k = 1; k <= 3; k++) assert.strictEqual(pick(rows, lh, a.firstLineTop + k * lh), 0, `lines 1..${k} scrolled off: still paragraph 1`);
+    assert.strictEqual(pick(rows, lh, a.lastLineTop), 0, 'last line exactly at the top edge');
+    assert.strictEqual(pick(rows, lh, a.lastLineTop + EPS), 0, 'within epsilon (sub-pixel rounding)');
+    assert.strictEqual(pick(rows, lh, a.lastLineTop + EPS + 1), 1, 'last line clipped by epsilon + 1 px -> paragraph 2');
+    assert.strictEqual(pick(rows, lh, a.lastLineTop + lh / 2), 1, 'half of the last line still on screen: already paragraph 2');
+    assert.ok(a.lastLineTop + lh / 2 < a.y + a.height, '(paragraph 1 is still partly visible there)');
+    // The old rule (the whole row, padding included, past the reading line) would still have been on paragraph 1.
+    const oldRule = (viewTop) => rows.findIndex((r) => r.y + r.height > viewTop + ANCHOR + 2);
+    assert.strictEqual(oldRule(a.lastLineTop + lh / 2), 0, 'previously: no switch until the row had left');
+  });
+
+  await check('auto-sync: single-line verse - landed or tapped stays until its line is clipped, then the next verse', () => {
+    const lh = 35;
+    const rows = model([{ lines: 1 }, { lines: 1 }, { lines: 3 }], lh);
+    const [a, b] = rows;
+    // A jump lands the row top on the reading line: ANCHOR + paddingTop + epsilon px of slack before the switch.
+    const landed = a.y - ANCHOR;
+    assert.ok(rj.isLanded(rj.landingDelta({ rowY: a.y, firstItemOffset: 0, scrollY: landed, anchor: ANCHOR })), 'model = a landed jump');
+    assert.strictEqual(pick(rows, lh, landed), 0, 'landed: verse 1');
+    assert.strictEqual(pick(rows, lh, landed + ANCHOR + PAD), 0, 'line top exactly at the edge: still verse 1');
+    assert.strictEqual(pick(rows, lh, landed + ANCHOR + PAD + EPS), 0, 'epsilon');
+    assert.strictEqual(pick(rows, lh, landed + ANCHOR + PAD + EPS + 1), 1, 'the line starts to be clipped: verse 2');
+    assert.strictEqual(pick(rows, lh, b.lastLineTop + EPS + 1), 2, 'and verse 2 hands over the same way');
+    // Rounding noise around a landed row never skips it.
+    for (const d of [-1.5, -0.4, 0, 0.6, 1.4, 2.9]) assert.strictEqual(pick(rows, lh, a.firstLineTop + d), 0, `jitter ${d}px`);
+  });
+
+  await check('auto-sync: scrolling back up restores the paragraph as soon as its last line is whole again (any hint)', () => {
+    const lh = 31;
+    const rows = model([{ lines: 3 }, { lines: 2 }, { lines: 5 }, { lines: 1 }, { lines: 2 }], lh);
+    const seq = [];
+    let hint = 0;
+    // Down then up, 1 px at a time; the FlashList hint = the first row reaching into the viewport.
+    const tops = [];
+    for (let v = 0; v <= rows[3].lastLineTop + 10; v++) tops.push(v);
+    for (let v = rows[3].lastLineTop + 10; v >= 0; v--) tops.push(v);
+    for (const v of tops) {
+      hint = Math.max(0, rows.findIndex((r) => r.y + r.height > v));
+      const got = pick(rows, lh, v, hint);
+      const want = rows.findIndex((r) => v <= r.lastLineTop + EPS);
+      assert.strictEqual(got, want, `viewTop ${v}`);
+      if (seq[seq.length - 1] !== got) seq.push(got);
+    }
+    assert.deepStrictEqual(seq, [0, 1, 2, 3, 4, 3, 2, 1, 0], 'each paragraph once down, once up');
+    // Back exactly at the threshold of paragraph 1 (its last line whole again within epsilon) -> paragraph 1.
+    assert.strictEqual(pick(rows, lh, rows[0].lastLineTop + EPS, 3), 0, 'a stale hint far below walks back');
+    assert.strictEqual(pick(rows, lh, rows[0].lastLineTop + EPS + 1, 0), 1);
+  });
+
+  await check('auto-sync: the threshold follows the Aa font size / leading (same scroll, different switch points)', () => {
+    const specs = [{ lines: 2 }, { lines: 2 }, { lines: 2 }];
+    const at = (fontSize, leading, viewTop) => {
+      const lh = rs.textLineHeightPx(fontSize, leading);
+      return pick(model(specs, lh), lh, viewTop);
+    };
+    // Paragraph 1's last line: top at 6 + lh. viewTop 60 clips it for 20px / 1.55 (lh 31: threshold 40) but not for
+    // 28px / 2.05 (lh 58: threshold 67).
+    assert.strictEqual(at(20, 1.55, 60), 1);
+    assert.strictEqual(at(28, 2.05, 60), 0);
+    for (const [fs_, lead] of [[16, 1.4], [20, 1.55], [22, 1.75], [26, 1.85], [34, 2.2]]) {
+      const lh = rs.textLineHeightPx(fs_, lead);
+      const rows = model(specs, lh);
+      assert.strictEqual(pick(rows, lh, rows[0].lastLineTop + EPS), 0, `${fs_}px x ${lead}: kept at the threshold`);
+      assert.strictEqual(pick(rows, lh, rows[0].lastLineTop + EPS + 1), 1, `${fs_}px x ${lead}: switched just past it`);
+      assert.strictEqual(pick(rows, lh, rows[0].lastLineTop + lh - 1), 1, `${fs_}px x ${lead}: 1px of the last line left`);
+    }
+  });
+
+  await check('auto-sync: headings / parsha dividers between paragraphs are skipped; the window end keeps the last paragraph', () => {
+    const lh = 31;
+    // verse, chapter heading, verse with a parsha divider above its text, verse.
+    const rows = model([{ lines: 2 }, { lines: 1, heading: true }, { lines: 1, divider: 40 }, { lines: 1 }], lh);
+    assert.strictEqual(pick(rows, lh, rows[0].lastLineTop + EPS + 1), 2, 'past the heading to the next paragraph');
+    assert.strictEqual(pick(rows, lh, rows[1].y + 5), 2, 'a half-visible heading is never synced');
+    // The divider sits above the text: the threshold is still the text's last line.
+    assert.strictEqual(pick(rows, lh, rows[2].y + 40 + PAD + EPS), 2, 'divider scrolled off, the verse line whole');
+    assert.strictEqual(pick(rows, lh, rows[2].lastLineTop + EPS + 1), 3);
+    assert.strictEqual(pick(rows, lh, rows[3].lastLineTop + 100), 3, 'everything clipped (window end): the last paragraph');
+    const headingsOnly = model([{ lines: 1, heading: true }, { lines: 1, heading: true }], lh);
+    assert.strictEqual(pick(headingsOnly, lh, 0), 1, 'no paragraph measured: the last measured row (never -1 with rows)');
+    // Unmeasured rows (FlashList has not laid them out): stop at the measured ones.
+    const part = model([{ lines: 1 }, { lines: 1 }, { lines: 1 }], lh);
+    assert.strictEqual(rs.syncRowIndex({ viewTop: part[1].lastLineTop + 10, count: 3, layoutOf: (i) => (i < 2 ? part[i] : undefined), lineHeight: lh }), 1);
+  });
 }
 
 /**
@@ -1730,7 +1864,7 @@ async function readerJumpTests() {
     assert.ok(r.includes('if (!jumps.verifying(token)) return;') && r.includes('isLanded(delta)'), 'verification is token-bound and exact');
     assert.ok(r.includes('list.scrollToOffset({ offset: Math.max(0, scrollY + delta), animated: false })'), 'corrections by exact offset (scrollToIndex is clamped short of the footer at the book end)');
     assert.ok(/Promise\.race\(\[Promise\.resolve\(p\)/.test(r) && r.includes('await scrollSettled(listRef.current.scrollToIndex('), 'an in-window scroll never hangs a jump');
-    assert.ok(r.includes('if (jumps.settling()) return;'), 'scroll events of a settling jump never move the saved position');
+    assert.ok(r.includes('if (jumps.settling()) return void trackSync(y, false);'), 'scroll events of a settling jump never move the saved position (the synced row is only recorded)');
     assert.ok(r.includes('onScrollBeginDrag={jumps.userScroll}'), 'a user drag ends the verification');
     assert.ok((r.match(/jumps\.shouldRestore\(\{ pendingForTab: pendingHere\(\) \}\)/g) || []).length === 2, 'refocus restore checked at refocus and one frame later');
     assert.ok(r.includes('listHeight.current || windowHeight') && r.includes('ListFooterComponent={footer}'), 'end footer: stable element, the last line can reach the reading line');
@@ -5437,7 +5571,7 @@ async function commentaryProgressiveTests() {
     assert.ok(!/סנכרון|commentary-follow|commentaryFollow|followBtn/.test(pane), 'no סנכרון button in the drawer');
     assert.ok(!/commentaryFollow|follow\?: boolean/.test(settings), 'no follow setting');
     assert.ok(/followRef\.current = selectedLine != null;/.test(reader) && !/commentaryFollow/.test(reader), 'the reader always follows while the drawer is open');
-    assert.ok(/followRef\.current && Date\.now\(\) >= settleUntil\.current\) followReadingLine/.test(reader), "the app's own scroll (revealing a tapped paragraph) never re-syncs the drawer");
+    assert.ok(/trackSync\(y, followRef\.current && Date\.now\(\) >= settleUntil\.current\);/.test(reader) && /if \(dispatch\) followReadingLine\(rows, idx\);/.test(reader), "the app's own scroll (revealing a tapped paragraph) never re-syncs the drawer");
     // No chip strip / long-press help; the dropdown sits in the title bar where סנכרון was.
     for (const gone of ['commentary-chipstrip', 'commentary-chipbar', "'commentary-chip'", 'commentary-chip-all', 'commentary-help', 'scrollToRtlStart', 'onLongPress={() => onChip', 'FIRST_FRAME_CHIPS']) assert.ok(!pane.includes(gone), `${gone} is gone`);
     const header = pane.slice(pane.indexOf('testID="commentary-title"'), pane.indexOf('testID="commentary-close"'));
