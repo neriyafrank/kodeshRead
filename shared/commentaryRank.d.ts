@@ -61,7 +61,10 @@ export function matchesCommentatorQuery(query: string, item: RankInput & Partial
 export function filterCommentaries<T extends RankInput & CommentaryClass & { pinned: boolean }>(ranked: T[], opts?: { view?: CommentaryView; query?: string; kind?: 'all' | 'commentary' | 'targum' | 'parallel' }): T[];
 export function kindOf(item: Partial<CommentaryClass>): CommentaryKind;
 export function kindCounts(ranked: Partial<CommentaryClass>[]): { commentary: number; targum: number; parallel: number };
-export function nextSelection(selection: string[], key: string, gesture: 'tap' | 'longpress'): string[];
+/** Dropdown gesture: `only` = the row's name (just this commentator), `toggle` = its checkbox (in / out of the set). */
+export function nextSelection(selection: string[], key: string, gesture: 'only' | 'toggle'): string[];
+/** Trigger text: `הכל` / `רש"י` / `רש"י +2` (first selected name in rank order + the others' count). */
+export function selectionLabel(ranked: { key: string; displayName: string }[], selection: string[], nameOf?: (key: string) => string | null | undefined): string;
 /** The chip selection scoped to its book: another book keeps only the keys it has (none = הכל); the same book keeps it. */
 export function scopeSelection(
   state: { selection: string[]; bookId: number | null },

@@ -155,7 +155,6 @@ function BookReaderImpl({ tab }: Props) {
   const showCantillation = useSettings((s) => s.showCantillation);
   const updatePosition = useTabs((s) => s.updatePosition);
   const openBook = useTabs((s) => s.openBook);
-  const commentaryFollow = useSettings((s) => s.commentaryFollow);
   const commentaryRatio = useSettings((s) => s.commentaryRatio);
   const consumeJump = useTabs((s) => s.consumeJump);
   const pendingJump = useTabs((s) => (s.pendingJump?.tabId === tab.tabId ? s.pendingJump : null));
@@ -530,7 +529,8 @@ function BookReaderImpl({ tab }: Props) {
     const lineOffset = Math.max(0, Math.round(lineY - layout.y));
     const prev = position.current;
     if (prev.currentLineIndex !== row.line_index) {
-      if (followRef.current) followReadingLine(w.rows, i);
+      // Not during the app's own scroll (a tapped paragraph revealed above the drawer): only the user's scrolling moves it.
+      if (followRef.current && Date.now() >= settleUntil.current) followReadingLine(w.rows, i);
     }
     if (prev.currentLineIndex !== row.line_index || prev.lineOffset !== lineOffset) {
       position.current = { currentLineIndex: row.line_index, tocPath: row.toc_path, lineOffset };
@@ -565,10 +565,11 @@ function BookReaderImpl({ tab }: Props) {
   const selectedLine = selected?.line ?? null;
   const selectedRef = useRef<number | null>(null);
   selectedRef.current = selectedLine;
-  const followRef = useRef(commentaryFollow);
-  followRef.current = commentaryFollow && selectedLine != null;
+  // The drawer ALWAYS follows the reading line while it is open (no סנכרון toggle any more).
+  const followRef = useRef(false);
+  followRef.current = selectedLine != null;
 
-  /** Follow mode: show the first paragraph with links at/after the reading line (a few rows ahead). */
+  /** Drawer open: show the first paragraph with links at/after the reading line (a few rows ahead). */
   const followReadingLine = useCallback((rows: ReaderRow[], from: number) => {
     for (let j = from; j < Math.min(rows.length, from + 6); j++) {
       const r = rows[j];
@@ -641,6 +642,8 @@ function BookReaderImpl({ tab }: Props) {
     }
     if (row.link_count > 0 || open || (parallelRef.current && !row.is_heading)) {
       setSelected({ line: row.line_index, tocPath: row.toc_path });
+      // The drawer opening shrinks the text area: that relayout is not the user scrolling (the drawer stays on the tap).
+      settleUntil.current = Date.now() + JUMP_SETTLE_MS;
       if (!open) setTimeout(() => revealRow(row.line_index), 50);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

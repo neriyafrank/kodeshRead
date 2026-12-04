@@ -56,24 +56,35 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > commentators / verse, 2.7M link rows; `--code=` / `--compare=` / `--explain`). Self-tested (`drawer perf:` vs the pre-optimization
 > reference, `commentator filter:`), `e2e:commentary`.
 
-> **Progressive commentary drawer + RTL chip bar (no schema change):** `shared/commentary.js` `fetchLinkedEntries` = `planLinkedEntries`
+> **Progressive commentary drawer (no schema change):** `shared/commentary.js` `fetchLinkedEntries` = `planLinkedEntries`
 > (link rows, units, coarse checks, scope kinds; with `opts.meta` the linked books' titles; no paragraph text) + `loadPlanEntries(plan,
 > bookIds)` (text of any subset; every rule works within one book, so any partition == one full load); `pendingGroups` = header-only
 > groups (`pending: true`, merged by `groupLinkedEntries(entries, pending)`). `shared/commentaryLoad.js` `createCommentaryLoad` = the
-> drawer's session: phase 1 = plan + text of the `prioritize(skeleton)` books only (CommentaryPane `firstFramePriority`: the chip
-> selection, else the top `FIRST_FRAME_BOOKS` = 2 open cards; same-name duplicates too; parallels too when a parallel chip is selected or
+> drawer's session: phase 1 = plan + text of the `prioritize(skeleton)` books only (CommentaryPane `firstFramePriority`: the commentator
+> selection, else the top `FIRST_FRAME_BOOKS` = 2 open cards; same-name duplicates too; parallels too when a parallel work is selected or
 > the paragraph has nothing else), one snapshot; then `yieldFn` (next painted frame; e2e `__KODESHREAD_COMMENTARY_DELAY_MS__`), parallel
-> works + the rest in `batchBooks` batches; `want(ids)` (chip tap / card opened) reads at once; `isStale` PAUSES (plan + loaded kept,
+> works + the rest in `batchBooks` batches; `want(ids)` (commentator picked / card opened) reads at once; `isStale` PAUSES (plan + loaded kept,
 > `start()` resumes); complete == mergeParallelGroups(groupLinkedEntries(full), parallelGroups(findParallels)). Sessions cached per
 > library generation (`readerCaches.commentaryLoads`, `createCommentaryLoadCache`; a failed one is replaced). `CommentaryPane`: cards in a
 > virtualized `FlatList` (`initialNumToRender` 4), pending cards show `commentary-card-loading` (never an empty state before `complete`),
-> 12 chips on the drawer's first frame (rest after it painted), scopeSelection only once the selection's keys are known. No vocalization
-> detection on the drawer path. Chip bar = a native-RTL horizontal ScrollView (chips in priority order, `הכל` first, contentContainer
-> `flexGrow: 1`), reset with `lib/direction.scrollToRtlStart` on every paragraph (Android: `scrollToEnd` = max physical scrollX, kept by
-> `adjustPositionForContentChangeRTL`; web / iOS: x 0). The old LTR strip with reversed chips kept at its end by `onContentSizeChange ->
-> scrollToEnd` drifted on Android/Fabric (the command runs before the shorter row is mounted, scrollX is never re-clamped when only the
-> content shrinks: blank gap right of `הכל`). Self-tested (`progressive drawer:`, `chip bar:` incl. a model of the Android scroll view),
-> `e2e:commentary` (chip geometry over 9 -> 8 -> 9 chips, first frame), `perf:commentary` (`first frame (progressive, cold)` rows).
+> scopeSelection only once the selection's keys are known. No vocalization detection on the drawer path. Self-tested
+> (`progressive drawer:`), `e2e:commentary` (first frame, dropdown entries over 8 -> 7 -> 8 commentators), `perf:commentary`
+> (`first frame (progressive, cold)` rows). (The horizontal RTL chip bar is gone: see "Commentator dropdown" below.)
+>
+> **Commentator dropdown (replaces the chip strip and the `סנכרון` toggle, no schema change):** the drawer ALWAYS follows the reading
+> line while the user scrolls (`BookReader` `followRef = drawer open`; the app's own scroll, a tapped paragraph revealed above the drawer,
+> is skipped through `settleUntil`); `settingsStore.commentaryFollow` is gone. Where `סנכרון` was, the title bar has the trigger
+> `CommentatorPicker.tsx` (`commentary-picker-trigger`): `הכל ▾` / `רש"י ▾` / `רש"י +2 ▾` (`commentaryRank.selectionLabel`: first selected
+> name in rank order + the count of the others, the `+N` in an LTR isolate; names remembered at pick time in `commentaryStore.names` name a
+> selection absent from the paragraph). It opens `Overlay.tsx` `Popover` (own Modal window: never clipped by the drawer on Android / web;
+> measured with `measureInWindow`, right-aligned under the trigger, above it only with clearly more room; closed by Back / Escape, a tap
+> outside, a second tap on the trigger) holding a vertical `FlatList`: `הכל` first (resets + closes), then every commentator in priority
+> order (⭐, ⇄ parallels as plain rows). A row = a 44x44 checkbox at the RIGHT (RTL start, `commentary-picker-check`: `nextSelection(...,
+> 'toggle')`, from הכל it starts the set, unchecking the last one = הכל, the list stays open) + the name (`commentary-picker-name`:
+> `'only'`, replaces the selection, closes). Selection = `commentaryStore.selection` (list, empty = הכל), book-scoped as before
+> (`scopeSelection`; "הצג את כל המפרשים לפסקה זו" keeps the set). The sliders button now folds only the name filter / open-all row.
+> Self-tested (`commentator dropdown:` checks), `e2e:commentary` (open / close, name = only, checkboxes additive with `רש"י +1 ▾`,
+> unchecking the last = הכל, geometry + RTL checkboxes, sticky across verses), `e2e:reader`.
 
 > **Streaming ingestion (schema v6):** `shared/pipeline.js` runs scan -> books -> links -> finalize. The scan
 > persists folders/files breadth-first in the SQLite `import_queue` (one folder per transaction, non-text files
@@ -136,11 +147,11 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > (⭐ pins from `src/state/commentaryStore.ts` -> base text -> per-corpus canonical core lists -> Otzaria era
 > folders תרגומים/ראשונים/אחרונים/מחברי זמננו -> alphabetical), assigns tier badges, picks the default-open
 > cards (pins + top 3) and filters by name with Torah abbreviations. `CommentaryPane.tsx` renders collapsible
-> cards with a sticky filter / chips / pill-strip header. The drawer shows NO עיקריים / נוספים
-> distinction (uniform cards and pills, no tier badge, no primary-only view): canonical order is the only priority signal; only
-> תרגומים / מקבילים / מקור are badged. The toolbar (sliders) button controls the commentator
-> chip strip + the name-filter row together: picking a commentator collapses both (reading space), the button reopens both, a
-> long-press multi-select keeps them open, הכל keeps the strip accessible; a `?` button explains the long-press. The chip strip has no category buttons (no מפרשים / תרגומים / מקבילים pills): commentators, targumim and parallels are all plain chips in priority order.
+> cards with a commentator dropdown + a foldable filter row. The drawer shows NO עיקריים / נוספים
+> distinction (uniform cards and dropdown rows, no tier badge, no primary-only view): canonical order is the only priority signal; only
+> תרגומים / מקבילים / מקור are badged. The toolbar (sliders) button folds the
+> name-filter / open-all row; commentators are picked in the title bar's dropdown (see "Commentator dropdown"), which has no category
+> entries (no מפרשים / תרגומים / מקבילים): commentators, targumim and parallels are all plain rows in priority order.
 >
 > **Long-press paragraph toolbar (reader + commentary drawer):** `CopyToolbar.tsx` (`useCopyMode`: idle -> actions -> select,
 > `ParagraphToolbar`, `useCopyToast` = clipboard + `הועתק ללוח`) is used by `BookReader.tsx` and `CommentaryPane.tsx`. A long-press

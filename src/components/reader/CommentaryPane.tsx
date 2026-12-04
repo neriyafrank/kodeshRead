@@ -9,17 +9,16 @@
  *  - cards are ordered by priority (shared/commentaryRank.js): ⭐ favorites, the base text,
  *    the corpus' canonical core list (רש"י, רמב"ן, ... / משנה ברורה, מגן אברהם, ...), then
  *    תרגומים -> ראשונים -> אחרונים -> מחברי זמננו -> alphabetical. The order is the only sign of
- *    priority: every commentator card / pill looks the same (no עיקריים / נוספים groups or badges);
+ *    priority: every commentator card / dropdown row looks the same (no עיקריים / נוספים groups or badges);
  *    only another content role is badged: תרגומים, מקבילים (⇄) and the base text (מקור);
  *  - only favorites + the top 3 open by default; the rest are one-line headers (the user's own
  *    open / close choices stick while moving between verses);
- *  - a sticky tools header: name filter that understands abbreviations ("מ"ב", "אב"ע", "תוס"),
- *    open-all / collapse-all, and a horizontal strip of
- *    commentator pills — one tap scrolls to a commentator and opens it. It is folded away by
- *    default (the commentaries start right under the title bar) and toggled by the "סינון"
- *    button in the title bar, which carries a dot while a name filter is active.
- *    Picking a commentator collapses the chip strip + filter row together (reading space); the same
- *    toggle reopens both; a long-press multi-select keeps them open; `?` explains the long-press.
+ *  - a commentator dropdown in the title bar (CommentatorPicker.tsx): `הכל ▾` / `רש"י ▾` / `רש"י +2 ▾`; it opens a
+ *    vertical list (הכל first, then the commentators in priority order): a row's NAME shows only that commentator and
+ *    closes the list, its CHECKBOX (right / start edge) adds / removes it and keeps the list open. No chip strip;
+ *  - a tools row (name filter that understands abbreviations ("מ"ב", "אב"ע", "תוס") + open-all / collapse-all),
+ *    folded away by default (the commentaries start right under the title bar) and toggled by the sliders button in
+ *    the title bar, which carries a dot while a name filter is active.
  *
  * Content of a card:
  *  - heading-aligned units (Otzaria reference alignment, `ref_links`): the WHOLE block of
@@ -33,39 +32,38 @@
  * - Drag the grabber to resize (persisted as a share of the reader height); tap it
  *   to toggle between a short and a tall drawer.
  * - ‹ / › step to the previous / next paragraph with commentaries (the text follows).
- * - The link toggle makes the drawer follow the reading line while scrolling.
+ * - The drawer always follows the reading line while the user scrolls the text (BookReader; no סנכרון toggle).
  */
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
   FlatList,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
   type GestureResponderEvent,
-  type ScrollViewInstance,
 } from 'react-native';
 
 import { formatCopy } from '../../../shared/copyFormat';
 import type { CommentaryGroup, LinkedEntry } from '../../../shared/commentary';
 import { createCommentaryLoad, type CommentaryLoad, type CommentarySnapshot } from '../../../shared/commentaryLoad';
-import { defaultExpandedKeys, filterCommentaries, kindCounts, rankCommentaries, scopeSelection, selectCommentaries, type Ranked } from '../../../shared/commentaryRank';
+import { defaultExpandedKeys, filterCommentaries, kindCounts, rankCommentaries, scopeSelection, selectCommentaries, selectionLabel, type Ranked } from '../../../shared/commentaryRank';
 import { findParallels } from '../../../shared/parallelWorks';
 import { prepareDisplayText } from '../../../shared/reader';
 import type { LibraryDb } from '../../../shared/sources';
 import { lineHeightPx } from '../../../shared/typography';
 import { useLibrary } from '../../db/LibraryContext';
 import { readerFont } from '../../fonts';
-import { alignRight, inputAlignRight, scrollToRtlStart, setWebDir } from '../../lib/direction';
+import { alignRight, inputAlignRight } from '../../lib/direction';
 import { runAfterRender } from '../../lib/perf';
 import { commentaryLoads } from '../../services/readerCaches';
 import { useCommentaryPrefs } from '../../state/commentaryStore';
 import { COMMENTARY_RATIO, useSettings } from '../../state/settingsStore';
 import { radius, spacing, useAppTheme, type Palette } from '../../theme';
 import { Collapsible } from '../Collapsible';
+import { CommentatorPicker } from './CommentatorPicker';
 import { ParagraphToolbar, useCopyMode, useCopyToast } from './CopyToolbar';
 import { SlidersIcon } from '../Icons';
 import { RichText } from '../RichText';
@@ -75,8 +73,6 @@ type ListRow = { kind: 'section' } | { kind: 'card'; g: RankedGroup };
 
 /** Cards whose text the first frame reads: the top of the drawer (an open card usually fills the visible area). */
 const FIRST_FRAME_BOOKS = 2;
-/** Chips mounted on the drawer's first frame (about one screen width); the rest are added after it painted. */
-const FIRST_FRAME_CHIPS = 12;
 
 /**
  * Resolves once the frame that is being rendered has painted (phase 2 of a load never competes with it).
@@ -130,7 +126,7 @@ class DrawerLoads {
 }
 
 /**
- * Which books' text a paragraph's FIRST frame needs (shared/commentaryLoad.js phase 1): the active chip selection, else
+ * Which books' text a paragraph's FIRST frame needs (shared/commentaryLoad.js phase 1): the active dropdown selection, else
  * the cards that will be open at the top of the drawer (⭐ pins + the default top cards, the user's own open / close
  * choices), at most FIRST_FRAME_BOOKS; the rest (collapsed cards, off-screen ones, parallels) loads after that frame.
  * Rank order is the background order too.
@@ -165,7 +161,7 @@ export function commentaryPaneHeight(areaHeight: number, ratio: number): number 
   const maxH = Math.round(areaHeight * COMMENTARY_RATIO.max);
   return Math.min(maxH, Math.max(minH, Math.round(areaHeight * ratio)));
 }
-/** Below this many commentators the filter / chips / pills header is not needed. */
+/** Below this many commentators the name filter / open-all row (and its sliders toggle) is not needed. */
 const TOOLS_MIN_GROUPS = 4;
 
 interface Props {
@@ -195,7 +191,6 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
   const s = useMemo(() => createStyles(c), [c]);
   const { adapter } = useLibrary();
   const ratio = useSettings((x) => x.commentaryRatio);
-  const follow = useSettings((x) => x.commentaryFollow);
   const setCommentary = useSettings((x) => x.setCommentary);
   const fontSize = useSettings((x) => x.fontSize);
   const lineHeight = useSettings((x) => x.lineHeight);
@@ -208,14 +203,15 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
   const expandedOverrides = useCommentaryPrefs((x) => x.expanded);
   const setExpanded = useCommentaryPrefs((x) => x.setExpanded);
   const storedSelection = useCommentaryPrefs((x) => x.selection);
+  const pickedNames = useCommentaryPrefs((x) => x.names);
   const selectionBookId = useCommentaryPrefs((x) => x.selectionBookId);
-  const selectChip = useCommentaryPrefs((x) => x.selectChip);
+  const selectCommentator = useCommentaryPrefs((x) => x.selectCommentator);
   const clearSelection = useCommentaryPrefs((x) => x.clearSelection);
   const rescope = useCommentaryPrefs((x) => x.rescope);
 
   // --- data --------------------------------------------------------------------
   // Progressive, viewport-first loads (shared/commentaryLoad.js), cached per library generation
-  // (src/services/readerCaches.ts): the first frame reads which commentators there are (chip bar, counts, every card
+  // (src/services/readerCaches.ts): the first frame reads which commentators there are (dropdown, counts, every card
   // header) + the text of the top open cards only; collapsed / off-screen cards and the parallel works follow after
   // that frame painted. Stepping back to a paragraph, or reopening the drawer on it, renders at once.
   const key = `${bookId}:${line}`;
@@ -267,7 +263,7 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
   // --- priority, filter, expansion ------------------------------------------------
   const ranked = useMemo(() => rankCommentaries(groups ?? [], { pinned, context: { title: bookTitle } }), [groups, pinned, bookTitle]);
   const [query, setQuery] = useState('');
-  // Chip-bar selection: sticky across the verses of one book; on another book only the commentators that exist there
+  // Dropdown selection: sticky across the verses of one book; on another book only the commentators that exist there
   // are kept, none = הכל (shared/commentaryRank.js scopeSelection, decided on the first paragraph shown in that book).
   // Decided once every key is known: the first frame already knows every commentator; a selected parallel work is
   // read in that frame too (parallelsFirst), otherwise the parallels need not be known.
@@ -288,15 +284,15 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
   const selecting = selection.length > 0 && allHere !== key;
   const overriding = selection.length > 0 && allHere === key;
   const selected = useMemo(() => (selecting ? selectCommentaries(ranked, selection) : ranked), [ranked, selection, selecting]);
-  // Counts for the title ("מפרשים (2) · מקבילים (1)"). The chip strip has no category buttons: commentators,
-  // translations and parallel works are all plain chips (sorted by priority).
+  // Counts for the title ("מפרשים (2) · מקבילים (1)"). The dropdown has no category entries: commentators,
+  // translations and parallel works are all plain rows (sorted by priority).
   const counts = useMemo(() => kindCounts(ranked), [ranked]);
   const visible = useMemo(() => filterCommentaries(selected, { query }), [selected, query]);
-  // Name(s) of the active commentator selection, shown in the sticky header (one name, or "name +N").
-  const activeNames = selecting ? selected.map((g) => g.displayName) : [];
-  const activeLabel = activeNames.length ? (activeNames.length === 1 ? activeNames[0] : `${activeNames[0]} +${activeNames.length - 1}`) : '';
+  // Trigger text of the commentator dropdown: הכל / רש"י / רש"י +2 (the selection, also while "show all here" is on);
+  // the names remembered at pick time name a selection that has nothing on this paragraph.
+  const pickerLabel = selectionLabel(ranked, selection, (k) => pickedNames[k]);
   const hasOwn = visible.some((g) => !g.isParallel);
-  // One commentator isolated in the chip bar: ultra-compact reading mode (no card header).
+  // One commentator isolated in the dropdown: ultra-compact reading mode (no card header).
   const focusMode = selecting && selection.length === 1 && visible.length === 1;
   const defaults = useMemo(() => defaultExpandedKeys(ranked), [ranked]);
   // A narrow name filter opens what it found (as if tapped, so it can still be collapsed).
@@ -307,7 +303,7 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
   // Chosen commentators read open, stacked one after another; הכל keeps the smart default.
   const isExpanded = (g: RankedGroup) => expandedOverrides[g.key] ?? (selecting || defaults.has(g.key));
   const allExpanded = visible.length > 0 && visible.every(isExpanded);
-  // Cards the USER opened whose text is not read yet (a card header tapped, a chip picked, a name filter): read them
+  // Cards the USER opened whose text is not read yet (a card header tapped, a commentator picked, a name filter): read them
   // now, ahead of the background queue (the card shows a small spinner meanwhile, never an empty state). Cards open by
   // default come first in the background order anyway (right after the first frame).
   const openPending = visible
@@ -320,32 +316,19 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
   const toggleAll = () => setExpanded(Object.fromEntries(visible.map((g) => [g.key, !allExpanded])));
   const filtering = !!query.trim();
   const showTools = ranked.length >= TOOLS_MIN_GROUPS || !!query;
-  // The controls panel = the commentator chip strip + the name filter / open-all row, opened and closed
-  // together by the toolbar toggle. 'auto': the strip is there while nothing is selected (to pick one),
-  // the filter row stays folded; picking a commentator collapses everything (reading space);
-  // 'open': strip + filter row (also kept while a long-press multi-select is in progress); 'closed'.
-  const [panel, setPanel] = useState<'auto' | 'open' | 'closed'>('auto');
-  const stripOpen = panel === 'open' || (panel === 'auto' && !selecting);
-  const toolsOpen = panel === 'open';
-  // The toolbar toggle is "on" while the whole panel (strip + filter row) is open.
-  const panelOn = toolsOpen;
-  const [helpOpen, setHelpOpen] = useState(false);
-  const onChip = (g: RankedGroup, gesture: 'tap' | 'longpress') => {
+  // The tools row (name filter + open-all) is folded by default and toggled by the sliders button.
+  const [toolsOpen, setToolsOpen] = useState(false);
+  /** A dropdown pick: `only` (the row's name, the list closes) or `toggle` (its checkbox, the list stays open). */
+  const onPick = (g: RankedGroup, gesture: 'only' | 'toggle') => {
     // Not read yet (an off-screen commentator): read it now, ahead of the background queue.
     if (g.pending) void session.want([g.bookId]);
     setAllHere(null);
-    selectChip(g.key, gesture, bookId);
+    selectCommentator(g.key, gesture, bookId, g.displayName);
     setExpanded({ [g.key]: true });
-    // A tap that isolates a commentator (from הכל / another single) is "done picking": collapse.
-    // Long-press (multi-select) and taps inside a 2+ selection keep the panel open.
-    if (gesture === 'tap' && selection.length < 2) setPanel(selection.includes(g.key) ? 'auto' : 'closed');
-    else if (gesture === 'longpress') setPanel('open');
   };
-  const togglePanel = () => {
-    setHelpOpen(false);
-    // Nothing selected: the chip strip always stays (to pick from), the toggle shows / hides the filter row.
-    // A selection is active: the toggle shows / hides strip + filter row together.
-    setPanel(panelOn ? (selecting ? 'closed' : 'auto') : 'open');
+  const pickAll = () => {
+    setAllHere(null);
+    clearSelection();
   };
 
   // --- scrolling ---------------------------------------------------------------------
@@ -354,30 +337,6 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
   useEffect(() => {
     listRef.current?.scrollToOffset({ offset: 0, animated: false });
   }, [key, selection]);
-
-  // Chip bar: a horizontal strip in the app's own RTL direction, chips in priority order, so הכל + the top
-  // commentator sit at the right (start) edge and a longer / shorter list of the next paragraph only changes the LEFT
-  // end. (It used to be an LTR strip with reversed chips kept at its END by `scrollToEnd` on every content-size
-  // change: on Android / Fabric that command can run before the shrunken chip row is mounted, and HorizontalScrollView
-  // never clamps scrollX when only its content shrinks, so a shorter list kept the old offset: a blank gap right of
-  // הכל, chips clipped on the left.) Back to the start on every paragraph (lib/direction scrollToRtlStart).
-  const pillsRef = useRef<ScrollViewInstance | null>(null);
-  useEffect(() => {
-    scrollToRtlStart(pillsRef.current);
-  }, [key]);
-  // First frame of the drawer: only the chips about one screen wide are mounted; the rest join after it painted
-  // (at the left end: nothing visible moves).
-  const [allChips, setAllChips] = useState(false);
-  const manyChips = ranked.length > FIRST_FRAME_CHIPS;
-  useEffect(() => {
-    if (allChips || !manyChips) return;
-    let alive = true;
-    runAfterRender(() => alive && setAllChips(true));
-    return () => {
-      alive = false;
-    };
-  }, [allChips, manyChips]);
-  const chips = allChips ? ranked : ranked.slice(0, FIRST_FRAME_CHIPS);
 
   // --- resizing ------------------------------------------------------------------
   const [dragHeight, setDragHeight] = useState<number | null>(null);
@@ -509,7 +468,7 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
   // Cells re-render with the pane (expansion, copy marks, typography): only the mounted ones exist.
   const renderTick = {};
 
-  // `focus`: one commentator isolated in the chip bar -> no card chrome and no repeated name;
+  // `focus`: one commentator isolated in the dropdown -> no card chrome and no repeated name;
   // just a slim location + actions row above the text.
   const renderCard = (g: RankedGroup, focus: boolean) => {
     const open = focus || isExpanded(g);
@@ -629,122 +588,43 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
 
       <View style={s.header}>
         <Text style={s.title} numberOfLines={1} testID="commentary-title">
-          {activeLabel ? (
-            <Text testID="commentary-active-name" accessibilityLabel={`מפרש פעיל: ${activeLabel}`}>{`מפרשים · ${activeLabel}`}</Text>
-          ) : (
-            <>
-              {/* "מפרשים (2) · מקבילים (1)"; a passage with parallel works only: "מקבילים (1)". */}
-              {counts.commentary + counts.targum || !counts.parallel ? `מפרשים${counts.commentary + counts.targum ? ` (${counts.commentary + counts.targum})` : ''}` : ''}
-              {counts.parallel ? `${counts.commentary + counts.targum ? ' · ' : ''}מקבילים (${counts.parallel})` : ''}
-            </>
-          )}
+          {/* "מפרשים (2) · מקבילים (1)"; a passage with parallel works only: "מקבילים (1)". The active filter is named by
+              the dropdown trigger next to it. */}
+          {counts.commentary + counts.targum || !counts.parallel ? `מפרשים${counts.commentary + counts.targum ? ` (${counts.commentary + counts.targum})` : ''}` : ''}
+          {counts.parallel ? `${counts.commentary + counts.targum ? ' · ' : ''}מקבילים (${counts.parallel})` : ''}
           {where ? ` · ${where}` : ''}
         </Text>
         <IconButton label="→" a11y="הפסקה הקודמת עם מפרשים" disabled={!hasPrev} onPress={onPrev} palette={c} testID="commentary-prev" />
         <IconButton label="←" a11y="הפסקה הבאה עם מפרשים" disabled={!hasNext} onPress={onNext} palette={c} testID="commentary-next" />
-        <Pressable
-          onPress={() => setCommentary({ follow: !follow })}
-          style={[s.followBtn, follow && { backgroundColor: c.accent }]}
-          accessibilityRole="switch"
-          accessibilityState={{ checked: follow }}
-          accessibilityLabel="סנכרון עם הגלילה"
-          testID="commentary-follow"
-        >
-          <Text style={[s.followText, follow && { color: c.surface }]}>סנכרון</Text>
-        </Pressable>
-        {(showTools || ranked.length >= 2) && !error ? (
+        {(ranked.length >= 2 || selection.length > 0) && !error ? (
+          // Where the סנכרון toggle used to be (the drawer always follows the reading line now).
+          <CommentatorPicker
+            items={ranked}
+            selection={selection}
+            label={pickerLabel}
+            palette={c}
+            onAll={pickAll}
+            onOnly={(g) => onPick(g, 'only')}
+            onToggle={(g) => onPick(g, 'toggle')}
+          />
+        ) : null}
+        {showTools && !error ? (
           <Pressable
-            onPress={togglePanel}
+            onPress={() => setToolsOpen((v) => !v)}
             hitSlop={6}
-            style={[s.toolsToggle, panelOn && { backgroundColor: c.accentSoft }]}
+            style={[s.toolsToggle, toolsOpen && { backgroundColor: c.accentSoft }]}
             accessibilityRole="button"
-            aria-expanded={panelOn}
-            accessibilityState={{ expanded: panelOn }}
-            accessibilityLabel={`${panelOn ? 'הסתר' : 'הצג'} בחירת מפרשים וסינון${filtering ? ' (סינון פעיל)' : ''}`}
+            aria-expanded={toolsOpen}
+            accessibilityState={{ expanded: toolsOpen }}
+            accessibilityLabel={`${toolsOpen ? 'הסתר' : 'הצג'} חיפוש מפרש ופתיחת הכל${filtering ? ' (סינון פעיל)' : ''}`}
             testID="commentary-tools-toggle"
           >
             <SlidersIcon size={16} />
-            {filtering && !panelOn ? <View style={[s.toolsDot, { borderColor: c.surface }]} testID="commentary-tools-badge" /> : null}
+            {filtering && !toolsOpen ? <View style={[s.toolsDot, { borderColor: c.surface }]} testID="commentary-tools-badge" /> : null}
           </Pressable>
         ) : null}
         <IconButton label="✕" a11y="סגור מפרשים" onPress={onClose} palette={c} testID="commentary-close" />
       </View>
-
-      {ranked.length >= 2 && !error && stripOpen ? (
-        <View style={s.chipRow} testID="commentary-chipstrip">
-        <ScrollView
-          ref={(n) => {
-            pillsRef.current = n;
-            setWebDir(n, 'rtl');
-          }}
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          style={s.pillsScroll}
-          contentContainerStyle={s.pills}
-          keyboardShouldPersistTaps="handled"
-          testID="commentary-chipbar"
-        >
-          <Pressable
-            key="all"
-            onPress={() => {
-              setAllHere(null);
-              clearSelection();
-              setPanel('auto');
-            }}
-            style={[s.pill, s.pillCore, !selection.length && s.pillOn]}
-            accessibilityRole="button"
-            aria-pressed={!selection.length}
-            accessibilityState={{ selected: !selection.length }}
-            testID="commentary-chip-all"
-          >
-            <Text style={[s.pillText, s.pillTextCore, !selection.length && s.pillTextOn]} numberOfLines={1}>
-              הכל
-            </Text>
-          </Pressable>
-          {chips.map((g) => {
-              const on = selection.includes(g.key);
-              const par = !!g.isParallel;
-              return (
-                <Pressable
-                  key={g.bookId}
-                  onPress={() => onChip(g, 'tap')}
-                  onLongPress={() => onChip(g, 'longpress')}
-                  delayLongPress={450}
-                  style={[s.pill, par ? s.pillParallel : null, on && s.pillOn]}
-                  accessibilityRole="button"
-                  aria-pressed={on}
-                  accessibilityState={{ selected: on }}
-                  accessibilityLabel={par ? `${g.displayName} (ספר מקביל, ${blockLabel(g)}): הקשה להצגה` : `${g.displayName}: הקשה למפרש בודד, לחיצה ארוכה להוספה לבחירה`}
-                  testID={par ? 'commentary-chip-parallel' : 'commentary-chip'}
-                >
-                  <Text style={[s.pillText, par ? s.pillTextParallel : null, on && s.pillTextOn]} numberOfLines={1}>
-                    {g.pinned ? '★ ' : ''}
-                    {par ? '⇄ ' : ''}
-                    {g.displayName}
-                  </Text>
-                </Pressable>
-              );
-            })}
-        </ScrollView>
-        <Pressable
-          onPress={() => setHelpOpen((v) => !v)}
-          hitSlop={6}
-          style={[s.helpBtn, helpOpen && { backgroundColor: c.accentSoft }]}
-          accessibilityRole="button"
-          accessibilityLabel="עזרה: בחירת כמה פרשנים"
-          aria-expanded={helpOpen}
-          accessibilityState={{ expanded: helpOpen }}
-          testID="commentary-help"
-        >
-          <Text style={s.helpText}>?</Text>
-        </Pressable>
-        </View>
-      ) : null}
-      {ranked.length >= 2 && !error && stripOpen && helpOpen ? (
-        <Pressable onPress={() => setHelpOpen(false)} style={s.hint} accessibilityRole="button" accessibilityLabel="סגור את ההסבר" testID="commentary-help-hint">
-          <Text style={s.hintText}>לחיצה ארוכה על פרשן מאפשרת לבחור אותו בנוסף לפרשנים אחרים</Text>
-        </Pressable>
-      ) : null}
 
       <Collapsible open={showTools && !error && toolsOpen} style={s.tools} testID="commentary-tools">
           <View style={s.toolsRow}>
@@ -965,16 +845,6 @@ const createStyles = (c: Palette) =>
       borderBottomColor: c.border,
     },
     title: { flex: 1, fontSize: 14, fontWeight: '700', color: c.text, ...alignRight },
-    followBtn: {
-      paddingHorizontal: spacing.sm,
-      height: 24,
-      justifyContent: 'center',
-      borderRadius: radius.sm,
-      borderWidth: 1,
-      borderColor: c.accent,
-      marginHorizontal: 2,
-    },
-    followText: { fontSize: 11, fontWeight: '600', color: c.accent },
     toolsToggle: { width: 30, height: 30, alignItems: 'center', justifyContent: 'center', borderRadius: radius.md },
     toolsDot: { position: 'absolute', top: 3, end: 3, width: 9, height: 9, borderRadius: 4.5, borderWidth: 1.5, backgroundColor: c.accent },
     message: { textAlign: 'center', marginTop: spacing.lg, fontSize: 15, color: c.textMuted },
@@ -1003,35 +873,10 @@ const createStyles = (c: Palette) =>
     clearText: { fontSize: 13, color: c.textMuted, paddingHorizontal: 2 },
     toggleAll: { height: 32, paddingHorizontal: spacing.sm, justifyContent: 'center', borderRadius: radius.md, backgroundColor: c.accentSoft },
     toggleAllText: { fontSize: 12, fontWeight: '700', color: c.accent },
-    chipRow: { flexDirection: 'row', alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.border, backgroundColor: c.surface },
-    helpBtn: { width: 22, height: 22, marginHorizontal: spacing.xs, borderRadius: 11, borderWidth: 1, borderColor: c.border, alignItems: 'center', justifyContent: 'center' },
-    helpText: { fontSize: 12, fontWeight: '700', color: c.textMuted },
-    hint: { paddingHorizontal: spacing.md, paddingVertical: spacing.xs, backgroundColor: c.accentSoft },
     linkBtn: { paddingHorizontal: spacing.sm, paddingVertical: 2 },
     linkText: { fontSize: 12, fontWeight: '600', color: c.accent, textDecorationLine: 'underline' },
     overrideNote: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingHorizontal: spacing.md, paddingVertical: spacing.xs, backgroundColor: c.accentSoft },
     overrideText: { flex: 1, fontSize: 12, color: c.text, ...alignRight },
-    hintText: { fontSize: 12, color: c.text, ...alignRight },
-    pillsScroll: { flexGrow: 1, flexShrink: 1, backgroundColor: c.surface },
-    // RTL row (the app's direction): flex-start = the right edge; flexGrow fills a short row in the same layout pass.
-    pills: { flexGrow: 1, gap: spacing.xs, paddingHorizontal: spacing.sm, paddingVertical: 3, alignItems: 'center', justifyContent: 'flex-start', flexDirection: 'row' },
-    pill: {
-      height: 28,
-      maxWidth: 150,
-      paddingHorizontal: spacing.sm,
-      borderRadius: 14,
-      justifyContent: 'center',
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: c.border,
-      backgroundColor: c.surfaceMuted,
-    },
-    pillCore: { backgroundColor: c.accentSoft, borderColor: c.accentSoft },
-    pillParallel: { backgroundColor: c.surface, borderColor: c.accent, borderStyle: 'dashed', borderWidth: 1 },
-    pillTextParallel: { color: c.accent },
-    pillOn: { backgroundColor: c.accent, borderColor: c.accent },
-    pillText: { fontSize: 13, fontWeight: '600', color: c.textMuted, writingDirection: 'rtl' },
-    pillTextCore: { color: c.accent, fontWeight: '700' },
-    pillTextOn: { color: c.surface },
     card: {
       borderRadius: radius.md,
       borderWidth: StyleSheet.hairlineWidth,

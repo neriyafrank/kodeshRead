@@ -3403,8 +3403,8 @@ async function libraryCatalogTests() {
   await check('commentary drawer: one uniform list - no עיקריים / נוספים UI, order still primary-first, only תרגומים / מקבילים / מקור are badged', () => {
     const ui = fs.readFileSync(path.join(ROOT, 'src/components/reader/CommentaryPane.tsx'), 'utf8');
     const code = ui.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
-    // (The `?` hint says "... בנוסף לפרשנים אחרים": a sentence about multi-select, not a section label.)
-    assert.ok(!/עיקריים|נוספים|אחרים/.test(code.replace('בנוסף לפרשנים אחרים', '')), 'no primary / other labels in the drawer');
+    const picker = fs.readFileSync(path.join(ROOT, 'src/components/reader/CommentatorPicker.tsx'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+    assert.ok(!/עיקריים|נוספים|אחרים/.test(code + picker), 'no primary / other labels in the drawer or its commentator dropdown');
     assert.ok(!/g\.core|\.core\b/.test(code), 'no per-commentator styling by primary status');
     assert.ok(!/pillCore[^\n]*g\.|g\.[^\n]*pillCore/.test(code) && !/tierCore/.test(code));
     // The order is intact: canonical commentators first, the rest after, deterministic.
@@ -5231,10 +5231,10 @@ function legacyCommentaryReference() {
 }
 
 /**
- * Progressive (viewport-first) commentary drawer (shared/commentaryLoad.js) + the chip bar's RTL layout
+ * Progressive (viewport-first) commentary drawer (shared/commentaryLoad.js) + the commentator dropdown
  * (CommentaryPane.tsx): the first frame reads every commentator's header but the text of the top open cards only,
  * the rest arrives in the background, and the finished result is EXACTLY the full load (entries + parallels -> groups);
- * no vocalization detection on this path; the chip strip starts flush at the right edge after every paragraph step.
+ * no vocalization detection on this path; the commentator dropdown (title bar) replaced the chip strip.
  */
 async function commentaryProgressiveTests() {
   const { DatabaseSync } = require('node:sqlite');
@@ -5345,7 +5345,7 @@ async function commentaryProgressiveTests() {
       while (!yieldRelease) await new Promise((resolve) => setImmediate(resolve));
       const first = s.snapshot();
       assert.ok(first.ready && !first.complete);
-      // A pending (collapsed / off-screen) commentator picked from the chip bar while phase 2 waits: read now.
+      // A pending (collapsed / off-screen) commentator picked from the commentator dropdown while phase 2 waits: read now.
       const pending = first.groups.find((g) => g.pending);
       assert.ok(pending, 'there is a pending commentator');
       await s.want([pending.bookId]);
@@ -5372,7 +5372,7 @@ async function commentaryProgressiveTests() {
       assert.strictEqual(cache.peek({}, 'a'), undefined, 'another library generation sees nothing');
     });
 
-    await check('progressive drawer: a chip selection is the first frame (selected books only); a paragraph with parallel works only reads them in phase 1', async () => {
+    await check('progressive drawer: a commentator selection is the first frame (selected books only); a paragraph with parallel works only reads them in phase 1', async () => {
       const lib = router();
       const line = verse(1, 2);
       const final = await fullGroups(lib, BASE, line);
@@ -5426,52 +5426,44 @@ async function commentaryProgressiveTests() {
     assert.ok(!/[֑-ׇ]\]|NIKUD_GLOB|TAAMIM_GLOB/.test(fs.readFileSync(path.join(ROOT, 'shared', 'commentaryLoad.js'), 'utf8')), 'no mark scan in the loader');
   });
 
-  await check('chip bar: native RTL strip (no reversed LTR strip kept at its end by scrollToEnd); reset to the start edge on every paragraph', () => {
-    const pane = fs.readFileSync(path.join(ROOT, 'src', 'components', 'reader', 'CommentaryPane.tsx'), 'utf8');
-    const bar = pane.slice(pane.indexOf('testID="commentary-chipstrip"'), pane.indexOf('testID="commentary-help"'));
-    assert.ok(bar.length > 200, 'chip strip found');
-    assert.ok(!/onContentSizeChange|scrollToEnd|nativeDir\('ltr'\)|setWebDir\(n, 'ltr'\)|\.reverse\(\)|minWidth/.test(bar), 'no LTR + reverse + scrollToEnd / minWidth state');
-    assert.ok(/setWebDir\(n, 'rtl'\)/.test(bar) && bar.indexOf('commentary-chip-all') < bar.indexOf('chips.map'), 'RTL strip, הכל first (the right / start edge)');
-    assert.ok(/scrollToRtlStart\(pillsRef\.current\);\s*\}, \[key\]\)/.test(pane), 'back to the start edge on every paragraph');
-    assert.ok(/flexGrow: 1[^}]*justifyContent: 'flex-start'[^}]*flexDirection: 'row'/.test(pane), 'a short row fills the strip in one layout pass (flex-start = right in RTL)');
-    const dir = fs.readFileSync(path.join(ROOT, 'src', 'lib', 'direction.ts'), 'utf8');
-    assert.ok(/Platform\.OS === 'android'\) view\.scrollToEnd/.test(dir), 'Android: the RTL start is the max physical scrollX');
-
-    // Model of Android's ReactHorizontalScrollView (RN 0.88, views/scroll/ReactHorizontalScrollView.kt +
-    // ReactHorizontalScrollViewManager.scrollToEnd): Fabric runs a view command BEFORE the pending layout of the same
-    // frame is mounted; HorizontalScrollView.scrollTo clamps to the CURRENT child width; a child that only shrinks does
-    // not re-clamp scrollX; an RTL content view keeps its distance from the right edge (adjustPositionForContentChangeRTL).
-    const V = 400; // strip width
-    const strip = (rtl) => ({ rtl, w: 0, x: 0 });
-    const clamp = (s, x) => Math.max(0, Math.min(x, Math.max(0, s.w - V)));
-    const layout = (s, w) => {
-      const old = s.w;
-      s.w = Math.max(w, V); // a short row fills the strip (minWidth before, flexGrow now)
-      if (s.rtl) s.x = clamp(s, w - (old - s.x)); // adjustPositionForContentChangeRTL
-    };
-    const scrollToEnd = (s) => (s.x = clamp(s, s.w));
-    /** Right edge of the first chip (הכל) in viewport coordinates; V = flush with the strip's right edge. */
-    const allRight = (s) => s.w - s.x; // both layouts put הכל at the content's right end (LTR: the last of reversed chips)
-    // Old: onContentSizeChange -> scrollToEnd runs against the old (wider) child, then the narrower row is mounted and
-    // scrollX stays. New: scrollToRtlStart, in either order (the RTL adjustment keeps the distance from the right edge).
-    const step = (s, w, commandFirst = true) => (commandFirst ? (scrollToEnd(s), layout(s, w)) : (layout(s, w), scrollToEnd(s)));
-    const legacy = strip(false);
-    layout(legacy, 900);
-    scrollToEnd(legacy);
-    assert.strictEqual(allRight(legacy), V, 'old strip: flush after open');
-    step(legacy, 600);
-    assert.strictEqual(V - allRight(legacy), 300, 'old strip after a shorter list: a 300px blank gap right of הכל (the bug)');
-    const fixed = strip(true);
-    layout(fixed, 900);
-    assert.strictEqual(allRight(fixed), V, 'RTL strip: flush on open, no scroll command needed');
-    for (const [w, first] of [[600, true], [1200, false], [300, true], [900, true], [450, false]]) {
-      step(fixed, w, first);
-      assert.strictEqual(allRight(fixed), V, `RTL strip flush after a step to width ${w}`);
-    }
-    // A user swipe toward the end (physical left), then a step: back at the start.
-    fixed.x = 0;
-    step(fixed, 700);
-    assert.strictEqual(allRight(fixed), V);
+  await check('commentator dropdown: no סנכרון toggle (always following), no chip strip; trigger + popover in its own window, checkbox at the RTL start of each row', () => {
+    const strip = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '').replace(/\{\/\*[\s\S]*?\*\/\}/g, '');
+    const pane = strip(fs.readFileSync(path.join(ROOT, 'src', 'components', 'reader', 'CommentaryPane.tsx'), 'utf8'));
+    const picker = strip(fs.readFileSync(path.join(ROOT, 'src', 'components', 'reader', 'CommentatorPicker.tsx'), 'utf8'));
+    const reader = strip(fs.readFileSync(path.join(ROOT, 'src', 'components', 'reader', 'BookReader.tsx'), 'utf8'));
+    const settings = strip(fs.readFileSync(path.join(ROOT, 'src', 'state', 'settingsStore.ts'), 'utf8'));
+    const overlay = strip(fs.readFileSync(path.join(ROOT, 'src', 'components', 'Overlay.tsx'), 'utf8'));
+    // סנכרון is gone; following the reading line is permanent while the drawer is open.
+    assert.ok(!/סנכרון|commentary-follow|commentaryFollow|followBtn/.test(pane), 'no סנכרון button in the drawer');
+    assert.ok(!/commentaryFollow|follow\?: boolean/.test(settings), 'no follow setting');
+    assert.ok(/followRef\.current = selectedLine != null;/.test(reader) && !/commentaryFollow/.test(reader), 'the reader always follows while the drawer is open');
+    assert.ok(/followRef\.current && Date\.now\(\) >= settleUntil\.current\) followReadingLine/.test(reader), "the app's own scroll (revealing a tapped paragraph) never re-syncs the drawer");
+    // No chip strip / long-press help; the dropdown sits in the title bar where סנכרון was.
+    for (const gone of ['commentary-chipstrip', 'commentary-chipbar', "'commentary-chip'", 'commentary-chip-all', 'commentary-help', 'scrollToRtlStart', 'onLongPress={() => onChip', 'FIRST_FRAME_CHIPS']) assert.ok(!pane.includes(gone), `${gone} is gone`);
+    const header = pane.slice(pane.indexOf('testID="commentary-title"'), pane.indexOf('testID="commentary-close"'));
+    assert.ok(header.indexOf('commentary-next') < header.indexOf('<CommentatorPicker') && header.indexOf('<CommentatorPicker') < header.indexOf('commentary-tools-toggle'), 'title, ‹ ›, dropdown trigger, sliders, ✕');
+    assert.ok(/onOnly=\{\(g\) => onPick\(g, 'only'\)\}/.test(pane) && /onToggle=\{\(g\) => onPick\(g, 'toggle'\)\}/.test(pane) && /onAll=\{pickAll\}/.test(pane), 'name = only, checkbox = toggle, הכל = clear');
+    assert.ok(pane.includes('selectionLabel(ranked, selection'), 'trigger text from shared/commentaryRank.js selectionLabel');
+    // The popover (Overlay.tsx Popover): a Modal (own window: never clipped by the drawer on Android / web), closed by
+    // Back / Escape and the backdrop.
+    assert.ok(/<Popover\s+anchor=\{anchor\}\s+onClose=\{close\}/.test(picker) && /backdropTestID="commentary-picker-backdrop"/.test(picker) && !/<Modal\b/.test(picker), 'the dropdown uses the shared Popover');
+    const pop = overlay.slice(overlay.indexOf('export function Popover'));
+    assert.ok(/<Modal transparent visible animationType="none" onRequestClose=\{onClose\} statusBarTranslucent navigationBarTranslucent>/.test(pop), 'Popover: Back / Escape close, window coordinates');
+    assert.ok(/<Pressable style=\{StyleSheet\.absoluteFill\} onPress=\{onClose\}/.test(pop), 'tap outside closes');
+    assert.ok(/maxHeight: p\.maxHeight/.test(pop) && /insets\.bottom/.test(overlay.slice(overlay.indexOf('export function popoverPlacement'))), 'capped to the room on screen (above the navigation bar)');
+    assert.ok(/measureInWindow/.test(picker) && /if \(open\) return close\(\);/.test(picker), 'placed from the trigger; a second tap on the trigger closes');
+    assert.ok(/<FlatList/.test(picker) && /contentHeight=\{HEADER_H \+ items\.length \* PICKER_ROW_H\}/.test(picker), 'a vertical, height-capped list (40+ commentators scroll)');
+    // Each row: checkbox FIRST (= right / start edge in RTL) keeps the list open; the name closes it.
+    const row = picker.slice(picker.indexOf('const renderRow'), picker.indexOf('return (\n    <>'));
+    assert.ok(row.indexOf('commentary-picker-check') < row.indexOf('commentary-picker-name'), 'checkbox before the name (RTL start)');
+    const checkPress = row.slice(row.lastIndexOf('onPress', row.indexOf('commentary-picker-check')), row.indexOf('commentary-picker-check'));
+    assert.ok(/onToggle\(item\)/.test(checkPress) && !/close\(\)/.test(checkPress), 'checkbox: toggle, list stays open');
+    const namePress = row.slice(row.lastIndexOf('onPress', row.indexOf('commentary-picker-name')), row.indexOf('commentary-picker-name'));
+    assert.ok(/onOnly\(item\);\s*close\(\);/.test(namePress), 'name: only this commentator, list closes');
+    assert.ok(/onAll\(\);\s*close\(\);/.test(picker) && picker.indexOf('commentary-picker-all') < picker.indexOf('commentary-picker-list'), 'הכל first (list header), closes');
+    assert.ok(/PICKER_ROW_H = 44/.test(picker) && /checkTarget: \{ width: PICKER_ROW_H, height: PICKER_ROW_H/.test(picker), 'checkbox touch target 44x44');
+    assert.ok(!/(paddingLeft|paddingRight|marginLeft|marginRight)/.test(picker), 'RTL-safe styles');
+    assert.ok(!fs.readFileSync(path.join(ROOT, 'src', 'lib', 'direction.ts'), 'utf8').includes('scrollToRtlStart'), 'the chip strip helper is gone');
   });
 }
 
@@ -8494,7 +8486,7 @@ async function commentaryRankTests() {
     assert.deepStrictEqual(names(rank.filterCommentaries(pinnedT, { query: 'רמ' })), ['רמב"ן']);
   });
 
-  await check('commentary chip bar: הכל / single tap / long-press multi-select state machine', () => {
+  await check('commentator dropdown: הכל / name = only / checkbox = add-remove state machine + trigger label', () => {
     const ranked = rank.rankCommentaries(TANACH, {});
     const keyOf = (n) => ranked.find((r) => r.displayName === n).key;
     const shown = (sel) => names(rank.selectCommentaries(ranked, sel));
@@ -8504,28 +8496,34 @@ async function commentaryRankTests() {
     // Default הכל: everything, canonical order (רש"י ahead of רמב"ן ahead of אבן עזרא).
     assert.deepStrictEqual(shown(sel), all);
     assert.ok(all.indexOf('רש"י') < all.indexOf('רמב"ן') && all.indexOf('רמב"ן') < all.indexOf('אבן עזרא'));
-    // Tap: isolate one commentator; tap it again -> הכל.
-    sel = rank.nextSelection(sel, RASHI, 'tap');
+    assert.strictEqual(rank.selectionLabel(ranked, sel), 'הכל');
+    // Name: only that commentator, whatever was selected (the same name again keeps it).
+    sel = rank.nextSelection(sel, RASHI, 'only');
     assert.deepStrictEqual(shown(sel), ['רש"י']);
-    assert.deepStrictEqual(rank.nextSelection(sel, RASHI, 'tap'), []);
-    assert.deepStrictEqual(shown(rank.nextSelection(sel, RASHI, 'tap')), all);
-    // Tapping another chip while one is isolated switches the focus.
-    assert.deepStrictEqual(rank.nextSelection(sel, RAMBAN, 'tap'), [RAMBAN]);
+    assert.strictEqual(rank.selectionLabel(ranked, sel), 'רש"י');
+    assert.deepStrictEqual(rank.nextSelection(sel, RASHI, 'only'), [RASHI]);
+    assert.deepStrictEqual(rank.nextSelection(sel, RAMBAN, 'only'), [RAMBAN]);
+    assert.deepStrictEqual(rank.nextSelection([RASHI, RAMBAN, IBN], IBN, 'only'), [IBN], 'a name replaces a multi-selection');
     // הכל (clear) restores everything from any selection.
     assert.deepStrictEqual(shown([]), all);
-    // Long-press adds a second commentator; shown in canonical order whatever the tap order.
-    const two = rank.nextSelection([RAMBAN], RASHI, 'longpress');
+    // Checkbox: from הכל it starts a selection; then it adds / removes, shown in canonical order whatever the tap order.
+    assert.deepStrictEqual(rank.nextSelection([], IBN, 'toggle'), [IBN], 'from הכל a checkbox selects just that one');
+    const two = rank.nextSelection([RAMBAN], RASHI, 'toggle');
     assert.deepStrictEqual(two, [RAMBAN, RASHI]);
     assert.deepStrictEqual(shown(two), ['רש"י', 'רמב"ן']);
-    // From הכל a long-press isolates (nothing to add to).
-    assert.deepStrictEqual(rank.nextSelection([], IBN, 'longpress'), [IBN]);
-    // 2+ selected: both tap and long-press toggle chips in / out.
-    const three = rank.nextSelection(two, IBN, 'tap');
+    assert.strictEqual(rank.selectionLabel(ranked, two), 'רש"י +1', 'first name in rank order + the count of the others');
+    const three = rank.nextSelection(two, IBN, 'toggle');
     assert.deepStrictEqual(shown(three), ['רש"י', 'רמב"ן', 'אבן עזרא']);
-    const back = rank.nextSelection(three, RAMBAN, 'longpress');
+    assert.strictEqual(rank.selectionLabel(ranked, three), 'רש"י +2');
+    const back = rank.nextSelection(three, RAMBAN, 'toggle');
     assert.deepStrictEqual(shown(back), ['רש"י', 'אבן עזרא']);
-    assert.deepStrictEqual(rank.nextSelection(back, IBN, 'tap'), [RASHI], 'down to one -> single focus');
-    assert.deepStrictEqual(rank.nextSelection([RASHI], RASHI, 'longpress'), [], 'removing the last one -> הכל');
+    assert.deepStrictEqual(rank.nextSelection(back, IBN, 'toggle'), [RASHI], 'down to one');
+    assert.deepStrictEqual(rank.nextSelection([RASHI], RASHI, 'toggle'), [], 'unchecking the last one -> הכל');
+    // The label counts selected commentators absent from this paragraph too, and names them when none is here.
+    const noRashi = rank.rankCommentaries(TANACH.filter((t) => !/רשי/.test(t.bookTitle)), {});
+    assert.strictEqual(rank.selectionLabel(noRashi, [RASHI, RAMBAN]), 'רמב"ן +1');
+    assert.strictEqual(rank.selectionLabel(noRashi, [RASHI], (k) => (k === RASHI ? 'רש"י' : null)), 'רש"י');
+    assert.strictEqual(rank.selectionLabel(noRashi, [RASHI, 'x']), '2 מפרשים', 'no name known at all');
     // Sticky across verses: the same selection filters another passage; commentators it lacks are ignored.
     const otherVerse = rank.rankCommentaries(TANACH.filter((t) => !/רשי/.test(t.bookTitle)), {});
     assert.deepStrictEqual(names(rank.selectCommentaries(otherVerse, two)), ['רמב"ן']);
@@ -9155,7 +9153,7 @@ async function navHistoryTests() {
       assert.ok(s.includes('headerBackVisible: false') && s.includes('<HomeBackButton onPress={nav.back} />') && !s.includes('nav.goHome'), f);
     }
     const ov = src('src/components/Overlay.tsx');
-    assert.strictEqual((ov.match(/onRequestClose=\{onClose\}/g) || []).length, 2, 'bottom sheets and drawers close on system Back before the stack pops');
+    assert.strictEqual((ov.match(/onRequestClose=\{onClose\}/g) || []).length, 3, 'bottom sheets, drawers and popovers close on system Back before the stack pops');
   });
   await check('quick jump: opening a source clears the query + results + keyboard (Home stays tidy); full-text search keeps its query', () => {
     const src = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
@@ -9340,7 +9338,7 @@ async function navHistoryTests() {
     const modalUsers = walk(path.join(ROOT, 'src')).filter((f) => /<Modal\b/.test(fs.readFileSync(f, 'utf8')));
     assert.deepStrictEqual(modalUsers.map((f) => path.relative(ROOT, f)), [path.join('src', 'components', 'Overlay.tsx')]);
     const overlay = src('src/components/Overlay.tsx');
-    assert.strictEqual((overlay.match(/<Modal [^>]*statusBarTranslucent navigationBarTranslucent>/g) || []).length, 2, 'BottomSheet + SideDrawer windows are edge-to-edge');
+    assert.strictEqual((overlay.match(/<Modal [^>]*statusBarTranslucent navigationBarTranslucent>/g) || []).length, 3, 'BottomSheet + SideDrawer + Popover windows are edge-to-edge');
     assert.ok(overlay.includes('paddingBottom: insets.bottom + 12'), 'BottomSheet (Aa, tabs, scope) clears the buttons');
     assert.ok(overlay.includes('paddingTop: insets.top, paddingBottom: insets.bottom'), 'SideDrawer (TOC) clears both bars');
   });
@@ -9873,7 +9871,7 @@ async function typographyTests() {
     const { persist, createJSONStorage } = require('zustand/middleware');
     const mem = new Map();
     const storage = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => void mem.set(k, v), removeItem: (k) => void mem.delete(k) };
-    const defaults = { fontFamily: typo.DEFAULT_FONT, fontSize: 20, lineHeight: typo.LINE_HEIGHT.default, theme: 'light', showNikkud: true, showCantillation: true, commentaryRatio: 0.42, commentaryFollow: false };
+    const defaults = { fontFamily: typo.DEFAULT_FONT, fontSize: 20, lineHeight: typo.LINE_HEIGHT.default, theme: 'light', showNikkud: true, showCantillation: true, commentaryRatio: 0.42 };
     const make = () =>
       createStore(
         persist((set) => ({ ...defaults, set: (patch) => set(patch) }), {
@@ -9905,7 +9903,7 @@ async function typographyTests() {
     st = make();
     await settle(st);
     let s = st.getState();
-    assert.deepStrictEqual([s.fontFamily, s.fontSize, s.lineHeight, s.theme, s.showCantillation, s.commentaryRatio, s.commentaryFollow], ['taameyFrank', 22, 1.55, 'dark', false, 0.5, true]);
+    assert.deepStrictEqual([s.fontFamily, s.fontSize, s.lineHeight, s.theme, s.showCantillation, s.commentaryRatio], ['taameyFrank', 22, 1.55, 'dark', false, 0.5]);
     mem.set('kodeshread.appearance', JSON.stringify({ version: 2, state: { fontFamily: 'david', lineHeight: 2.1, theme: 'sepia' } }));
     st = make();
     await settle(st);
@@ -11130,18 +11128,18 @@ async function parallelWorksTests() {
   }
 
   // ---- 4. UI wiring + CI scripts -----------------------------------------------------------------
-  await check('UI wiring: the drawer separates מקבילים / תרגומים from מפרשים (kind pills, dashed parallel chips, section, prominent פתח בספר) in the compact layout', () => {
+  await check('UI wiring: the drawer separates מקבילים / תרגומים from מפרשים (⇄ dropdown rows, section, prominent פתח בספר) in the compact layout', () => {
     const pane = fs.readFileSync(path.join(ROOT, 'src/components/reader/CommentaryPane.tsx'), 'utf8');
     // (mergeParallelGroups / parallelGroups run in shared/commentaryLoad.js, the drawer's progressive loader.)
     const loader = fs.readFileSync(path.join(ROOT, 'shared/commentaryLoad.js'), 'utf8');
     assert.ok(loader.includes('mergeParallelGroups') && loader.includes('parallelGroups'), 'parallel groups merged by the loader');
-    for (const id of ['findParallels', 'createCommentaryLoad', 'commentary-chip-parallel', 'parallel-group', 'parallel-group-name', 'parallel-section', 'parallel-open', 'parallel-focus-row', 'parallel-block', 'מקבילים', 'ספרים עצמאיים']) assert.ok(pane.includes(id), id);
-    assert.ok(!pane.includes('commentary-kind-') && !pane.includes('KIND_LABELS') && !pane.includes('setKindFilter'), 'no פרשנים / תרגומים / מקבילים category buttons in the chip strip');
-    assert.ok(pane.includes("testID={par ? 'commentary-chip-parallel' : 'commentary-chip'}"), 'parallels and targumim are plain chips');
+    for (const id of ['findParallels', 'createCommentaryLoad', 'parallel-group', 'parallel-group-name', 'parallel-section', 'parallel-open', 'parallel-focus-row', 'parallel-block', 'מקבילים', 'ספרים עצמאיים']) assert.ok(pane.includes(id), id);
+    assert.ok(!pane.includes('commentary-kind-') && !pane.includes('KIND_LABELS') && !pane.includes('setKindFilter'), 'no פרשנים / תרגומים / מקבילים category buttons');
+    const picker = fs.readFileSync(path.join(ROOT, 'src/components/reader/CommentatorPicker.tsx'), 'utf8');
+    assert.ok(pane.includes('items={ranked}') && picker.includes("par ? '⇄ ' : ''"), 'parallels and targumim are plain (⇄) rows of the commentator dropdown');
     assert.ok(/header: \{[^}]*height: 36/.test(pane), 'compact 36px title bar');
-    assert.ok(/pill: \{[^}]*height: 28/.test(pane), '28px chips');
+    assert.ok(/trigger: \{[^}]*height: 26/.test(picker), 'compact dropdown trigger in the title bar');
     assert.ok(/focusRow: \{[^}]*height: 28/.test(pane), 'ultra-slim focus row');
-    assert.ok(/pillParallel: \{[^}]*borderStyle: 'dashed'/.test(pane));
     assert.ok(pane.includes('{g.block || par ? null : ('), 'no per-paragraph path in a block / parallel unit (named once in the header)');
     assert.ok(!/(paddingLeft|paddingRight|marginLeft|marginRight)/.test(pane), 'RTL-safe styles');
     const reader = fs.readFileSync(path.join(ROOT, 'src/components/reader/BookReader.tsx'), 'utf8');

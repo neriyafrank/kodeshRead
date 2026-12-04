@@ -38,10 +38,9 @@ export const COMMENTARY_RATIO = { min: 0.22, max: 0.85, default: 0.42 };
 interface SettingsState extends AppearanceSettings {
   /** Height of the commentary drawer as a fraction of the reader area. */
   commentaryRatio: number;
-  /** The commentary drawer follows the paragraph at the reading line while scrolling. */
-  commentaryFollow: boolean;
   set: (patch: Partial<AppearanceSettings>) => void;
-  setCommentary: (patch: { ratio?: number; follow?: boolean }) => void;
+  /** (The drawer always follows the reading line while scrolling: no setting, no toggle.) */
+  setCommentary: (patch: { ratio?: number }) => void;
   reset: () => void;
 }
 
@@ -61,11 +60,9 @@ export const useSettings = create<SettingsState>()(
     (set) => ({
       ...DEFAULT_APPEARANCE,
       commentaryRatio: COMMENTARY_RATIO.default,
-      commentaryFollow: false,
-      setCommentary: ({ ratio, follow }) =>
+      setCommentary: ({ ratio }) =>
         set((s) => ({
           commentaryRatio: ratio == null ? s.commentaryRatio : clamp(Math.round(ratio * 1000) / 1000, COMMENTARY_RATIO.min, COMMENTARY_RATIO.max),
-          commentaryFollow: follow ?? s.commentaryFollow,
         })),
       set: (patch) =>
         set((s) => ({
@@ -83,8 +80,9 @@ export const useSettings = create<SettingsState>()(
       version: APPEARANCE_VERSION,
       migrate: (persisted, version) => migrateAppearance(persisted as Record<string, unknown>, version) as unknown as SettingsState,
       // Unknown font keys / themes in storage (e.g. from a newer build) fall back to the defaults.
+      // (A stored `commentaryFollow` from the old סנכרון toggle is unused, and dropped by partialize on the next write.)
       merge: (persisted, current) => ({ ...current, ...(sanitizeAppearance(persisted as Record<string, unknown>) as Partial<SettingsState>) }),
-      partialize: ({ fontFamily, fontSize, lineHeight, theme, showNikkud, showCantillation, commentaryRatio, commentaryFollow }) => ({
+      partialize: ({ fontFamily, fontSize, lineHeight, theme, showNikkud, showCantillation, commentaryRatio }) => ({
         fontFamily,
         fontSize,
         lineHeight,
@@ -92,7 +90,6 @@ export const useSettings = create<SettingsState>()(
         showNikkud,
         showCantillation,
         commentaryRatio,
-        commentaryFollow,
       }),
     },
   ),

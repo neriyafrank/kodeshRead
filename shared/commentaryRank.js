@@ -544,22 +544,35 @@ function kindCounts(ranked) {
 }
 
 // ---------------------------------------------------------------------------
-// Commentator selection (chip bar gestures). `selection` is a list of commentator keys;
+// Commentator selection (the drawer's commentator dropdown). `selection` is a list of commentator keys;
 // empty = הכל. Display order is always the canonical rank order, never the tap order.
 // ---------------------------------------------------------------------------
 
 /**
- * Next selection after a gesture on commentator chip `key`.
- *   tap:       all / another single -> only `key`; the isolated chip again -> all;
- *              with 2+ selected it toggles `key` in / out of the set.
- *   longpress: toggles `key` into / out of the current set (from הכל it isolates `key`).
+ * Next selection after a gesture on commentator `key` in the dropdown.
+ *   only:   the row's NAME was tapped -> only `key` (replaces any selection; the dropdown closes);
+ *   toggle: the row's CHECKBOX was tapped -> `key` in / out of the current set (the dropdown stays open);
+ *           from הכל it starts the set with `key`; unchecking the last one is הכל again.
  * An empty result is הכל.
  */
 function nextSelection(selection, key, gesture) {
   const sel = selection || [];
-  const has = sel.includes(key);
-  if (gesture === 'tap' && sel.length < 2) return has ? [] : [key];
-  return has ? sel.filter((k) => k !== key) : [...sel, key];
+  if (gesture === 'only') return [key];
+  return sel.includes(key) ? sel.filter((k) => k !== key) : [...sel, key];
+}
+
+/**
+ * Text of the dropdown trigger: `הכל`, one name (`רש"י`), or the first selected name in canonical order + the count of the
+ * others (`רש"י +2`). Keys of commentators absent from this paragraph still count; `nameOf(key)` names them when none
+ * of the selection is on this paragraph (else `N מפרשים`).
+ */
+function selectionLabel(ranked, selection, nameOf) {
+  const sel = selection || [];
+  if (!sel.length) return 'הכל';
+  const here = selectCommentaries(ranked || [], sel);
+  const first = here.length ? here[0].displayName : sel.map((k) => (nameOf ? nameOf(k) : null)).find(Boolean);
+  if (!first) return `${sel.length} מפרשים`;
+  return sel.length === 1 ? first : `${first} +${sel.length - 1}`;
 }
 
 /** Ranked items shown for `selection` (canonical order; keys absent from this passage are ignored). */
@@ -592,6 +605,7 @@ function scopeSelection(state, bookId, availableKeys) {
 
 module.exports = {
   nextSelection,
+  selectionLabel,
   scopeSelection,
   selectCommentaries,
   CORE_LISTS,

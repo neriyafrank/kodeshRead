@@ -79,17 +79,21 @@ lightweight APK with downloadable / on-device-indexed libraries (M5, see
     (Otzaria's `רשי`, `מלבים` → רש"י, מלבי"ם).
   * Only favorites + the top 3 open by default; the rest are one-line headers. Cards you open or
     close keep that state as the drawer moves between verses.
-  * A sticky tools header (from 4 commentators), folded away by default so the commentaries start
-    right under the title bar; the sliders button in the title bar unfolds it, and carries a dot
-    while a name filter or a view chip is active. It holds a **חפש פרשן…** filter that understands Torah
-    abbreviations (`מ"ב`, `אב"ע`, `תוס'`, `רש`), view chips **הכל** / **עיקריים** / **מועדפים ⭐**,
-    **פתח הכל / כווץ הכל**, and a horizontal RTL strip of commentator pills in priority order — one
-    tap scrolls to that commentator and opens it.
+  * A commentator dropdown in the title bar shows the active filter (**הכל ▾**, **רש"י ▾**,
+    **רש"י +2 ▾**). It opens a scrollable list: **הכל** first, then every commentator of the paragraph
+    in priority order. Tap a commentator's **name** to show only it (the list closes); tap the
+    **checkbox** on its right to add or remove it from the selection (the list stays open, so you
+    can check several; unchecking the last one returns to **הכל**). Tap outside, the button again,
+    or Back to close it. The selection stays while you move between verses of the same book.
+  * A tools row (from 4 commentators), folded away by default so the commentaries start right
+    under the title bar; the sliders button in the title bar unfolds it, and carries a dot while a
+    name filter is active. It holds a **חפש פרשן…** filter that understands Torah abbreviations
+    (`מ"ב`, `אב"ע`, `תוס'`, `רש`) and **פתח הכל / כווץ הכל**.
   * **פתח בספר ↗** on a card opens the commentary at its whole block (highlighted); the small ↗
     beside each paragraph opens that exact line in a tab.
   * Drag the grabber to resize (or tap it to toggle short/tall; the size persists). Use → / ←
-    to step to the previous or next paragraph with commentaries (the text scrolls along), and
-    **סנכרון** to make the drawer follow the reading line while you scroll.
+    to step to the previous or next paragraph with commentaries (the text scrolls along). The
+    drawer always follows the reading line while you scroll the text.
   * Links work in both directions: open a commentary and its drawer shows the source line.
   * It uses the active theme (Light / Sepia / Dark), font, size, line height and niqqud
     setting.
