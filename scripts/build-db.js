@@ -13,7 +13,8 @@
  *                       the self-tests. The APK does NOT bundle it any more: the app downloads
  *                       the release artifact, or indexes books on the device.)
  *   --links=<dir|auto|none>  line-exact link files (Otzaria `links/*_links.json`, or CSV) -> the `links`
- *                       table (commentary + targum rows only, validated: shared/indexer.js indexLinks).
+ *                       table (commentary + targum + quoting commentary rows only, validated: shared/indexer.js indexLinks;
+ *                       quoting commentary keeps its own type for the drawer's "פרשנות מצטטת" section).
  *                       `auto` finds the `links/` folder of an Otzaria checkout (next to `אוצריא`, as in
  *                       Sivan22/otzaria-library). Default: raw_links/sample for --source=sample, `auto` for
  *                       --scope builds (the cloud library), none otherwise. Heading alignment

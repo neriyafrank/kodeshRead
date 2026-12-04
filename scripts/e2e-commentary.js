@@ -25,6 +25,11 @@
  * תוספות, a ⇄ row in the commentator dropdown (no category entries); picking it shows the opening of the
  * Mishnah perek with a filled "פתח בספר ↗", which opens it; from the Mishnah the drawer shows the
  * Bavli's perek (cut at "הדרן עלך") and opens it back.
+ *
+ * Quoting commentary (פרשנות מצטטת, shared/quotingCommentary.js) on בראשית לט:ז: אונקלוס (פרק לט, inline (ז)) and רש"י on לט:ז
+ * stay direct; רש"י on לז:ב (stored as plain `commentary`, like the published library) gets its own folded card under a
+ * "פרשנות מצטטת (1)" header after the direct cards, badged, with its own location; filtering to רש"י shows both apart; the
+ * sliders row's persisted switch hides / shows the section.
  */
 'use strict';
 
@@ -973,6 +978,83 @@ try {
     await page.waitForFunction(() => /^\s*שבת/.test(document.querySelector('[data-testid^="tab-"][aria-selected="true"]')?.innerText || ''), null, { timeout: 15000 });
     await tid('para-3').waitFor({ timeout: 15000 });
     step('reverse direction: משנה שבת פרק א -> בבלי שבת פרק א (perek cut at "הדרן עלך"), opened in the reader');
+
+    // --- Quoting commentary (פרשנות מצטטת): בראשית לט:ז. The sample stores רש"י on לז:ב -> לט:ז as plain `commentary`, like
+    // the published cloud library (shared/quotingCommentary.js detects it app-side) --------------------------------------
+    await page.evaluate(() => localStorage.removeItem('kodeshread.commentary'));
+    const openVerse = async () => {
+      await page.goto(BASE + '/', { timeout: 180000 });
+      await tid('quick-jump-input').last().waitFor({ timeout: 180000 });
+      await tid('quick-jump-input').last().fill('בראשית לט ז');
+      await page.locator('[data-testid="quick-jump-result"]', { hasText: 'בראשית' }).last().click();
+      await tid('para-1197').last().waitFor({ timeout: 20000 });
+      await page.waitForTimeout(400);
+      await tid('para-1197').last().click();
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="commentary-group"]').length === 2, null, { timeout: 10000 });
+    };
+    await openVerse();
+    await tid('quoting-group').waitFor({ timeout: 10000 });
+    assert.deepStrictEqual(await tid('commentary-group-name').allInnerTexts(), ['אונקלוס', 'רש"י'], 'direct: אונקלוס (פרק לט, inline (ז)) + רש"י on לט:ז');
+    assert.deepStrictEqual(await tid('quoting-group-name').allInnerTexts(), ['רש"י'], 'quoting: רש"י on לז:ב');
+    assert.strictEqual((await tid('quoting-section-title').innerText()).trim(), 'פרשנות מצטטת (1)');
+    assert.deepStrictEqual((await tid('quoting-badge').allInnerTexts()).map((t) => t.trim()), ['פרשנות מצטטת']);
+    assert.strictEqual((await tid('quoting-location').innerText()).trim(), 'פרק לז · פסוק ב');
+    assert.strictEqual(await tid('commentary-tier').count(), 1, 'only אונקלוס (תרגומים) carries a role badge among the direct cards');
+    // Order: direct cards -> the פרשנות מצטטת header -> the quoting card.
+    const order = await page.evaluate(() => [...document.querySelectorAll('[data-testid="commentary-group"], [data-testid="quoting-section"], [data-testid="quoting-group"], [data-testid="parallel-section"]')].map((e) => e.getAttribute('data-testid')));
+    assert.deepStrictEqual(order, ['commentary-group', 'commentary-group', 'quoting-section', 'quoting-group']);
+    const title = (await tid('commentary-title').innerText()).trim();
+    assert.ok(/^מפרשים \(2\) · מצטטים \(1\)/.test(title), title);
+    // The direct רש"י keeps its own note (rank #2, right after אונקלוס); the quoting one starts folded, opens on a tap, and is
+    // never merged into it.
+    const directRashi = page.locator('[data-testid="commentary-group"]', { has: page.locator(`[data-testid="commentary-group-name"]:text-is('רש"י')`) });
+    assert.ok((await directRashi.innerText()).includes('משנעשה מושל') && !(await directRashi.innerText()).includes('דבתם רעה'), 'direct רש"י = לט:ז only');
+    assert.strictEqual(await tid('quoting-group-header').getAttribute('aria-expanded'), 'false', 'quoting starts folded');
+    assert.strictEqual(await tid('quoting-entry').count(), 0);
+    await tid('quoting-group-header').click();
+    await tid('quoting-entry').first().waitFor();
+    assert.ok((await tid('quoting-entry').first().innerText()).includes('דבתם רעה'), 'the quoting card is רש"י on לז:ב');
+    assert.ok((await directRashi.innerText()).includes('משנעשה מושל'), 'the direct card is unchanged');
+    assert.strictEqual(await directRashi.locator('[data-testid="commentary-group-header"]').getAttribute('aria-expanded'), 'true', 'opening the quoting card never toggles the direct one');
+    assert.deepStrictEqual(await pickerTexts(), ['הכל', 'אונקלוס', 'רש"י'], 'one dropdown row per commentator');
+    await shot('14-quoting-section');
+    step('quoting commentary: אונקלוס + רש"י (לט:ז) direct, then "פרשנות מצטטת (1)" with רש"י · פרשנות מצטטת · פרק לז · פסוק ב (folded, separate card); title מפרשים (2) · מצטטים (1)');
+
+    // Filtering to רש"י: the direct card first, the quoting one below under its header, both labelled.
+    await pickOnly('רש"י');
+    await labelIs('רש"י');
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid="commentary-group"]').length === 1 && document.querySelectorAll('[data-testid="quoting-group"]').length === 1, null, { timeout: 5000 });
+    assert.deepStrictEqual(await tid('commentary-group-name').allInnerTexts(), ['רש"י']);
+    assert.deepStrictEqual(await tid('quoting-group-name').allInnerTexts(), ['רש"י']);
+    const filtered = await page.evaluate(() => [...document.querySelectorAll('[data-testid="commentary-group"], [data-testid="quoting-section"], [data-testid="quoting-group"]')].map((e) => e.getAttribute('data-testid')));
+    assert.deepStrictEqual(filtered, ['commentary-group', 'quoting-section', 'quoting-group']);
+    assert.ok((await tid('commentary-list').innerText()).includes('משנעשה מושל') && (await tid('quoting-entry').first().innerText()).includes('דבתם רעה'), 'both open while filtered');
+    assert.strictEqual(await tid('commentary-focus-row').count(), 0, 'two cards: no single-card focus mode');
+    await shot('15-quoting-filtered');
+    await pickAll();
+    step('filter to רש"י: direct רש"י first, then "פרשנות מצטטת" with the quoting רש"י (badged), no merge');
+
+    // The persisted preference (sliders row): hide / show the quoting section.
+    await tid('commentary-tools-toggle').click();
+    await tid('commentary-quoting-toggle').waitFor();
+    assert.strictEqual(await tid('commentary-quoting-toggle').getAttribute('aria-checked'), 'true', 'on by default');
+    await tid('commentary-quoting-toggle').click();
+    await page.waitForFunction(() => !document.querySelector('[data-testid="quoting-group"]') && !document.querySelector('[data-testid="quoting-section"]'), null, { timeout: 5000 });
+    assert.deepStrictEqual(await tid('commentary-group-name').allInnerTexts(), ['אונקלוס', 'רש"י'], 'direct cards untouched');
+    assert.ok(!(await tid('commentary-title').innerText()).includes('מצטטים'), await tid('commentary-title').innerText());
+    assert.deepStrictEqual(await pickerTexts(), ['הכל', 'אונקלוס', 'רש"י']);
+    assert.strictEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('kodeshread.commentary')).state.showQuoting), false, 'persisted');
+    // Persisted across a reload.
+    await openVerse();
+    await page.waitForTimeout(500);
+    assert.strictEqual(await tid('quoting-group').count(), 0, 'still hidden after a reload');
+    await tid('commentary-tools-toggle').click();
+    assert.strictEqual(await tid('commentary-quoting-toggle').getAttribute('aria-checked'), 'false');
+    await tid('commentary-quoting-toggle').click();
+    await tid('quoting-group').waitFor({ timeout: 5000 });
+    assert.strictEqual((await tid('quoting-section-title').innerText()).trim(), 'פרשנות מצטטת (1)');
+    assert.strictEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('kodeshread.commentary')).state.showQuoting), true);
+    step('"הצג פרשנות מצטטת" switch in the sliders row hides / shows the section (persisted across reloads)');
 
     const real = errors.filter((e) => !/favicon|DevTools|Download the React DevTools/.test(e));
     assert.deepStrictEqual(real, [], 'console errors');

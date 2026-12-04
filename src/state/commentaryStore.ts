@@ -10,6 +10,8 @@
  *    verses of the SAME book; `selectionBookId` is the book it was
  *    picked in: on another book only the keys that exist there are kept, none = הכל (scopeSelection, applied by
  *    the drawer through `rescope`). Not persisted.
+ *  - showQuoting: the drawer's "פרשנות מצטטת" section (commentaries on OTHER passages that cite this one,
+ *    shared/quotingCommentary.js) is shown (default) or hidden; toggled in the drawer's tools row. Persisted.
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { create } from 'zustand';
@@ -25,6 +27,9 @@ interface CommentaryPrefsState {
   selectionBookId: number | null;
   /** Display names of picked commentators (the dropdown trigger names a selection absent from the shown paragraph). */
   names: Record<string, string>;
+  /** Show the quoting commentary section (default true). */
+  showQuoting: boolean;
+  setShowQuoting: (show: boolean) => void;
   togglePinned: (key: string) => void;
   setExpanded: (patch: Record<string, boolean>) => void;
   /** Dropdown gesture on commentator `key` in book `bookId`: `only` (its name) / `toggle` (its checkbox), see nextSelection. */
@@ -43,6 +48,8 @@ export const useCommentaryPrefs = create<CommentaryPrefsState>()(
       selection: [],
       selectionBookId: null,
       names: {},
+      showQuoting: true,
+      setShowQuoting: (show) => set({ showQuoting: !!show }),
       togglePinned: (key) =>
         set((s) => ({ pinned: s.pinned.includes(key) ? s.pinned.filter((k) => k !== key) : [...s.pinned, key] })),
       setExpanded: (patch) => set((s) => ({ expanded: { ...s.expanded, ...patch } })),
@@ -59,7 +66,7 @@ export const useCommentaryPrefs = create<CommentaryPrefsState>()(
       name: 'kodeshread.commentary',
       storage: createJSONStorage(() => AsyncStorage),
       version: 1,
-      partialize: ({ pinned }) => ({ pinned }),
+      partialize: ({ pinned, showQuoting }) => ({ pinned, showQuoting }),
     },
   ),
 );

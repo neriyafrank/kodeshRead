@@ -12,6 +12,19 @@ export interface LinkedEntry {
   block?: UnitBlock;
   /** An explicit link (Otzaria link file) points at exactly this paragraph. */
   direct?: boolean;
+  /** Quoting commentary: a note on ANOTHER passage that cites this one (link_type 'quoting'). */
+  quoting?: boolean;
+  quote?: QuoteInfo;
+}
+
+/** Where a quoting commentary really is. */
+export interface QuoteInfo {
+  /** The commentary's own unit ("פרק לז|פסוק ב"), '' when unknown. */
+  refKey: string;
+  /** Its unit is on another base book than the one being read. */
+  otherBase: boolean;
+  /** "פרק לז · פסוק ב" (from refKey, else the breadcrumb). */
+  location?: string;
 }
 
 /** A range of the linked book aligned with the selected unit ("פרק א|פסוק א"). */
@@ -71,7 +84,13 @@ export interface CommentaryGroup {
   parallel?: { family: string; work: string; label: string; order: number };
   /** Progressive drawer: a header-only group whose text is not loaded yet (`entries` is empty). */
   pending?: boolean;
+  /** The book's quoting commentary (its own group, next to the book's direct one). */
+  quoting?: boolean;
+  quote?: QuoteInfo | null;
 }
+
+/** Identity of a group: its book id, `q:`-prefixed for a quoting group. */
+export function groupKey(bookId: number, quoting: boolean): string;
 
 export const MAX_BLOCK_LINES: number;
 /** "ברמת הפרק" / "ברמת הסימן" / "ברמת העמוד" ... for a canonical unit kind; "ברמת היחידה" when unknown. */

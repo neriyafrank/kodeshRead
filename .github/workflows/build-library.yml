@@ -99,7 +99,7 @@ jobs:
         run: |
           set -euo pipefail
           # --links=auto: the checkout's links/ folder (next to אוצריא) -> the `links` table (commentary + targum
-          # rows only, validated against the indexed books; see the "links:" summary lines in this log).
+          # + quoting commentary rows only, validated against the indexed books; see the "links:" summary lines in this log).
           node scripts/build-db.js --source="$WORK/src" --scope="$LIBRARY_SCOPE" --links=auto --lean --out="$WORK/full_library.db"
           links=$(DB="$WORK/full_library.db" node -e "const {DatabaseSync}=require('node:sqlite');console.log(new DatabaseSync(process.env.DB).prepare('SELECT COUNT(*) AS n FROM links').get().n)" 2>/dev/null)
           echo "links rows: ${links}"

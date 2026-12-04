@@ -11,6 +11,10 @@
  *   4. era tier from Otzaria's real folder layout: תרגומים -> ראשונים -> אחרונים -> מחברי זמננו
  *      -> the rest ("תנך/ראשונים/רמבן/תורה/רמבן על בראשית", "תלמוד בבלי/אחרונים/...");
  *   5. alphabetical (Hebrew), then book id.
+ * Sections come first: direct commentaries (+ pinned parallel works, as before) -> quoting commentary ("פרשנות מצטטת",
+ * shared/quotingCommentary.js: notes on OTHER passages that cite this one, ranked by the same rules among themselves, a ⭐
+ * never lifts one above the direct commentators) -> parallel works. A quoting card keeps its commentator's key (the
+ * dropdown selection / ⭐ hold for both) but has its own expansion key (expandKey).
  *
  * Names are matched spelling- and punctuation-insensitively: Otzaria file titles carry no
  * gershayim ("רשי על בראשית", "מלבים", "ריטבא", "בח"), commentaries on commentaries ("הערות על
@@ -25,6 +29,7 @@
 'use strict';
 
 const { acronyms } = require('./hebrew');
+const { isQuotingType } = require('./quotingCommentary');
 const { normKey, skeletonPhrase, expandAbbreviation } = require('./hebrewTorahDict');
 
 // ---------------------------------------------------------------------------
@@ -158,7 +163,7 @@ const CORPUS_LABEL = {
 /** Display groups. `מקור` is the base text shown from inside a commentary. */
 const TIERS = { source: 'מקור', core: 'עיקריים', targum: 'תרגומים', rishonim: 'ראשונים', acharonim: 'אחרונים', other: 'נוספים', parallel: 'מקבילים' };
 /** Kind of a linked book: what the drawer groups and filters by. */
-const KINDS = { commentary: 'מפרשים', targum: 'תרגומים', parallel: 'מקבילים', source: 'מקור' };
+const KINDS = { commentary: 'מפרשים', targum: 'תרגומים', parallel: 'מקבילים', source: 'מקור', quoting: 'פרשנות מצטטת' };
 const TARGUM_TITLE_RE = /^(?:תרגום|אונקלוס|תפסיר)(?:\s|$)/;
 
 /** Era fallback order (lower first). */
@@ -366,6 +371,7 @@ function classifyCommentary(item, corpus) {
       isSource: false,
       kind: 'parallel',
       isParallel: true,
+      isQuoting: false,
       parallelOrder: item.parallel && item.parallel.order != null ? item.parallel.order : 0,
     };
   }
@@ -375,6 +381,7 @@ function classifyCommentary(item, corpus) {
   // The list's spelling of the name that matched ("רשי" -> רש"י, "יכין ברכות" -> יכין); another
   // work of the same author keeps its own title ("חידושי אגדות").
   const displayName = hit ? hit.alias : name;
+  const quoting = !isSource && (!!item.quoting || isQuotingType(item.linkType));
   const targum = !isSource && (item.linkType === 'targum' || item.linkType === 'translation' || era === 'targum' || TARGUM_TITLE_RE.test(String(item.bookTitle || '').trim()));
   let tier;
   if (isSource) tier = TIERS.source;
@@ -395,8 +402,9 @@ function classifyCommentary(item, corpus) {
     era,
     tier,
     isSource,
-    kind: isSource ? 'source' : targum ? 'targum' : 'commentary',
+    kind: isSource ? 'source' : quoting ? 'quoting' : targum ? 'targum' : 'commentary',
     isParallel: false,
+    isQuoting: quoting,
     parallelOrder: null,
   };
 }
@@ -421,6 +429,8 @@ function rankCommentaries(groups, opts) {
   });
   const inf = Number.POSITIVE_INFINITY;
   const sortKey = (r) => [
+    // Section: direct (and pinned parallel works, as before) -> quoting commentary -> parallel works.
+    r.isQuoting ? 1 : r.isParallel && !r.pinned ? 2 : 0,
     r.pinned ? r.pinIndex : inf,
     r.isSource ? 0 : 1,
     // Parallel works after every commentary / translation, in their family order.
@@ -448,6 +458,8 @@ function defaultExpandedKeys(ranked, opts) {
   const top = opts && opts.top != null ? opts.top : 3;
   const allBelow = opts && opts.allBelow != null ? opts.allBelow : 3;
   const out = new Set();
+  // Quoting commentary starts folded, under its own section header (a tap opens a card).
+  ranked = ranked.filter((r) => !r.isQuoting);
   // Parallel works start folded (one tap on their chip / header shows the parallel unit), unless
   // they are all the passage has.
   const own = ranked.filter((r) => !r.isParallel);
@@ -528,14 +540,14 @@ function filterCommentaries(ranked, opts) {
   });
 }
 
-/** 'commentary' | 'targum' | 'parallel' | 'source' of a ranked item. */
+/** 'commentary' | 'targum' | 'parallel' | 'source' | 'quoting' of a ranked item. */
 function kindOf(r) {
-  return (r && r.kind) || (r && r.isParallel ? 'parallel' : r && r.isSource ? 'source' : 'commentary');
+  return (r && r.kind) || (r && r.isParallel ? 'parallel' : r && r.isQuoting ? 'quoting' : r && r.isSource ? 'source' : 'commentary');
 }
 
-/** Item count per kind (מקור counts with מפרשים): { commentary, targum, parallel }. */
+/** Item count per kind (מקור counts with מפרשים): { commentary, targum, parallel, quoting }. */
 function kindCounts(ranked) {
-  const out = { commentary: 0, targum: 0, parallel: 0 };
+  const out = { commentary: 0, targum: 0, parallel: 0, quoting: 0 };
   for (const r of ranked || []) {
     const k = kindOf(r);
     out[k === 'source' ? 'commentary' : k] = (out[k === 'source' ? 'commentary' : k] || 0) + 1;
@@ -547,6 +559,34 @@ function kindCounts(ranked) {
 // Commentator selection (the drawer's commentator dropdown). `selection` is a list of commentator keys;
 // empty = הכל. Display order is always the canonical rank order, never the tap order.
 // ---------------------------------------------------------------------------
+
+/**
+ * Expansion (open / closed card) key of a ranked item: the commentator key, prefixed for a quoting card so opening רש"י's
+ * quoting card never opens (or closes) its direct one.
+ */
+function expandKey(r) {
+  return r && r.isQuoting ? 'quoting:' + r.key : r ? r.key : '';
+}
+
+/** Ranked items without the quoting commentary (the drawer's `פרשנות מצטטת` preference turned off). */
+function withoutQuoting(ranked) {
+  return (ranked || []).filter((r) => !r.isQuoting);
+}
+
+/**
+ * Rows of the commentator dropdown: one per commentator key, in rank order (a commentator with direct AND quoting cards is
+ * listed once, at its direct place; one with quoting cards only keeps its place in the quoting section, flagged).
+ */
+function pickerItems(ranked) {
+  const seen = new Set();
+  const out = [];
+  for (const r of ranked || []) {
+    if (seen.has(r.key)) continue;
+    seen.add(r.key);
+    out.push(r);
+  }
+  return out;
+}
 
 /**
  * Next selection after a gesture on commentator `key` in the dropdown.
@@ -604,6 +644,9 @@ function scopeSelection(state, bookId, availableKeys) {
 }
 
 module.exports = {
+  expandKey,
+  withoutQuoting,
+  pickerItems,
   nextSelection,
   selectionLabel,
   scopeSelection,

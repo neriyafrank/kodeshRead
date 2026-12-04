@@ -33,6 +33,12 @@
  *   to toggle between a short and a tall drawer.
  * - ‹ / › step to the previous / next paragraph with commentaries (the text follows).
  * - The drawer always follows the reading line while the user scrolls the text (BookReader; no סנכרון toggle).
+ *
+ * Quoting commentary ("פרשנות מצטטת", shared/quotingCommentary.js): a commentary on ANOTHER passage that cites this one
+ * (reading בראשית לט:ז, רש"י on לז:ב) is never merged into the commentator's direct card: it gets its own card, badged
+ * `פרשנות מצטטת` with the passage it is really on, under a `פרשנות מצטטת (N)` section header after every direct
+ * commentary and before the parallel works; the title counts it apart. The tools row (sliders) has a persisted switch
+ * that hides / shows the section (commentaryStore.showQuoting).
  */
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
@@ -47,10 +53,23 @@ import {
 } from 'react-native';
 
 import { formatCopy } from '../../../shared/copyFormat';
-import type { CommentaryGroup, LinkedEntry } from '../../../shared/commentary';
+import { groupKey, type CommentaryGroup, type LinkedEntry } from '../../../shared/commentary';
 import { createCommentaryLoad, type CommentaryLoad, type CommentarySnapshot } from '../../../shared/commentaryLoad';
-import { defaultExpandedKeys, filterCommentaries, kindCounts, rankCommentaries, scopeSelection, selectCommentaries, selectionLabel, type Ranked } from '../../../shared/commentaryRank';
+import {
+  defaultExpandedKeys,
+  expandKey,
+  filterCommentaries,
+  kindCounts,
+  pickerItems,
+  rankCommentaries,
+  scopeSelection,
+  selectCommentaries,
+  selectionLabel,
+  withoutQuoting,
+  type Ranked,
+} from '../../../shared/commentaryRank';
 import { findParallels } from '../../../shared/parallelWorks';
+import { baseTitleOf, QUOTING_LABEL } from '../../../shared/quotingCommentary';
 import { prepareDisplayText } from '../../../shared/reader';
 import type { LibraryDb } from '../../../shared/sources';
 import { lineHeightPx } from '../../../shared/typography';
@@ -69,7 +88,7 @@ import { SlidersIcon } from '../Icons';
 import { RichText } from '../RichText';
 
 type RankedGroup = Ranked<CommentaryGroup>;
-type ListRow = { kind: 'section' } | { kind: 'card'; g: RankedGroup };
+type ListRow = { kind: 'section' } | { kind: 'quoting-section'; count: number } | { kind: 'card'; g: RankedGroup };
 
 /** Cards whose text the first frame reads: the top of the drawer (an open card usually fills the visible area). */
 const FIRST_FRAME_BOOKS = 2;
@@ -137,7 +156,7 @@ function firstFramePriority(skeleton: CommentaryGroup[], p: FramePrefs) {
   const chosen = p.selection.length ? selectCommentaries(ranked, p.selection) : [];
   if (chosen.length) return { first: chosen.map((g) => g.bookId), order };
   const open = defaultExpandedKeys(ranked);
-  const first = ranked.filter((g) => p.expanded[g.key] ?? open.has(g.key)).slice(0, FIRST_FRAME_BOOKS);
+  const first = ranked.filter((g) => p.expanded[expandKey(g)] ?? open.has(expandKey(g))).slice(0, FIRST_FRAME_BOOKS);
   return { first: first.map((g) => g.bookId), order };
 }
 
@@ -153,7 +172,16 @@ function entryHtml(e: LinkedEntry, showNikkud: boolean, showCantillation: boolea
 }
 
 const GRABBER_HEIGHT = 12;
-const rowKey = (r: ListRow) => (r.kind === 'section' ? 'parallel-section' : String(r.g.bookId));
+const rowKey = (r: ListRow) => (r.kind === 'section' ? 'parallel-section' : r.kind === 'quoting-section' ? 'quoting-section' : cardKey(r.g));
+/** A card's identity: its book, `q:`-prefixed for the book's quoting commentary card. */
+const cardKey = (g: RankedGroup) => groupKey(g.bookId, !!g.isQuoting);
+/** Where a quoting card's commentary really is: "פרק לז · פסוק ב" (with its own base book when that is another one). */
+function quoteWhere(g: RankedGroup, e?: LinkedEntry): string {
+  const q = e?.quote ?? g.entries[0]?.quote ?? g.quote;
+  const loc = q?.location || (e ?? g.entries[0])?.toc_path?.split(' > ').join(' · ') || '';
+  const base = q?.otherBase ? baseTitleOf(g.bookTitle) : '';
+  return [base, loc].filter(Boolean).join(' · ');
+}
 
 /** Committed drawer height for a reader area (the text area above is shrunk by this). */
 export function commentaryPaneHeight(areaHeight: number, ratio: number): number {
@@ -208,6 +236,8 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
   const selectCommentator = useCommentaryPrefs((x) => x.selectCommentator);
   const clearSelection = useCommentaryPrefs((x) => x.clearSelection);
   const rescope = useCommentaryPrefs((x) => x.rescope);
+  const showQuoting = useCommentaryPrefs((x) => x.showQuoting);
+  const setShowQuoting = useCommentaryPrefs((x) => x.setShowQuoting);
 
   // --- data --------------------------------------------------------------------
   // Progressive, viewport-first loads (shared/commentaryLoad.js), cached per library generation
@@ -261,7 +291,11 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
   }, [complete, neighbourSig, loads, adapter, bookId]);
 
   // --- priority, filter, expansion ------------------------------------------------
-  const ranked = useMemo(() => rankCommentaries(groups ?? [], { pinned, context: { title: bookTitle } }), [groups, pinned, bookTitle]);
+  const rankedAll = useMemo(() => rankCommentaries(groups ?? [], { pinned, context: { title: bookTitle } }), [groups, pinned, bookTitle]);
+  // "פרשנות מצטטת" off (the tools row's switch): the quoting cards are not part of the drawer at all.
+  const ranked = useMemo(() => (showQuoting ? rankedAll : withoutQuoting(rankedAll)), [rankedAll, showQuoting]);
+  const quotingTotal = useMemo(() => rankedAll.filter((g) => g.isQuoting).length, [rankedAll]);
+  const pickerRows = useMemo(() => pickerItems(ranked), [ranked]);
   const [query, setQuery] = useState('');
   // Dropdown selection: sticky across the verses of one book; on another book only the commentators that exist there
   // are kept, none = הכל (shared/commentaryRank.js scopeSelection, decided on the first paragraph shown in that book).
@@ -296,26 +330,28 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
   const focusMode = selecting && selection.length === 1 && visible.length === 1;
   const defaults = useMemo(() => defaultExpandedKeys(ranked), [ranked]);
   // A narrow name filter opens what it found (as if tapped, so it can still be collapsed).
-  const narrowKeys = query.trim() && visible.length <= 3 ? visible.map((g) => g.key).join('\n') : '';
+  const narrowKeys = query.trim() && visible.length <= 3 ? visible.map((g) => expandKey(g)).join('\n') : '';
   useEffect(() => {
     if (narrowKeys) setExpanded(Object.fromEntries(narrowKeys.split('\n').map((k) => [k, true])));
   }, [narrowKeys, setExpanded]);
   // Chosen commentators read open, stacked one after another; הכל keeps the smart default.
-  const isExpanded = (g: RankedGroup) => expandedOverrides[g.key] ?? (selecting || defaults.has(g.key));
+  // (A quoting card has its own key: opening רש"י's quoting card never opens its direct one, and it starts folded.)
+  const isExpanded = (g: RankedGroup) => expandedOverrides[expandKey(g)] ?? (selecting || defaults.has(expandKey(g)));
   const allExpanded = visible.length > 0 && visible.every(isExpanded);
   // Cards the USER opened whose text is not read yet (a card header tapped, a commentator picked, a name filter): read them
   // now, ahead of the background queue (the card shows a small spinner meanwhile, never an empty state). Cards open by
   // default come first in the background order anyway (right after the first frame).
   const openPending = visible
-    .filter((g) => g.pending && (selecting || !!query.trim() || expandedOverrides[g.key] === true) && (focusMode || isExpanded(g)))
+    .filter((g) => g.pending && (selecting || !!query.trim() || expandedOverrides[expandKey(g)] === true) && (focusMode || isExpanded(g)))
     .map((g) => g.bookId)
     .join(',');
   useEffect(() => {
     if (openPending) void session.want(openPending.split(',').map(Number));
   }, [openPending, session]);
-  const toggleAll = () => setExpanded(Object.fromEntries(visible.map((g) => [g.key, !allExpanded])));
+  const toggleAll = () => setExpanded(Object.fromEntries(visible.map((g) => [expandKey(g), !allExpanded])));
   const filtering = !!query.trim();
-  const showTools = ranked.length >= TOOLS_MIN_GROUPS || !!query;
+  // The sliders also hold the פרשנות מצטטת switch: shown whenever this paragraph has quoting commentary (shown or hidden).
+  const showTools = ranked.length >= TOOLS_MIN_GROUPS || !!query || quotingTotal > 0;
   // The tools row (name filter + open-all) is folded by default and toggled by the sliders button.
   const [toolsOpen, setToolsOpen] = useState(false);
   /** A dropdown pick: `only` (the row's name, the list closes) or `toggle` (its checkbox, the list stays open). */
@@ -324,7 +360,7 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
     if (g.pending) void session.want([g.bookId]);
     setAllHere(null);
     selectCommentator(g.key, gesture, bookId, g.displayName);
-    setExpanded({ [g.key]: true });
+    setExpanded({ [expandKey(g)]: true });
   };
   const pickAll = () => {
     setAllHere(null);
@@ -380,6 +416,21 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
   const crumbs = tocPath ? tocPath.split(' > ') : [];
   // Compact location for the title row: the chapter / daf level (parent of the verse), else the leaf.
   const where = crumbs.length ? crumbs[crumbs.length > 1 ? crumbs.length - 2 : 0] : `שורה ${line}`;
+  const direct = counts.commentary + counts.targum;
+  const titleParts = [
+    direct || (!counts.parallel && !counts.quoting) ? `מפרשים${direct ? ` (${direct})` : ''}` : '',
+    counts.quoting ? `מצטטים (${counts.quoting})` : '',
+    counts.parallel ? `מקבילים (${counts.parallel})` : '',
+  ].filter(Boolean);
+  const titleText = titleParts.join(' · ') + (where ? ` · ${where}` : '');
+  const titleA11y = [
+    direct ? `${direct} מפרשים` : 'מפרשים',
+    counts.quoting ? `${QUOTING_LABEL}: ${counts.quoting}` : '',
+    counts.parallel ? `${counts.parallel} מקבילים` : '',
+    where,
+  ]
+    .filter(Boolean)
+    .join(', ');
   // Same vocalization-aware leading as the reader (commentaries quote vocalized verses).
   const entryTextStyle = [s.entryText, { fontFamily: font.regular, fontSize: entrySize, lineHeight: lineHeightPx(entrySize, lineHeight, { showNikkud, showCantillation }) }];
 
@@ -450,16 +501,19 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
       style={g.isParallel ? s.openBtnParallel : s.openBtn}
       accessibilityRole="button"
       accessibilityLabel={g.block ? `פתח את ${g.bookTitle} ב${g.block.refKey.split('|').join(' ')}` : `פתח את ${g.bookTitle} בכרטיסייה`}
-      testID={g.isParallel ? 'parallel-open' : g.block ? 'commentary-open-block' : 'commentary-open-group'}
+      testID={g.isParallel ? 'parallel-open' : g.isQuoting ? 'quoting-open' : g.block ? 'commentary-open-block' : 'commentary-open-group'}
     >
       <Text style={g.isParallel ? s.openTextParallel : s.openText}>פתח בספר ↗</Text>
     </Pressable>
   );
 
-  // Rows of the virtualized card list: the parallel works get their own section header before the first of them.
+  // Rows of the virtualized card list: the quoting commentary and the parallel works get their own section header before
+  // the first of them.
   const rows = useMemo(() => {
     const out: ListRow[] = [];
+    const quoting = visible.filter((g) => g.isQuoting).length;
     visible.forEach((g, i) => {
+      if (g.isQuoting && !focusMode && (i === 0 || !visible[i - 1].isQuoting)) out.push({ kind: 'quoting-section', count: quoting });
       if (g.isParallel && !focusMode && (i === 0 || !visible[i - 1].isParallel)) out.push({ kind: 'section' });
       out.push({ kind: 'card', g });
     });
@@ -470,15 +524,30 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
 
   // `focus`: one commentator isolated in the dropdown -> no card chrome and no repeated name;
   // just a slim location + actions row above the text.
+  /** The `פרשנות מצטטת` badge of a quoting card. */
+  const quotingBadge = () => (
+    <Text style={[s.tierTag, s.tierQuoting]} numberOfLines={1} testID="quoting-badge">
+      {QUOTING_LABEL}
+    </Text>
+  );
+
   const renderCard = (g: RankedGroup, focus: boolean) => {
     const open = focus || isExpanded(g);
-    const label = blockLabel(g);
+    const quoting = !!g.isQuoting;
+    const label = quoting ? quoteWhere(g) : blockLabel(g);
     const par = !!g.isParallel;
     return (
-      <View key={g.bookId} style={focus ? s.cardFocus : [s.card, par && s.cardParallel]} testID={par ? 'parallel-group' : 'commentary-group'}>
+      <View key={cardKey(g)} style={focus ? s.cardFocus : [s.card, par && s.cardParallel, quoting && s.cardQuoting]} testID={par ? 'parallel-group' : quoting ? 'quoting-group' : 'commentary-group'}>
         {focus ? (
-          <View style={s.focusRow} accessibilityLabel={g.displayName} testID={par ? 'parallel-focus-row' : 'commentary-focus-row'}>
-            {par ? (
+          <View style={s.focusRow} accessibilityLabel={g.displayName} testID={par ? 'parallel-focus-row' : quoting ? 'quoting-focus-row' : 'commentary-focus-row'}>
+            {quoting ? (
+              <>
+                {quotingBadge()}
+                <Text style={s.focusLabel} numberOfLines={1} testID="quoting-location">
+                  {label}
+                </Text>
+              </>
+            ) : par ? (
               <Text style={s.focusLabel} numberOfLines={1} testID="parallel-block">
                 {`⇄ ${g.displayName} · ${label}`}
               </Text>
@@ -500,25 +569,39 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
         ) : (
           <View style={s.cardHeader}>
             <Pressable
-              onPress={() => setExpanded({ [g.key]: !open })}
+              onPress={() => setExpanded({ [expandKey(g)]: !open })}
               style={s.cardToggle}
               accessibilityRole="button"
               aria-expanded={open}
               accessibilityState={{ expanded: open }}
-              accessibilityLabel={par ? `${g.displayName}, ספר מקביל, ${label}` : [g.displayName, g.kind === 'targum' || g.isSource ? g.tier : null, g.pending ? null : g.entries.length].filter((x) => x != null).join(', ')}
-              testID={par ? 'parallel-group-header' : 'commentary-group-header'}
+              accessibilityLabel={
+                par
+                  ? `${g.displayName}, ספר מקביל, ${label}`
+                  : quoting
+                    ? [g.displayName, QUOTING_LABEL, label || null, g.pending ? null : g.entries.length].filter((x) => x != null).join(', ')
+                    : [g.displayName, g.kind === 'targum' || g.isSource ? g.tier : null, g.pending ? null : g.entries.length].filter((x) => x != null).join(', ')
+              }
+              testID={par ? 'parallel-group-header' : quoting ? 'quoting-group-header' : 'commentary-group-header'}
             >
               <Text style={s.chevron}>{open ? '⌄' : '‹'}</Text>
-              <Text style={[s.groupName, { fontFamily: font.bold }]} numberOfLines={1} testID={par ? 'parallel-group-name' : 'commentary-group-name'}>
+              <Text style={[s.groupName, { fontFamily: font.bold }]} numberOfLines={1} testID={par ? 'parallel-group-name' : quoting ? 'quoting-group-name' : 'commentary-group-name'}>
                 {g.displayName}
               </Text>
-              {/* Only a different ROLE is badged (מקבילים / תרגומים / מקור); every commentator looks the same. */}
-              {par || g.kind === 'targum' || g.isSource ? (
+              {/* Only a different ROLE is badged (פרשנות מצטטת / מקבילים / תרגומים / מקור); every commentator looks the same. */}
+              {quoting ? (
+                <>
+                  {quotingBadge()}
+                  {/* Always visible: WHICH passage the commentary is really on ("פרק לז · פסוק ב"). */}
+                  <Text style={s.inlineLabel} numberOfLines={1} testID="quoting-location">
+                    {label}
+                  </Text>
+                </>
+              ) : par || g.kind === 'targum' || g.isSource ? (
                 <Text style={[s.tierTag, par ? s.tierParallel : s.tierRole]} numberOfLines={1} testID={par ? 'parallel-tier' : 'commentary-tier'}>
                   {par ? '⇄ מקביל' : g.tier}
                 </Text>
               ) : null}
-              {(open || par) && g.block ? (
+              {quoting ? null : (open || par) && g.block ? (
                 // A parallel work always shows WHICH unit it is (or סימן יב / פרק א / פרשת נח).
                 <Text style={s.inlineLabel} numberOfLines={1} testID={par ? 'parallel-block' : 'commentary-block'}>
                   {label}
@@ -545,10 +628,17 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
                 onLongPress={() => (copyMode.selecting ? copyMode.rangeTo(entryKey(e), entryOrder()) : copyMode.openActions(entryKey(e)))}
                 delayLongPress={450}
                 style={[s.entry, g.block && e.direct ? { borderStartWidth: 3, borderStartColor: c.accent } : null, copyMode.marked(entryKey(e)) && { backgroundColor: c.accentSoft }]}
-                testID={par ? 'parallel-entry' : e.direct && g.block ? 'commentary-entry-direct' : 'commentary-entry'}
+                testID={par ? 'parallel-entry' : quoting ? 'quoting-entry' : e.direct && g.block ? 'commentary-entry-direct' : 'commentary-entry'}
               >
-                {/* A block / parallel unit is named once in the card header: never repeated per paragraph. */}
-                {g.block || par ? null : (
+                {/* A block / parallel unit is named once in the card header: never repeated per paragraph. A quoting card
+                    names each of its passages when it quotes from more than one. */}
+                {quoting ? (
+                  g.entries.length > 1 ? (
+                    <Text style={s.entryPath} numberOfLines={1} testID="quoting-entry-location">
+                      {quoteWhere(g, e)}
+                    </Text>
+                  ) : null
+                ) : g.block || par ? null : (
                   <Text style={s.entryPath} numberOfLines={1}>
                     {e.toc_path ? e.toc_path.split(' > ').join(' · ') : g.bookTitle}
                   </Text>
@@ -587,19 +677,18 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
       </View>
 
       <View style={s.header}>
-        <Text style={s.title} numberOfLines={1} testID="commentary-title">
-          {/* "מפרשים (2) · מקבילים (1)"; a passage with parallel works only: "מקבילים (1)". The active filter is named by
-              the dropdown trigger next to it. */}
-          {counts.commentary + counts.targum || !counts.parallel ? `מפרשים${counts.commentary + counts.targum ? ` (${counts.commentary + counts.targum})` : ''}` : ''}
-          {counts.parallel ? `${counts.commentary + counts.targum ? ' · ' : ''}מקבילים (${counts.parallel})` : ''}
-          {where ? ` · ${where}` : ''}
+        <Text style={s.title} numberOfLines={1} accessibilityLabel={titleA11y} testID="commentary-title">
+          {/* "מפרשים (2) · מצטטים (1) · מקבילים (1)": direct commentaries, quoting commentary (פרשנות מצטטת, counted apart),
+              parallel works; a passage with parallel works only: "מקבילים (1)". The active filter is named by the dropdown
+              trigger next to it. */}
+          {titleText}
         </Text>
         <IconButton label="→" a11y="הפסקה הקודמת עם מפרשים" disabled={!hasPrev} onPress={onPrev} palette={c} testID="commentary-prev" />
         <IconButton label="←" a11y="הפסקה הבאה עם מפרשים" disabled={!hasNext} onPress={onNext} palette={c} testID="commentary-next" />
         {(ranked.length >= 2 || selection.length > 0) && !error ? (
           // Where the סנכרון toggle used to be (the drawer always follows the reading line now).
           <CommentatorPicker
-            items={ranked}
+            items={pickerRows}
             selection={selection}
             label={pickerLabel}
             palette={c}
@@ -658,6 +747,28 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
               <Text style={s.toggleAllText}>{allExpanded ? 'כווץ הכל' : 'פתח הכל'}</Text>
             </Pressable>
           </View>
+          {quotingTotal > 0 ? (
+            // Persisted preference (commentaryStore.showQuoting): commentaries on OTHER passages that cite this one.
+            <Pressable
+              onPress={() => setShowQuoting(!showQuoting)}
+              style={s.prefRow}
+              accessibilityRole="switch"
+              aria-checked={showQuoting}
+              accessibilityState={{ checked: showQuoting }}
+              accessibilityLabel={`${showQuoting ? 'הסתר' : 'הצג'} ${QUOTING_LABEL} (${quotingTotal})`}
+              testID="commentary-quoting-toggle"
+            >
+              <View style={[s.prefBox, showQuoting && { backgroundColor: c.accent, borderColor: c.accent }]}>
+                {showQuoting ? <Text style={s.prefTick}>✓</Text> : null}
+              </View>
+              <Text style={s.prefText} numberOfLines={1}>
+                {`הצג ${QUOTING_LABEL} (${quotingTotal})`}
+              </Text>
+              <Text style={s.prefHint} numberOfLines={1}>
+                פירוש על מקום שונה המצטט קטע זה
+              </Text>
+            </Pressable>
+          ) : null}
       </Collapsible>
 
       {copyMode.state.mode !== 'idle' ? (
@@ -694,7 +805,17 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
         // Nothing to show YET (first frame, or a filter whose commentators are still being read): never an empty state.
         <ActivityIndicator style={{ marginTop: spacing.lg }} color={c.accent} testID="commentary-loading" />
       ) : !ranked.length ? (
-        <Text style={s.message}>אין מפרשים לפסקה זו</Text>
+        <View style={{ alignItems: 'center' }}>
+          <Text style={s.message} testID="commentary-none">
+            אין מפרשים לפסקה זו
+          </Text>
+          {quotingTotal > 0 && !showQuoting ? (
+            // Only quoting commentary here, and the preference hides it: one tap turns it back on.
+            <Pressable onPress={() => setShowQuoting(true)} style={[s.openBtn, { marginTop: spacing.sm }]} accessibilityRole="button" testID="commentary-quoting-show">
+              <Text style={s.openText}>{`הצג ${QUOTING_LABEL} (${quotingTotal})`}</Text>
+            </Pressable>
+          ) : null}
+        </View>
       ) : !visible.length ? (
         <View style={{ alignItems: 'center' }}>
           <Text style={s.message} testID="commentary-empty">
@@ -748,7 +869,17 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
           data={rows}
           keyExtractor={rowKey}
           renderItem={({ item }) =>
-            item.kind === 'section' ? (
+            item.kind === 'quoting-section' ? (
+              // Commentaries on OTHER passages that cite this one: after every direct commentary, before the parallels.
+              <View style={s.sectionRow} accessibilityRole="header" testID="quoting-section">
+                <Text style={[s.sectionTitle, s.sectionQuoting]} numberOfLines={1} testID="quoting-section-title">
+                  {`${QUOTING_LABEL} (${item.count})`}
+                </Text>
+                <Text style={s.sectionHint} numberOfLines={1}>
+                  מצטטים קטע זה ממקום אחר
+                </Text>
+              </View>
+            ) : item.kind === 'section' ? (
               // Parallel works are independent books, not commentators: their own labelled section.
               <View style={s.sectionRow} testID="parallel-section">
                 <Text style={s.sectionTitle} numberOfLines={1}>
@@ -910,6 +1041,15 @@ const createStyles = (c: Palette) =>
     scopeTag: { flexShrink: 0, fontSize: 10, color: c.textMuted, backgroundColor: c.border, borderRadius: radius.sm, paddingHorizontal: 5, paddingVertical: 1, overflow: 'hidden' },
     continueBtn: { alignSelf: 'flex-start', marginHorizontal: spacing.sm, marginVertical: spacing.xs, paddingHorizontal: spacing.sm, paddingVertical: 4, borderRadius: radius.sm, backgroundColor: c.accentSoft },
     tierParallel: { color: c.accent, borderColor: c.accent, borderStyle: 'dashed' },
+    // Quoting commentary: a subtle dotted frame + an italic-free muted badge (another passage's note, not this one's).
+    cardQuoting: { borderStyle: 'dotted', borderColor: c.textMuted },
+    tierQuoting: { flexShrink: 0, color: c.textMuted, borderColor: c.textMuted, borderStyle: 'dotted' },
+    sectionQuoting: { color: c.textMuted },
+    prefRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 32 },
+    prefBox: { width: 18, height: 18, borderRadius: 4, borderWidth: 1.5, borderColor: c.textMuted, alignItems: 'center', justifyContent: 'center' },
+    prefTick: { fontSize: 12, fontWeight: '700', color: c.surface, lineHeight: 14 },
+    prefText: { fontSize: 13, fontWeight: '600', color: c.text },
+    prefHint: { flex: 1, fontSize: 11, color: c.textMuted, ...alignRight },
     groupCount: {
       minWidth: 22,
       textAlign: 'center',

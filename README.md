@@ -163,11 +163,20 @@ Layout: `raw_library/<source>/<Category>/<SubCategory>/<Book>.txt`. Headings use
   `line_index_2`, `Conection Type`), or CSV/JSON with `source_book,source_line,target_book,target_line,link_type`.
   `--links=auto` (the default of `--scope` builds, i.e. the cloud library) uses the `links/` folder next to
   `אוצריא/` (Sivan22/otzaria-library); `--source=sample` uses `raw_links/sample/`; `--links=<dir>` / `--links=none`
-  override. `indexer.indexLinks` keeps only `commentary` / `targum` rows (case-insensitive; `reference`,
-  `quotation`, `related` ... are dropped), checks that both books exist (`path_2` by its path), that both lines lie
+  override. `indexer.indexLinks` keeps only `commentary` / `targum` / `quoting commentary` rows (case-insensitive;
+  `reference`, `quotation`, `related` ... are dropped; `quoting commentary` keeps its own type, and a pair typed both
+  ways keeps its direct type), checks that both books exist (`path_2` by its path), that both lines lie
   in `1..total_lines` and are paragraphs, that `heRef_2` names the target book, and deduplicates pairs. The build
   log prints `links:` summary lines (files, inserted per type, skipped by type, dropped per validation reason,
   table size); the drawer shows exact links instead of a coarse block (Phase 1a).
+  * **Quoting commentary (`פרשנות מצטטת`)**: a commentary on ANOTHER passage that cites the one being read
+    (reading בראשית לט:ז, רש"י on לז:ב). Libraries built before the type was kept store such links as plain
+    `commentary` (the published cloud release), so `shared/quotingCommentary.js` also detects them app-side from the
+    linked commentary line's own `ref_links` unit (another base book, or a range on this book whose פרק / פסוק / דף /
+    סימן / הלכה labels conflict with the passage; a chapter-level unit that holds the verse stays direct) or, without a
+    unit, from its breadcrumb. The drawer files them in their own folded cards under a `פרשנות מצטטת (N)` header after
+    every direct commentary and before the parallel works; the sliders row has a persisted switch to hide them. No
+    rebuild is needed.
   * Book names are matched after normalization (niqqud, `"`/`״`/`''`, final letters, `.txt`,
     `_links` and folders ignored, aliases accepted, leading `מסכת`/`ספר`/`תלמוד בבלי`
     dropped). A name only matches a longer title as whole words and only if that is unique,

@@ -5,14 +5,14 @@ export type Era = 'targum' | 'rishonim' | 'acharonim' | 'modern';
 /** Display group of a linked book. */
 export type CommentaryTier = 'מקור' | 'עיקריים' | 'תרגומים' | 'ראשונים' | 'אחרונים' | 'נוספים' | 'מקבילים';
 /** What a linked book is to the passage: a commentary, a translation, a standalone parallel work, or (from a commentary) its source. */
-export type CommentaryKind = 'commentary' | 'targum' | 'parallel' | 'source';
+export type CommentaryKind = 'commentary' | 'targum' | 'parallel' | 'source' | 'quoting';
 export type CommentaryView = 'all' | 'core' | 'pinned';
 
 /** Canonical core commentators per corpus, in priority order ('display|alias|alias'). */
 export const CORE_LISTS: Record<Corpus, string[]>;
 export const CORPUS_LABEL: Record<Corpus, string>;
 export const TIERS: { source: 'מקור'; core: 'עיקריים'; targum: 'תרגומים'; rishonim: 'ראשונים'; acharonim: 'אחרונים'; other: 'נוספים'; parallel: 'מקבילים' };
-export const KINDS: { commentary: 'מפרשים'; targum: 'תרגומים'; parallel: 'מקבילים'; source: 'מקור' };
+export const KINDS: { commentary: 'מפרשים'; targum: 'תרגומים'; parallel: 'מקבילים'; source: 'מקור'; quoting: 'פרשנות מצטטת' };
 
 export interface RankInput {
   bookId?: number;
@@ -23,6 +23,8 @@ export interface RankInput {
   categoryPath?: string | null;
   /** Parallel works only (linkType 'parallel'): family order of the work. */
   parallel?: { order?: number } | null;
+  /** Quoting commentary (a note on another passage citing this one: shared/quotingCommentary.js). */
+  quoting?: boolean;
 }
 
 export interface CommentaryClass {
@@ -40,6 +42,8 @@ export interface CommentaryClass {
   kind: CommentaryKind;
   /** A standalone parallel work (link_type 'parallel'): never a commentator. */
   isParallel: boolean;
+  /** Quoting commentary ("פרשנות מצטטת"): ranked after every direct commentary, before the parallel works. */
+  isQuoting: boolean;
   parallelOrder: number | null;
 }
 
@@ -56,11 +60,17 @@ export function rankCommentaries<T extends RankInput>(
   groups: T[],
   opts?: { pinned?: string[]; corpus?: Corpus | null; context?: { title?: string | null; categoryPath?: string | null } },
 ): Ranked<T>[];
-export function defaultExpandedKeys(ranked: { key: string; pinned: boolean; isParallel?: boolean }[], opts?: { top?: number; allBelow?: number }): Set<string>;
+export function defaultExpandedKeys(ranked: { key: string; pinned: boolean; isParallel?: boolean; isQuoting?: boolean }[], opts?: { top?: number; allBelow?: number }): Set<string>;
 export function matchesCommentatorQuery(query: string, item: RankInput & Partial<CommentaryClass>): boolean;
 export function filterCommentaries<T extends RankInput & CommentaryClass & { pinned: boolean }>(ranked: T[], opts?: { view?: CommentaryView; query?: string; kind?: 'all' | 'commentary' | 'targum' | 'parallel' }): T[];
 export function kindOf(item: Partial<CommentaryClass>): CommentaryKind;
-export function kindCounts(ranked: Partial<CommentaryClass>[]): { commentary: number; targum: number; parallel: number };
+export function kindCounts(ranked: Partial<CommentaryClass>[]): { commentary: number; targum: number; parallel: number; quoting: number };
+/** Open / closed card key: the commentator key, `quoting:`-prefixed for a quoting card. */
+export function expandKey(item: { key: string; isQuoting?: boolean }): string;
+/** The ranked items without quoting commentary (the `פרשנות מצטטת` preference off). */
+export function withoutQuoting<T extends { isQuoting?: boolean }>(ranked: T[]): T[];
+/** Dropdown rows: one per commentator key, in rank order. */
+export function pickerItems<T extends { key: string }>(ranked: T[]): T[];
 /** Dropdown gesture: `only` = the row's name (just this commentator), `toggle` = its checkbox (in / out of the set). */
 export function nextSelection(selection: string[], key: string, gesture: 'only' | 'toggle'): string[];
 /** Trigger text: `הכל` / `רש"י` / `רש"י +2` (first selected name in rank order + the others' count). */

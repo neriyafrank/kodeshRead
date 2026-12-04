@@ -806,10 +806,13 @@ function parseLinkFile(fileName, raw) {
 
 /**
  * Link types kept from link files (compared lower-case): the line-exact commentary and translation links the drawer
- * shows. Otzaria's `reference` / `quotation` / `related` / `mesorat hashas` ... rows are cross-references that would
- * only bloat the library. A row without any type (legacy CSV) is kept.
+ * shows, and `quoting commentary` (a commentary on ANOTHER passage that cites the linked one), stored with its own type
+ * so the drawer files it under "פרשנות מצטטת" (shared/quotingCommentary.js) instead of next to the direct commentators.
+ * Otzaria's `reference` / `quotation` / `related` / `mesorat hashas` ... rows are cross-references that would only
+ * bloat the library. A row without any type (legacy CSV) is kept. A pair present as both commentary and quoting
+ * commentary is stored once as `commentary` (MIN of the types: a direct link wins).
  */
-const KEPT_LINK_TYPES = Object.freeze(['commentary', 'targum']);
+const KEPT_LINK_TYPES = Object.freeze(['commentary', 'targum', 'quoting commentary']);
 
 /** Normalized link type ('' when the row has none). */
 const linkTypeOf = (t) => (t == null ? '' : String(t).trim().toLowerCase());
@@ -1297,7 +1300,7 @@ async function loadBooksForMatching(db) {
 /**
  * Reads link files, matches their book names against every book in `db`, and stores each unordered pair of
  * (book, line) once. Every row is filtered and validated before it is staged:
- *   1. type: only `opts.linkTypes` (default KEPT_LINK_TYPES = commentary + targum, case-insensitive; null = all);
+ *   1. type: only `opts.linkTypes` (default KEPT_LINK_TYPES = commentary + targum + quoting commentary, case-insensitive; null = all);
  *      untyped rows are kept                                                             -> skippedType / skippedTypes
  *   2. both books exist in the indexed library (path_2 by its path, then by name)        -> unmatched / missingBook
  *   3. both lines are integers inside 1..total_lines of their book                        -> invalid / outOfBounds
@@ -1399,10 +1402,11 @@ async function indexLinks(db, fsa, linkFiles, opts) {
       await insertMany(db, 'INSERT INTO links_stage (a, la, b, lb, t)', 5, rows);
       if (o.onFile) o.onFile({ index: i + 1, total: linkFiles.length, name: f.name });
     }
-    // Canonical orientation for de-duplication: (a, la) <= (b, lb).
+    // Canonical orientation for de-duplication: (a, la) <= (b, lb). A pair typed both ways keeps its direct type
+    // (commentary / targum) over `quoting commentary`.
     await db.exec(`
       INSERT INTO links (book_a_id, line_a, book_b_id, line_b, link_type)
-      SELECT a, la, b, lb, MIN(t) FROM (
+      SELECT a, la, b, lb, COALESCE(MIN(CASE WHEN t = 'quoting commentary' THEN NULL ELSE t END), MIN(t)) FROM (
         SELECT CASE WHEN a < b OR (a = b AND la <= lb) THEN a ELSE b END AS a,
                CASE WHEN a < b OR (a = b AND la <= lb) THEN la ELSE lb END AS la,
                CASE WHEN a < b OR (a = b AND la <= lb) THEN b ELSE a END AS b,

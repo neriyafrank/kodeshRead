@@ -32,8 +32,8 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > workflow accepts only `Sivan22/otzaria-library` (license guard step). Self-tested (`links 1a:` checks), `e2e:commentary`.
 >
 > **Phase 1b (line-exact Otzaria links):** `scripts/ci/fetch-otzaria-source.sh` unpacks `links/` next to `אוצריא/` (and fails
-> without it); `build-db.js --links=auto` (default for `--scope`) ingests it via `indexer.indexLinks`: only `commentary` / `targum`
-> (`KEPT_LINK_TYPES`, case-insensitive; untyped legacy rows kept), both books must exist (`makeBookMatcher` resolves `path_2` by its
+> without it); `build-db.js --links=auto` (default for `--scope`) ingests it via `indexer.indexLinks`: only `commentary` / `targum` /
+> `quoting commentary` (`KEPT_LINK_TYPES`, case-insensitive; untyped legacy rows kept; a pair typed both ways keeps its direct type), both books must exist (`makeBookMatcher` resolves `path_2` by its
 > longest path suffix first), lines inside `1..total_lines` and real paragraphs, `heRef_2` must share a significant word with the
 > target (`heRefMatchesBook`), pairs deduplicated in canonical orientation. `formatLinkStats` + `linksTableBytes` (dbstat, after
 > VACUUM) print the `links:` summary; the workflow fails on 0 rows; `split-library.js` checks core + extended links == full and both
@@ -149,6 +149,26 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > `CREATE INDEX` on a database with more than `READ_INDEX_MAX_TOC_NODES` TOC nodes and never fails an open / migration; the downloaded
 > core / extended DBs are opened read-only and never reach schema DDL. Self-tested (section 23 `library handoff:`).
 
+> **Quoting commentary (`פרשנות מצטטת`, no schema change, no rebuild):** a commentary on ANOTHER passage that cites the one being
+> read (reading בראשית לט:ז, רש"י on לז:ב). Builds keep Otzaria's `quoting commentary` rows typed as such; the published cloud DB
+> only has them typed plain `commentary`, so `shared/quotingCommentary.js` `classifyLinkedRef` decides app-side (pure): the paragraph's
+> own base text = never; explicit type = quoting; else the linked commentary line's innermost own `ref_links` unit per base book
+> (`commentary.ownUnitsOf`: batched comm partners + one span-bounded seek per holder): a range on this book CONTAINING the line =
+> direct (chapter-level `אונקלוס · פרק לט` with inline `(ז)`: the false-positive guard), else quoting only when its ref labels conflict
+> (`labelsConflict`: פרק / פסוק / דף / עמוד / סימן / סעיף / הלכה ...; `שורה` and untyped labels never decide); a related book (this book's
+> commentary / base) = quoting on a conflict; an unrelated base book = quoting (`otherBase`); no unit = the breadcrumb vs the passage,
+> commentaries only. Links into a unit already shown for the paragraph skip the lookup (usually zero extra statements).
+> `commentary.planLinkedEntries` (`classifyRefs`) marks refs `quoting` BEFORE the exact-link rule: a quoting link never replaces the
+> commentator's coarse direct block. Entries: `link_type 'quoting'`, `quoting`, `quote { refKey, otherBase, location }`; groups keyed
+> by `groupKey(bookId, quoting)` (own card next to the direct one, never deduplicated against it; `pendingGroups` too).
+> `commentaryRank`: kind `quoting` / `isQuoting`, sort section direct (+ pinned parallels) -> quoting -> parallels (a ⭐ never lifts a
+> quoting card), same commentator `key` (dropdown selection / ⭐ cover both), `expandKey` (`quoting:` prefix, folded by default),
+> `pickerItems` (one dropdown row per commentator, `· מצטט` when quoting only), `withoutQuoting`, `kindCounts().quoting`.
+> `CommentaryPane`: `quoting-section` header `פרשנות מצטטת (N)` after the direct cards, `quoting-group` cards with `quoting-badge` +
+> `quoting-location` (`פרק לז · פסוק ב`, prefixed with the base book when `otherBase`), title `מפרשים (2) · מצטטים (1) · מקבילים (1)`;
+> the sliders row has the persisted switch `commentary-quoting-toggle` (`commentaryStore.showQuoting`, default on; empty state
+> `commentary-quoting-show`). Self-tested (`quoting commentary:`), `e2e:commentary` (sample בראשית לט:ז, stored as plain `commentary`).
+>
 > **Commentary drawer priority & accordion:** `shared/commentaryRank.js` orders linked commentaries
 > (⭐ pins from `src/state/commentaryStore.ts` -> base text -> per-corpus canonical core lists -> Otzaria era
 > folders תרגומים/ראשונים/אחרונים/מחברי זמננו -> alphabetical), assigns tier badges, picks the default-open
