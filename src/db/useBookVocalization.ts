@@ -15,23 +15,19 @@ import { useLibrary } from './LibraryContext';
 const cache = createQueryCache<Vocalization>({ maxEntries: 64 });
 const NONE: Vocalization & { known: boolean } = { hasNikud: false, hasTaamim: false, known: false };
 
+type Scan = { owner: unknown; key: string; value: Vocalization & { known: boolean } };
+
 export function useBookVocalization(bookId: number | null | undefined, enabled = true): Vocalization & { known: boolean } {
   const { adapter, bookIndex } = useLibrary();
-  const [state, setState] = useState(NONE);
+  // The scan's answer is kept WITH the book + library it belongs to and derived at render: no synchronous setState in
+  // the effect (a cached book or "no book" needs no state at all), and another book's late answer is never shown.
+  const [scan, setScan] = useState<Scan | null>(null);
+  const key = bookId == null || !enabled ? null : String(bookId);
 
   useEffect(() => {
-    if (bookId == null || !enabled) {
-      setState(NONE);
-      return;
-    }
-    const key = String(bookId);
-    const hit = cache.peek(adapter, key);
-    if (hit) {
-      setState({ ...hit, known: true });
-      return;
-    }
-    setState(NONE);
+    if (key == null || bookId == null || cache.peek(adapter, key)) return;
     let cancelled = false;
+    const put = (value: Vocalization & { known: boolean }) => !cancelled && setScan({ owner: adapter, key, value });
     // After the reader's first frame: its window query goes to the connection first.
     runAfterRender(() => {
       if (cancelled) return;
@@ -39,19 +35,22 @@ export function useBookVocalization(bookId: number | null | undefined, enabled =
         .get(adapter, key, () =>
           scanBookVocalizationSql(adapter, bookId, {
             totalLines: bookIndex.books.get(bookId)?.totalLines,
-            onFound: (partial) => !cancelled && setState({ ...partial, known: false }),
+            onFound: (partial) => put({ ...partial, known: false }),
             yieldFn: () => new Promise<void>((r) => setTimeout(r, 0)),
           }),
         )
         .then(
-          (v) => !cancelled && setState({ ...v, known: true }),
-          () => !cancelled && setState({ hasNikud: true, hasTaamim: true, known: true }), // scan failed: fail open, keep the toggles
+          (v) => put({ ...v, known: true }),
+          () => put({ hasNikud: true, hasTaamim: true, known: true }), // scan failed: fail open, keep the toggles
         );
     });
     return () => {
       cancelled = true;
     };
-  }, [adapter, bookId, enabled, bookIndex]);
+  }, [adapter, bookId, key, bookIndex]);
 
-  return state;
+  if (key == null) return NONE;
+  const hit = cache.peek(adapter, key);
+  if (hit) return { ...hit, known: true };
+  return scan && scan.owner === adapter && scan.key === key ? scan.value : NONE;
 }

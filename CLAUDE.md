@@ -529,6 +529,20 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > reserves the bottom inset ONCE (`SafeAreaView edges={['bottom']}`, theme background, around the Stack): screens never add `insets.bottom`;
 > only `Overlay.tsx` Modals (own windows, `navigationBarTranslucent`) pad it. Self-tested (`system bars:` / `bottom inset:` incl. source guards).
 
+> **Audit fixes (Quick Jump accuracy, error screen, history ids, reader Back, permissions; no schema change):** `shared/quickJump.js`
+> reads a trailing `.` / `:` as an amud only under a daf heading (`isDafNode`: `דף ב` > `עמוד א/ב`) with no number after it, so
+> `בראשית לט:ז` / `39:7` = chapter + verse (was verse ב); a number at the top of a book with numbered sections (`hasNumberedSections`)
+> never falls back to a whole-book `(נא)` marker: results carry `notFound` (`QuickJumpBar`: `quick-jump-notfound` "לא נמצא: …", no card).
+> Enter goes through `submit(text)`: the field's own text is resolved when the shown results belong to another query (no stale jump).
+> Every route + the root layout export expo-router `ErrorBoundary` = `src/components/AppErrorBoundary.tsx` (Hebrew, theme-aware:
+> `נסה שוב` / `חזור לספרייה` / folded `פרטי שגיאה` + copy; report text `shared/errorReport.js`; e2e hook
+> `__KODESHREAD_FORCE_RENDER_ERROR__` via `useCrashTestHook`; no tracking SDK). History entries keep `bookPath` (folder) and are re-pointed
+> by title + folder on every library publish (`readingHistory.resolveEntryBook` / `remapHistory`, `historyStore.setHistoryBooks`); a gone or
+> ambiguous book is shown as `לא נמצא בספרייה` and never opened. "פתח בספר" pushes the origin tab + line on `shared/readerReturn.js` /
+> `src/state/readerReturnStore.ts` (in-session); Android Back in the focused Reader and the `reader-return` pill (`↩ <book>`) pop it before
+> Back leaves the Reader. `app.json` `blockedPermissions`: SYSTEM_ALERT_WINDOW, VIBRATE, READ/WRITE_EXTERNAL_STORAGE. Self-tested (section 26),
+> `e2e:reader` (colon form, fast Enter, לא נמצא, error screen), `e2e:commentary` (פתח בספר -> Back).
+
 ### Key Architectural Decision: Pre-Built Bundled SQLite Database
 - The entire library is **bundled inside the APK** (zero runtime file importing needed on the device).
 - A build-time Node.js ingestion script (`scripts/build-db.js`) runs on the developer's PC before building the app. It parses Otzaria folders, `.txt` files (with HTML heading tags), and commentary links into a single pre-indexed SQLite database (`assets/db/library.db`) with **SQLite FTS5**, book acronyms/aliases, and clean TOC reference keys.

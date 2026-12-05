@@ -8,7 +8,7 @@
 import { useMemo, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
-import { relativeTimeHe } from '../../../shared/readingHistory';
+import { relativeTimeHe, resolveEntryBook } from '../../../shared/readingHistory';
 import { filterTabs, tabLocation } from '../../../shared/tabs';
 import { useLibrary } from '../../db/LibraryContext';
 import { alignRight, inputAlignRight } from '../../lib/direction';
@@ -49,6 +49,8 @@ function SwitcherBody({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = useState('');
   const [confirmAll, setConfirmAll] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
+  /** Title of a history entry whose book is no longer in the library (tapped): shown as a note above the list. */
+  const [missing, setMissing] = useState<string | null>(null);
 
   const categoryOf = (t: { bookId: number }) => bookIndex.books.get(t.bookId)?.categoryPath;
   const shownTabs = useMemo(() => {
@@ -72,15 +74,23 @@ function SwitcherBody({ onClose }: { onClose: () => void }) {
   };
   const switchTo = (next: Segment) => {
     setSegment(next);
+    setMissing(null);
     resetConfirms();
   };
   const pickTab = (t: ReaderTab) => {
     activate(t.tabId);
     onClose();
   };
+  // The entry's book is looked up by its identity (title + folder) in THIS library: an id from an older library build
+  // never opens another book; a book that is gone shows a note instead (shared/readingHistory.resolveEntryBook).
   const pickEntry = (e: HistoryEntry) => {
+    const bookId = resolveEntryBook(e, bookIndex.books);
+    if (bookId == null) {
+      setMissing(e.bookTitle);
+      return;
+    }
     onClose();
-    openBook({ bookId: e.bookId, bookTitle: e.bookTitle }, { line: e.line, highlight: true });
+    openBook({ bookId, bookTitle: bookIndex.books.get(bookId)?.title ?? e.bookTitle }, { line: e.line, highlight: true });
   };
 
   const segBtn = (key: Segment, label: string, testID: string) => (
@@ -182,20 +192,28 @@ function SwitcherBody({ onClose }: { onClose: () => void }) {
           keyExtractor={(e) => `${e.bookId}:${e.line}`}
           keyboardShouldPersistTaps="handled"
           style={s.list}
+          ListHeaderComponent={
+            missing ? (
+              <Text style={s.missing} testID="history-missing">
+                {`הספר "${missing}" לא נמצא בספרייה (ייתכן שהוסר בעדכון). אפשר להסיר אותו מההיסטוריה.`}
+              </Text>
+            ) : undefined
+          }
           ListEmptyComponent={
             <Text style={s.empty} testID="history-empty">
               {closedEntries.length ? 'אין תוצאות מתאימות' : 'אין עדיין לשוניות שנסגרו'}
             </Text>
           }
           renderItem={({ item, index }) => {
+            const bookId = resolveEntryBook(item, bookIndex.books);
             return (
               <ItemCard
                 s={s}
                 accent={c.accent}
                 active={false}
                 title={item.bookTitle}
-                category={categoryOf(item)}
-                where={tabLocation(item.tocPath, 3)}
+                category={bookId == null ? undefined : categoryOf({ bookId })}
+                where={bookId == null ? 'לא נמצא בספרייה' : tabLocation(item.tocPath, 3)}
                 time={relativeTimeHe(item.ts, now)}
                 onPress={() => pickEntry(item)}
                 onRemove={() => removeEntry(item.bookId, item.line)}
@@ -258,6 +276,7 @@ function ItemCard(p: {
 const createStyles = (c: Palette) =>
   StyleSheet.create({
     body: { maxHeight: '100%' },
+    missing: { fontSize: 14, lineHeight: 20, color: c.danger, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, ...alignRight },
     segments: { flexDirection: 'row', marginHorizontal: spacing.lg, marginBottom: spacing.sm, padding: 3, gap: 3, borderRadius: radius.md, backgroundColor: c.background, borderWidth: 1, borderColor: c.border },
     seg: { flex: 1, paddingVertical: 7, paddingHorizontal: spacing.xs, borderRadius: radius.sm, alignItems: 'center' },
     segActive: { backgroundColor: c.accentSoft },

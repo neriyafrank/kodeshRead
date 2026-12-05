@@ -149,3 +149,6 @@ const createStyles = (c: Palette) =>
     badge: { minWidth: 22, height: 22, borderRadius: radius.md, backgroundColor: c.accent, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 5 },
     badgeText: { color: c.surface, fontSize: 12, fontWeight: '700' },
   });
+
+// A render error in this screen shows the Hebrew error screen (נסה שוב / חזור לספרייה), never a blank one.
+export { RouteErrorBoundary as ErrorBoundary } from '../components/AppErrorBoundary';

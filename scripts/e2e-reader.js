@@ -1301,6 +1301,104 @@ try {
       step('TOC opened late in a book: every chapter mounted from the top with no blank rows (36 fit / overflow, 312 amudim, משנה פרק ב); first and last reachable and tappable');
     }
 
+    // --- Quick Jump: "פרק:פסוק", a chapter that does not exist, Enter right after typing (audit fixes) -----------------
+    {
+      const activeLine = () => page.evaluate(() => {
+        const st = JSON.parse(localStorage.getItem('kodeshread.tabs')).state;
+        const t = st.tabs.find((x) => x.tabId === st.activeTabId);
+        return t ? `${t.bookTitle}:${t.currentLineIndex}` : null;
+      });
+      const landed = async (title, line, why) => {
+        await page.waitForFunction((t) => (document.querySelector('[data-testid^="tab-"][aria-selected="true"]')?.innerText || '').startsWith(t), title, { timeout: 20000 });
+        await tid(`para-${line}`).waitFor({ timeout: 20000 });
+        await page.waitForTimeout(300);
+        assert.strictEqual(await activeLine(), `${title}:${line}`, why);
+      };
+      const home = async () => {
+        await readerHome();
+        await tid('quick-jump-input').waitFor({ timeout: 20000 });
+      };
+      if (/\/reader/.test(new URL(page.url()).pathname)) await home();
+      // the colon form lands on the verse (39:7 = line 1197), never on verse ב (1192)
+      await tid('quick-jump-input').fill('בראשית לט:ז');
+      await page.waitForFunction(() => /פרק לט › \(ז\)/.test(document.querySelector('[data-testid="quick-jump-direct-text"]')?.innerText || ''), null, { timeout: 20000 });
+      await tid('quick-jump-direct').click();
+      await landed('בראשית', 1197, 'בראשית לט:ז = 39:7');
+      await home();
+      await tid('quick-jump-input').fill('בראשית 39:7');
+      await page.waitForFunction(() => /\(ז\)/.test(document.querySelector('[data-testid="quick-jump-direct-text"]')?.innerText || ''), null, { timeout: 20000 });
+      await tid('quick-jump-input').press('Enter');
+      await landed('בראשית', 1197, 'בראשית 39:7 + Enter = 39:7');
+      step('Quick Jump: "בראשית לט:ז" and "בראשית 39:7" land on 39:7 (line 1197), not 39:2');
+
+      // Enter immediately after changing the query: the NEW query opens, never the previous one's results
+      await home();
+      await tid('quick-jump-input').fill('בראשית לט ב');
+      await page.waitForFunction(() => /\(ב\)/.test(document.querySelector('[data-testid="quick-jump-direct-text"]')?.innerText || ''), null, { timeout: 20000 });
+      await tid('quick-jump-input').fill('בראשית לט ז');
+      await tid('quick-jump-input').press('Enter');
+      await landed('בראשית', 1197, 'fast Enter after "לט ב" -> "לט ז" opens 39:7, not the stale 39:2');
+      await home();
+      await tid('quick-jump-input').fill('שבת ב.');
+      await page.waitForFunction(() => /דף ב\./.test(document.querySelector('[data-testid="quick-jump-direct-text"]')?.innerText || ''), null, { timeout: 20000 });
+      await tid('quick-jump-input').fill('שבת ב:');
+      await tid('quick-jump-input').press('Enter');
+      await landed('שבת', 10, 'fast Enter after "שבת ב." -> "שבת ב:" opens amud ב (line 10), not amud א');
+      step('Quick Jump: Enter right after typing opens the new query (לט ב -> לט ז = 1197; שבת ב. -> שבת ב: = line 10), never the previous one');
+
+      // a chapter that does not exist: "לא נמצא", no card, Enter stays on Home
+      await home();
+      await tid('quick-jump-input').fill('בראשית נא א');
+      await tid('quick-jump-notfound').waitFor({ timeout: 20000 });
+      assert.strictEqual((await tid('quick-jump-notfound').innerText()).trim(), 'לא נמצא: בראשית נא א');
+      assert.strictEqual(await page.locator('[data-testid="quick-jump-direct"]').count(), 0, 'no direct card');
+      assert.strictEqual(await page.locator('[data-testid="quick-jump-result"]', { hasText: 'בראשית' }).count(), 0, 'no בראשית card opening some (נא) marker');
+      await tid('quick-jump-input').press('Enter');
+      await page.waitForTimeout(600);
+      assert.ok(!/\/reader/.test(new URL(page.url()).pathname), 'Enter on "לא נמצא" opens nothing');
+      await tid('quick-jump-input').fill('');
+      step('Quick Jump: "בראשית נא א" shows "לא נמצא: בראשית נא א" (no card, Enter opens nothing)');
+    }
+
+    // --- a render error shows the Hebrew error screen (נסה שוב / חזור לספרייה / פרטי שגיאה), never a blank page ---------
+    {
+      const before = errors.length;
+      await page.context().grantPermissions(['clipboard-read', 'clipboard-write']).catch(() => undefined);
+      const crash = (on) => page.evaluate((v) => { globalThis.__KODESHREAD_FORCE_RENDER_ERROR__ = v ? 'reader' : undefined; }, on);
+      await crash(true);
+      await tid('quick-jump-input').fill('בראשית א');
+      await page.locator('[data-testid="quick-jump-result"]', { hasText: 'בראשית' }).first().click();
+      await tid('error-screen').waitFor({ timeout: 20000 });
+      const text = await tid('error-screen').innerText();
+      assert.ok(text.includes('אירעה שגיאה לא צפויה') && text.includes('נסה שוב') && text.includes('חזור לספרייה'), text);
+      assert.strictEqual(await page.locator('[data-testid="error-details-text"]').count(), 0, 'details folded by default');
+      await tid('error-details-toggle').click();
+      assert.ok((await tid('error-details-text').innerText()).includes('test render error (reader)'), 'details: the message');
+      await tid('error-copy').click();
+      await page.waitForFunction(() => /הועתק|ההעתקה נכשלה/.test(document.querySelector('[data-testid="error-copy"]')?.innerText || ''), null, { timeout: 5000 });
+      await shot('r7-error-screen');
+      // נסה שוב re-renders the screen (the cause is gone now)
+      await crash(false);
+      await tid('error-retry').click();
+      await tid('toc-button').waitFor({ timeout: 20000 });
+      assert.strictEqual(await page.locator('[data-testid="error-screen"]').count(), 0);
+      // חזור לספרייה goes Home
+      await readerHome();
+      await tid('quick-jump-input').waitFor({ timeout: 20000 });
+      await crash(true);
+      await tid('quick-jump-input').fill('בראשית א');
+      await page.locator('[data-testid="quick-jump-result"]', { hasText: 'בראשית' }).first().click();
+      await tid('error-screen').waitFor({ timeout: 20000 });
+      await tid('error-home').click();
+      await page.waitForFunction(() => location.pathname === '/', null, { timeout: 20000 });
+      await crash(false);
+      await tid('quick-jump-input').waitFor({ timeout: 20000 });
+      await tid('quick-jump-input').fill('');
+      // React reports the deliberately thrown (and caught) render errors on the console: not real errors of this run.
+      errors.length = before;
+      step('render error: Hebrew error screen (folded details with the message, copy), נסה שוב recovers the Reader, חזור לספרייה goes Home');
+    }
+
     // --- tablet: docked TOC stays open after a jump -------------------------------------------
     await page.setViewportSize({ width: 1180, height: 820 });
     await page.goto(BASE + '/reader', { timeout: 180000 }).catch(() => undefined);

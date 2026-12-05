@@ -11,6 +11,8 @@ import { booksScope, hasFts5 } from '../../shared/search';
 import { createRouter, EXTENDED_ID_BASE, USER_ID_BASE, USER_ROOT_NAME, type LibraryRouter, type LibrarySource } from '../../shared/sources';
 import { openTimings, perfLog, runAfterRender } from '../lib/perf';
 import { safeSleep } from '../lib/safeSleep';
+import { setHistoryBooks } from '../state/historyStore';
+import { useReaderReturns } from '../state/readerReturnStore';
 import { useSearch } from '../state/searchStore';
 import { useTabs } from '../state/tabsStore';
 import { closeQuietly, releasable, releaseDb, releaseQuietly } from './dbUtils';
@@ -226,6 +228,10 @@ export function LibraryProvider({ fallback, children }: ProviderProps) {
   const publish = useCallback((lib: Library) => {
     current.current = lib;
     pruneStaleReferences(lib.bookIndex);
+    // Reading history keeps book ids of the library it was recorded in: re-point them (title + folder) at this one.
+    setHistoryBooks(lib.bookIndex.books);
+    // Return steps hold ids of the previous library: a new one starts without them.
+    useReaderReturns.getState().clear();
     setState({ status: 'ready', library: lib });
     // Non-critical, after the first render: the Quick Jump alias + abbreviation indexes (cooperative, a few hundred
     // entries per slice), so the first keystroke in Quick Jump never builds them on the JS thread at once.

@@ -80,6 +80,7 @@ import { useChumashBook, useChumashDividers } from '../../services/parshiotNav';
 import { cancelPrefetch, takePrefetched } from '../../services/searchPrefetch';
 import { runAfterRender } from '../../lib/perf';
 import { useSettings } from '../../state/settingsStore';
+import { useReaderReturns } from '../../state/readerReturnStore';
 import { useTabs, type JumpRequest, type ReaderTab } from '../../state/tabsStore';
 import { spacing, useAppTheme, type Palette } from '../../theme';
 import { RichText } from '../RichText';
@@ -812,6 +813,8 @@ function BookReaderImpl({ tab }: Props) {
           onDragging={setResizing}
           onOpenEntry={(e) => {
             flush();
+            // Android Back / the "חזרה" pill come back here (this tab, this reading line): shared/readerReturn.js.
+            useReaderReturns.getState().push({ tabId, bookId, bookTitle: tab.bookTitle, line: position.current.currentLineIndex }, { bookId: e.bookId, line: e.line });
             openBook({ bookId: e.bookId, bookTitle: e.bookTitle }, { line: e.line, highlight: true, highlightEnd: e.endLine });
           }}
         />

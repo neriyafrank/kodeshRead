@@ -40,6 +40,8 @@ export interface JumpResult {
   location: string;
   /** Fully resolved reference to a place inside the book: shown as the "פתח: ספר — מיקום" card. */
   direct: boolean;
+  /** A location was typed and none of it exists in the book ("בראשית נא א"): shown as "לא נמצא", never opened by Enter. */
+  notFound?: boolean;
   /** Set when the query named a Torah parsha / aliyah ("וישלח שני"). */
   parsha?: ParshaJump;
   /** Set when the query named a Shulchan Aruch / Tur topic ("שוע ציצית"). `label`: "שולחן ערוך אורח חיים · הלכות ציצית (סימן ח׳)". */

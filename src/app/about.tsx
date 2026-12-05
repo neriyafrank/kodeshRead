@@ -130,3 +130,6 @@ const createStyles = (c: Palette) =>
     link: { ...alignRight, color: c.accent, fontSize: 15, fontWeight: '600', textDecorationLine: 'underline' },
     url: { ...alignRight, color: c.textMuted, fontSize: 12, marginTop: 2 },
   });
+
+// A render error in this screen shows the Hebrew error screen (נסה שוב / חזור לספרייה), never a blank one.
+export { RouteErrorBoundary as ErrorBoundary } from '../components/AppErrorBoundary';

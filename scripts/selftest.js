@@ -1390,9 +1390,204 @@ async function main() {
   await readerJumpTests();
   // 25. Reader -> commentary auto-sync: the synced paragraph switches as soon as its LAST line is clipped at the top edge.
   await readerSyncTests();
+  // 26. Audit fixes: Quick Jump "פרק:פסוק" / out-of-range chapters / fast Enter, history remap after renumbering,
+  //     Android blocked permissions, the reader return stack after "פתח בספר", the app-wide error screen.
+  await auditFixTests();
 
   console.log(`\n${passes} passed, ${failures} failed`);
   process.exit(failures ? 1 : 0);
+}
+
+/**
+ * Audit fixes (section 26). Quick Jump runs on the sample library (db:sample); the rest is pure + source guards.
+ */
+async function auditFixTests() {
+  const src = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const dbFile = path.join(ROOT, 'assets/db/library.db');
+  if (fs.existsSync(dbFile)) {
+    const db = openDb(dbFile);
+    const index = await loadBookIndex(db);
+    const line = async (title, heading) => (await db.all('SELECT t.start_line s FROM toc_nodes t JOIN books b ON b.id=t.book_id WHERE b.title=? AND t.title=?', [title, heading]))[0].s;
+    const verseLine = async (title, chapter, verse) => {
+      const start = await line(title, `פרק ${chapter}`);
+      const rows = await db.all("SELECT p.line_index l FROM paragraphs p JOIN books b ON b.id=p.book_id WHERE b.title=? AND p.line_index>? AND p.clean_text LIKE ? ORDER BY p.line_index LIMIT 1", [title, start, `(${verse})%`]);
+      return rows[0].l;
+    };
+    await check('quick jump: "פרק:פסוק" = chapter + verse, never amud ב / verse ב (בראשית לט:ז, 39:7, במדבר כז:טו, לט: = the chapter)', async () => {
+      const v7 = await verseLine('בראשית', 'לט', 'ז');
+      const v2 = await verseLine('בראשית', 'לט', 'ב');
+      assert.notStrictEqual(v7, v2);
+      for (const q of ['בראשית לט:ז', 'בראשית 39:7', 'בראשית לט ז', 'בראשית ל"ט:ז', 'בראשית לט.ז']) {
+        await expectJump(db, index, q, 'בראשית', v7);
+        const top = (await resolveReference(db, index, q))[0];
+        assert.ok(top.direct && top.marker === 'ז' && top.path.join(' > ') === 'פרק לט', `${q}: ${JSON.stringify([top.path, top.marker])}`);
+      }
+      await expectJump(db, index, 'במדבר כז:טו', 'במדבר', await verseLine('במדבר', 'כז', 'טו'));
+      await expectJump(db, index, 'במדבר 27:15', 'במדבר', await verseLine('במדבר', 'כז', 'טו'));
+      await expectJump(db, index, 'בראשית לט:', 'בראשית', await line('בראשית', 'פרק לט'));
+    });
+    await check('quick jump: Talmud amud forms unchanged (שבת ב: / ב. / ב ב / דף ב עמוד ב / ר"ה טז.)', async () => {
+      await expectJump(db, index, 'שבת ב:', 'שבת', await line('שבת', 'דף ב:'));
+      await expectJump(db, index, 'שבת ב.', 'שבת', await line('שבת', 'דף ב.'));
+      await expectJump(db, index, 'שבת ב ב', 'שבת', await line('שבת', 'דף ב:'));
+      await expectJump(db, index, 'שבת דף ב עמוד ב', 'שבת', await line('שבת', 'דף ב:'));
+      await expectJump(db, index, 'ר"ה טז.', 'ראש השנה', await line('ראש השנה', 'דף טז.'));
+    });
+    await check('quick jump: a chapter that does not exist is "לא נמצא" (בראשית נא א / בראשית נא / 51:1), never a "(נא)" marker of another chapter', async () => {
+      for (const q of ['בראשית נא א', 'בראשית נא', 'בראשית 51:1']) {
+        const res = await resolveReference(db, index, q);
+        const top = res.find((r) => r.bookTitle === 'בראשית');
+        assert.ok(top, q);
+        assert.ok(top.notFound && !top.complete && !top.direct && !top.marker && top.path.length === 0, `${q}: ${JSON.stringify(top)}`);
+      }
+      // a verse missing in an existing chapter keeps the chapter (partial, "לא זוהה"), not a marker elsewhere
+      const partial = (await resolveReference(db, index, 'בראשית א לב'))[0];
+      assert.ok(!partial.notFound && !partial.complete && partial.targetLine === (await line('בראשית', 'פרק א')) && partial.unmatched.join() === 'לב', JSON.stringify(partial));
+    });
+    await check('quick jump: Enter never opens a stale result (QuickJumpBar resolves the field text when the shown results are for another query; לא נמצא is never opened)', () => {
+      const bar = src('src/components/QuickJumpBar.tsx');
+      assert.ok(/onSubmitEditing=\{\(e\) => submit\(e\.nativeEvent\?\.text \?\? query\)\}/.test(bar), 'Enter goes through submit(text)');
+      const submit = bar.slice(bar.indexOf('const submit = async'), bar.indexOf('return (', bar.indexOf('const submit = async')));
+      assert.ok(submit.includes('resolved.query === text') && submit.includes('await resolveReference(adapter, bookIndex, text)') && submit.includes('id !== requestId.current') && submit.includes('!r.notFound'), submit);
+      assert.ok(bar.includes('quick-jump-notfound') && bar.includes('all.filter((r) => !r.notFound)'));
+      assert.ok(!/results\[0\] && jump\(results\[0\]\)/.test(bar), 'the old stale-results Enter is gone');
+    });
+    db.close();
+  } else {
+    console.warn('! assets/db/library.db missing - run `npm run db:sample` first; skipping the Quick Jump audit checks.');
+  }
+
+  await check('history remap: after a library rebuild renumbers book ids, entries follow their book (title + folder), a removed / ambiguous book is never opened as another one', () => {
+    const h = require('../shared/readingHistory');
+    const books = (list) => new Map(list.map(([id, title, categoryPath]) => [id, { id, title, categoryPath }]));
+    const oldLib = books([[1, 'בראשית', 'תנך/תורה'], [2, 'שבת', 'תלמוד בבלי/סדר מועד'], [3, 'שבת', 'משנה/סדר מועד'], [4, 'ספר שהוסר', 'אחר']]);
+    let list = [];
+    list = h.recordSource(list, { bookId: 1, bookTitle: 'בראשית', bookPath: oldLib.get(1).categoryPath, line: 1197 }, 1);
+    list = h.recordSource(list, { bookId: 2, bookTitle: 'שבת', bookPath: oldLib.get(2).categoryPath, line: 10 }, 2);
+    list = h.recordSource(list, { bookId: 4, bookTitle: 'ספר שהוסר', bookPath: 'אחר', line: 5 }, 3);
+    assert.deepStrictEqual(list.map((e) => e.bookPath), ['אחר', 'תלמוד בבלי/סדר מועד', 'תנך/תורה'], 'the folder path is recorded with the id');
+    // new build: every id moved, id 1 is now another book, id 4 belongs to a different book, the removed one is gone
+    const newLib = books([[1, 'במדבר', 'תנך/תורה'], [4, 'תענית', 'תלמוד בבלי/סדר מועד'], [7, 'בראשית', 'תנך/תורה'], [8, 'שבת', 'משנה/סדר מועד'], [9, 'שבת', 'תלמוד בבלי/סדר מועד']]);
+    assert.strictEqual(h.resolveEntryBook(list[2], newLib), 7, 'בראשית: found by title + folder (id 1 is במדבר now)');
+    assert.strictEqual(h.resolveEntryBook(list[1], newLib), 9, 'שבת: the Bavli one, never the Mishnah one with the same title');
+    assert.strictEqual(h.resolveEntryBook(list[0], newLib), null, 'removed: null, never תענית (which now has id 4)');
+    const remapped = h.remapHistory(list, newLib);
+    assert.deepStrictEqual(remapped.map((e) => `${e.bookId}:${e.bookTitle}:${e.line}`), ['4:ספר שהוסר:5', '9:שבת:10', '7:בראשית:1197'], 'resolved entries re-pointed, the missing one kept unchanged');
+    assert.strictEqual(h.remapHistory(remapped, newLib), remapped, 'idempotent: nothing changed = the same list');
+    // legacy entries (recorded before bookPath): a unique title still resolves, an ambiguous one is not guessed
+    const legacy = h.sanitize([{ bookId: 1, bookTitle: 'בראשית', line: 3 }, { bookId: 2, bookTitle: 'שבת', line: 4 }]);
+    assert.deepStrictEqual(legacy.map((e) => e.bookPath), [null, null]);
+    assert.strictEqual(h.resolveEntryBook(legacy[0], newLib), 7);
+    assert.strictEqual(h.resolveEntryBook(legacy[1], newLib), null, 'two books named שבת and no folder recorded: not guessed');
+    assert.strictEqual(h.resolveEntryBook(legacy[1], oldLib), 2, 'an id that still names the same title is kept');
+    // two entries collapsing onto the same book + line after the remap keep the newer one
+    const dup = h.remapHistory([{ bookId: 7, bookTitle: 'בראשית', bookPath: 'תנך/תורה', line: 3, tocPath: null, ts: 9 }, { bookId: 1, bookTitle: 'בראשית', bookPath: 'תנך/תורה', line: 3, tocPath: null, ts: 1 }], newLib);
+    assert.deepStrictEqual(dup.map((e) => e.ts), [9]);
+    // wiring: every publish remaps (and hydration merges through the same books); the sheet resolves before opening
+    const ctx = src('src/db/LibraryContext.tsx');
+    assert.ok(/pruneStaleReferences\(lib\.bookIndex\);\s*\/\/[^\n]*\n\s*setHistoryBooks\(lib\.bookIndex\.books\);/.test(ctx), 'publish -> setHistoryBooks');
+    const store = src('src/state/historyStore.ts');
+    assert.ok(store.includes('remapHistory(entries, currentBooks)') && store.includes('bookPath: currentBooks?.get(source.bookId)?.categoryPath'), 'hydration remaps, records carry the folder');
+    const sheet = src('src/components/reader/TabSwitcher.tsx');
+    const pick = sheet.slice(sheet.indexOf('const pickEntry'), sheet.indexOf('const segBtn'));
+    assert.ok(pick.includes('resolveEntryBook(e, bookIndex.books)') && pick.includes('setMissing(') && /openBook\(\{ bookId, /.test(pick) && !pick.includes('bookId: e.bookId'), pick);
+    assert.ok(sheet.includes('testID="history-missing"') && sheet.includes('לא נמצא בספרייה'));
+    assert.ok(src('src/app/reader.tsx').includes('key={`${activeTab.tabId}:${activeTab.bookId}`}'), 'a remapped tab re-mounts its reader');
+  });
+
+  await check('android permissions: app.json blocks SYSTEM_ALERT_WINDOW / VIBRATE / legacy storage; the library download + foreground-service permissions stay', () => {
+    const app = JSON.parse(src('app.json')).expo;
+    const blocked = app.android.blockedPermissions || [];
+    for (const p of ['SYSTEM_ALERT_WINDOW', 'VIBRATE', 'READ_EXTERNAL_STORAGE', 'WRITE_EXTERNAL_STORAGE']) assert.ok(blocked.includes(`android.permission.${p}`), p);
+    for (const keep of ['INTERNET', 'ACCESS_NETWORK_STATE', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_DATA_SYNC', 'POST_NOTIFICATIONS', 'WAKE_LOCK']) {
+      assert.ok(!blocked.some((b) => b.endsWith(`.${keep}`)), `${keep} must not be blocked`);
+    }
+    assert.ok(!(app.android.permissions || []).some((p) => /SYSTEM_ALERT_WINDOW|VIBRATE|EXTERNAL_STORAGE/.test(p)), 'not requested back through android.permissions');
+    // the plugins still add what the download / import services need
+    const plugins = ['withCloudDownload', 'withStreamingDownload', 'withImportForegroundService'].map((f) => src(`plugins/${f}.js`)).join('\n');
+    for (const p of ['FOREGROUND_SERVICE_DATA_SYNC', 'POST_NOTIFICATIONS', 'WAKE_LOCK']) assert.ok(plugins.includes(p), `${p} still added by a plugin`);
+    assert.ok(!/(SYSTEM_ALERT_WINDOW|VIBRATE|EXTERNAL_STORAGE)/.test(plugins), 'no plugin adds a blocked permission back');
+    // a generated manifest (expo prebuild, android/ is git-ignored) must mark them removed
+    const manifest = path.join(ROOT, 'android/app/src/main/AndroidManifest.xml');
+    if (fs.existsSync(manifest)) {
+      const xml = fs.readFileSync(manifest, 'utf8');
+      for (const p of ['SYSTEM_ALERT_WINDOW', 'VIBRATE']) assert.ok(new RegExp(`android\\.permission\\.${p}" tools:node="remove"`).test(xml) || !xml.includes(`android.permission.${p}"`), `${p} in the generated manifest`);
+    }
+  });
+
+  await check('reader return stack: "פתח בספר" pushes the origin tab + line, Back returns tab by tab (same-book jumps restore the line, closed tabs skipped), empty = Back as before', () => {
+    const r = require('../shared/readerReturn');
+    const tabs = [{ tabId: 'A', bookId: 1, currentLineIndex: 1197 }, { tabId: 'B', bookId: 4, currentLineIndex: 3 }];
+    let stack = [];
+    // בראשית (tab A, line 1197) -> "פתח בספר" רש"י (tab B)
+    stack = r.pushReturn(stack, { tabId: 'A', bookId: 1, bookTitle: 'בראשית', line: 1197 }, { bookId: 4, line: 3 });
+    assert.deepStrictEqual(stack, [{ tabId: 'A', bookId: 1, bookTitle: 'בראשית', line: 1197 }]);
+    assert.strictEqual(r.pushReturn(stack, { tabId: 'A', bookId: 1, bookTitle: 'בראשית', line: 1197 }, { bookId: 1, line: 1197 }), stack, 'a jump that stays put adds nothing');
+    let plan = r.returnPlan(stack, { tabs, activeTabId: 'B' });
+    assert.deepStrictEqual([plan.action, plan.tabId, plan.rest.length], ['activate', 'A', 0], 'origin tab untouched: just re-activated (exact pixel restore)');
+    assert.strictEqual(r.peekReturn(stack, { tabs, activeTabId: 'B' }).bookTitle, 'בראשית', 'the "חזרה" pill names the origin');
+    // the origin tab moved meanwhile (or the jump stayed in the same book / tab): back to the saved line
+    plan = r.returnPlan(stack, { tabs: [{ ...tabs[0], currentLineIndex: 40 }, tabs[1]], activeTabId: 'B' });
+    assert.deepStrictEqual([plan.action, plan.line], ['jump', 1197]);
+    plan = r.returnPlan(r.pushReturn([], { tabId: 'A', bookId: 1, bookTitle: 'בראשית', line: 1197 }, { bookId: 1, line: 900 }), { tabs: [{ ...tabs[0], currentLineIndex: 900 }], activeTabId: 'A' });
+    assert.deepStrictEqual([plan.action, plan.tabId, plan.line], ['jump', 'A', 1197], 'same-book "פתח בספר": Back returns to the line it left');
+    // two steps: A -> B -> C, Back = B, Back = A, Back = nothing (the Reader pops as before)
+    stack = r.pushReturn(stack, { tabId: 'B', bookId: 4, bookTitle: 'רש"י על בראשית', line: 3 }, { bookId: 9, line: 1 });
+    const all = [...tabs, { tabId: 'C', bookId: 9, currentLineIndex: 1 }];
+    plan = r.returnPlan(stack, { tabs: all, activeTabId: 'C' });
+    assert.strictEqual(plan.tabId, 'B');
+    plan = r.returnPlan(plan.rest, { tabs: all, activeTabId: 'B' });
+    assert.strictEqual(plan.tabId, 'A');
+    assert.strictEqual(r.returnPlan(plan.rest, { tabs: all, activeTabId: 'A' }), null, 'empty stack: Back behaves as before');
+    // the origin tab was closed (or now holds another book): skipped
+    assert.strictEqual(r.returnPlan(stack, { tabs: [{ tabId: 'C', bookId: 9, currentLineIndex: 1 }], activeTabId: 'C' }), null);
+    plan = r.returnPlan(stack, { tabs: [tabs[0], { tabId: 'C', bookId: 9, currentLineIndex: 1 }], activeTabId: 'C' });
+    assert.strictEqual(plan.tabId, 'A', 'B closed: skipped to A');
+    let big = [];
+    for (let i = 0; i < r.MAX_RETURNS + 5; i++) big = r.pushReturn(big, { tabId: 'T' + i, bookId: i, bookTitle: 'x', line: 1 }, { bookId: 999, line: 1 });
+    assert.strictEqual(big.length, r.MAX_RETURNS);
+    // wiring
+    const reader = src('src/components/reader/BookReader.tsx');
+    const open = reader.slice(reader.indexOf('onOpenEntry={(e) => {'), reader.indexOf('}}', reader.indexOf('onOpenEntry={(e) => {')));
+    assert.ok(open.indexOf('useReaderReturns.getState().push(') >= 0 && open.indexOf('useReaderReturns.getState().push(') < open.indexOf('openBook('), 'pushed before the tab switch');
+    const screen = src('src/app/reader.tsx');
+    assert.ok(screen.includes("BackHandler.addEventListener('hardwareBackPress', () => returnToPreviousSource())") && screen.includes('useFocusEffect('), 'Back handled while the Reader is focused');
+    assert.ok(screen.includes('testID="reader-return"') && screen.includes('useEffect(() => () => useReaderReturns.getState().clear(), [])'));
+    assert.ok(src('src/db/LibraryContext.tsx').includes('useReaderReturns.getState().clear()'), 'a new library forgets the return steps');
+    const store = src('src/state/readerReturnStore.ts');
+    assert.ok(store.includes('returnPlan(') && store.includes("plan.action === 'jump'") && store.includes('return false;'));
+  });
+
+  await check('error screen: every route + the root layout export the Hebrew ErrorBoundary; the report is short, copyable and has the message + stack', () => {
+    for (const f of ['index', 'reader', 'search', 'advanced-search', 'library-manager', 'about', 'onboarding']) {
+      assert.ok(src(`src/app/${f}.tsx`).includes("export { RouteErrorBoundary as ErrorBoundary } from '../components/AppErrorBoundary';"), f);
+    }
+    assert.ok(src('src/app/_layout.tsx').includes("export { RootErrorBoundary as ErrorBoundary } from '../components/AppErrorBoundary';"));
+    const ui = src('src/components/AppErrorBoundary.tsx');
+    for (const t of ['אירעה שגיאה לא צפויה', 'נסה שוב', 'חזור לספרייה', 'פרטי שגיאה', 'העתק פרטי שגיאה', 'testID="error-screen"', 'testID="error-retry"', 'testID="error-home"', 'testID="error-details-toggle"', 'testID="error-copy"', 'Clipboard.setStringAsync(report)', 'useThemedStyles(', 'nav.goHome()']) assert.ok(ui.includes(t), t);
+    assert.ok(!/sentry|crashlytics|bugsnag/i.test(src('package.json')), 'no tracking SDK');
+    const er = require('../shared/errorReport');
+    const e = new TypeError('Cannot read properties of undefined');
+    e.stack = ['TypeError: Cannot read properties of undefined', ...Array.from({ length: 20 }, (_, i) => `    at frame${i} (app.js:${i}:1)`)].join('\n');
+    const text = er.formatErrorReport(e, { where: 'screen', platform: 'android 35', version: '1.0.0', time: '2026-12-05T00:00:00Z' });
+    assert.ok(text.startsWith('קרן זוית: שגיאה לא צפויה (screen)\nTypeError: Cannot read properties of undefined\n'), text);
+    assert.ok(text.includes('at frame0') && text.includes(`at frame${er.STACK_LINES - 1}`) && !text.includes(`at frame${er.STACK_LINES}`), 'top stack frames only');
+    assert.ok(text.endsWith('version 1.0.0 · android 35 · 2026-12-05T00:00:00Z'), text);
+    assert.strictEqual(er.formatErrorReport('boom').split('\n')[1], 'boom');
+    const dev = new Error('x');
+    dev.stack = 'Error: x\n    at ReaderWorkspace (http://localhost:8081/node_modules/expo-router/entry.bundle?platform=web&dev=true&transform.routerRoot=src%2Fapp:164235:54)';
+    assert.deepStrictEqual(er.stackSnippet(dev), ['at ReaderWorkspace (entry.bundle:164235:54)'], 'bundle URLs shortened to file:line:col');
+    assert.strictEqual(er.errorMessage(null), 'Unknown error');
+    const huge = new Error('x'.repeat(5000));
+    assert.ok(er.formatErrorReport(huge).length <= er.MAX_REPORT_CHARS);
+  });
+
+  await check('lint: useBookVocalization derives its state at render (no synchronous setState in the effect, another book\'s late scan is never shown)', () => {
+    const v = src('src/db/useBookVocalization.ts');
+    const effect = v.slice(v.indexOf('useEffect(() => {'), v.indexOf('}, [adapter, bookId, key, bookIndex]);'));
+    assert.ok(!/^\s{4}setState|^\s{4}setScan/m.test(effect), 'no setState directly in the effect body');
+    assert.ok(v.includes('scan.owner === adapter && scan.key === key ? scan.value : NONE'));
+  });
 }
 
 /**
@@ -9508,7 +9703,7 @@ async function navHistoryTests() {
     const qj = src('src/components/QuickJumpBar.tsx');
     const jumpFn = qj.slice(qj.indexOf('const jump = '), qj.indexOf('return (', qj.indexOf('const jump = ')));
     assert.ok(/setQuery\(''\)[\s\S]*Keyboard\.dismiss\(\)[\s\S]*onJump\(r\)/.test(jumpFn), 'jump(): clear query, dismiss keyboard, then navigate');
-    assert.ok(qj.includes('onSubmitEditing={() => results[0] && jump(results[0])}'), 'submit goes through the same jump()');
+    assert.ok(qj.includes('onSubmitEditing={(e) => submit(') && /if \(first\) jump\(first\);/.test(qj), 'submit (Enter) goes through the same jump(), on the field text\'s own results');
     const sr = src('src/app/search.tsx');
     const onOpenFn = sr.slice(sr.indexOf('const onOpen = '), sr.indexOf('nav.open(\'/reader\')'));
     assert.ok(onOpenFn.length > 20 && !/setQuery|setText|clear/.test(onOpenFn), 'search results do not clear the full-text query on open');

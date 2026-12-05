@@ -1056,6 +1056,35 @@ try {
     assert.strictEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('kodeshread.commentary')).state.showQuoting), true);
     step('"הצג פרשנות מצטטת" switch in the sliders row hides / shows the section (persisted across reloads)');
 
+    // --- "פתח בספר" -> Back returns to the source tab (the "↩" pill = Android system Back: readerReturnStore) ------------
+    {
+      const active = () => page.evaluate(() => {
+        const st = JSON.parse(localStorage.getItem('kodeshread.tabs')).state;
+        const t = st.tabs.find((x) => x.tabId === st.activeTabId);
+        return { tabId: t.tabId, title: t.bookTitle };
+      });
+      const source = await active();
+      assert.strictEqual(source.title, 'בראשית');
+      assert.strictEqual(await page.locator('[data-testid="reader-return"]').count(), 0, 'no return step before פתח בספר');
+      const rashi = page.locator('[data-testid="commentary-group"]', { has: page.locator(`[data-testid="commentary-group-name"]:text-is('רש"י')`) });
+      await rashi.locator('[data-testid="commentary-open-block"], [data-testid="commentary-open-group"]').first().click();
+      await page.waitForFunction(() => /^\s*רש"י על בראשית/.test(document.querySelector('[data-testid^="tab-"][aria-selected="true"]')?.innerText || ''), null, { timeout: 15000 });
+      await tid('reader-return').waitFor({ timeout: 5000 });
+      assert.ok((await tid('reader-return').innerText()).includes('בראשית'), await tid('reader-return').innerText());
+      assert.notStrictEqual((await active()).tabId, source.tabId, 'פתח בספר switched to another tab');
+      await shot('16-open-in-book-return');
+      await tid('reader-return').click();
+      await page.waitForFunction((id) => JSON.parse(localStorage.getItem('kodeshread.tabs')).state.activeTabId === id, source.tabId, { timeout: 10000 });
+      await page.waitForFunction(() => /^\s*בראשית/.test(document.querySelector('[data-testid^="tab-"][aria-selected="true"]')?.innerText || ''), null, { timeout: 10000 });
+      await tid('para-1197').waitFor({ timeout: 15000 });
+      const box = await tid('para-1197').boundingBox();
+      const list = await tid('reader-list').boundingBox();
+      assert.ok(box && box.y + box.height > list.y && box.y < list.y + list.height, 'back on בראשית לט:ז, on screen');
+      await page.waitForFunction(() => !document.querySelector('[data-testid="reader-return"]'), null, { timeout: 5000 });
+      assert.ok(/\/reader/.test(new URL(page.url()).pathname), 'still in the Reader (Back did not leave it)');
+      step('"פתח בספר" (רש"י) -> another tab + "↩ בראשית"; Back returns to the בראשית tab at לט:ז, then the return stack is empty');
+    }
+
     const real = errors.filter((e) => !/favicon|DevTools|Download the React DevTools/.test(e));
     assert.deepStrictEqual(real, [], 'console errors');
     console.log('\nall commentary e2e checks passed');

@@ -46,16 +46,42 @@ export function QuickJumpBar({ onJump }: Props) {
     return () => clearTimeout(timer);
   }, [query, adapter, bookIndex]);
 
-  // Results are kept only while they belong to a non-empty query (cleared input = no cards).
-  const results = query.trim() && resolved ? resolved.results : [];
+  // Results are kept only while they belong to a non-empty query (cleared input = no cards). The previous query's cards
+  // stay on screen while the next one resolves (no flicker per keystroke), but Enter never acts on them (submit below).
+  const all = query.trim() && resolved ? resolved.results : [];
+  // A typed location that does not exist in the book ("בראשית נא א") is "לא נמצא", never a card opening the book.
+  const results = all.filter((r) => !r.notFound);
+  const notFound = results.length === 0 ? all.find((r) => r.notFound) : undefined;
   const elapsed = query.trim() && resolved ? resolved.elapsed : null;
 
   // Opening a source leaves Home clean: query, results dropdown and keyboard are gone before the Reader opens.
   const jump = (r: JumpResult) => {
+    requestId.current++; // a resolution still in flight must not bring the cards back
     setQuery('');
     setResolved(null);
     Keyboard.dismiss();
     onJump(r);
+  };
+
+  // Enter acts on THE TEXT IN THE FIELD: when the shown results belong to an earlier query (debounce / resolution still
+  // running), the current text is resolved first; a newer keystroke meanwhile wins (the stale answer is dropped).
+  const submit = async (text: string) => {
+    if (!text.trim()) return;
+    let list = resolved && resolved.query === text ? resolved.results : null;
+    if (!list) {
+      const id = ++requestId.current; // the debounced run for an older text is now stale
+      const t0 = Date.now();
+      try {
+        list = await resolveReference(adapter, bookIndex, text);
+      } catch (e) {
+        console.warn('quick jump failed', e);
+        list = [];
+      }
+      if (id !== requestId.current) return;
+      setResolved({ query: text, results: list, elapsed: Date.now() - t0 });
+    }
+    const first = list.find((r) => !r.notFound);
+    if (first) jump(first);
   };
 
   return (
@@ -73,7 +99,7 @@ export function QuickJumpBar({ onJump }: Props) {
           autoCorrect={false}
           autoCapitalize="none"
           returnKeyType="go"
-          onSubmitEditing={() => results[0] && jump(results[0])}
+          onSubmitEditing={(e) => submit(e.nativeEvent?.text ?? query)}
           accessibilityLabel="קפיצה מהירה למקור"
           testID="quick-jump-input"
         />
@@ -94,7 +120,11 @@ export function QuickJumpBar({ onJump }: Props) {
         </View>
       ) : null}
 
-      {query.trim() && results.length === 0 && elapsed !== null ? (
+      {query.trim() && notFound ? (
+        <Text style={styles.empty} testID="quick-jump-notfound">
+          {`לא נמצא: ${notFound.bookTitle} ${notFound.unmatched.join(' ')}`}
+        </Text>
+      ) : query.trim() && results.length === 0 && elapsed !== null ? (
         <Text style={styles.empty}>לא נמצא ספר בשם זה</Text>
       ) : null}
 

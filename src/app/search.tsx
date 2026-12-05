@@ -315,3 +315,6 @@ const createStyles = (c: Palette) =>
     chip: { backgroundColor: c.accentSoft, borderRadius: 999, paddingHorizontal: spacing.md, paddingVertical: 6 },
     chipText: { color: c.accent, fontSize: 14 },
   });
+
+// A render error in this screen shows the Hebrew error screen (נסה שוב / חזור לספרייה), never a blank one.
+export { RouteErrorBoundary as ErrorBoundary } from '../components/AppErrorBoundary';

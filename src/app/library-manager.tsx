@@ -293,3 +293,6 @@ const createStyles = (c: Palette) =>
     caret: { fontSize: 14, color: c.textMuted },
     advBody: { gap: spacing.md, paddingTop: spacing.md },
   });
+
+// A render error in this screen shows the Hebrew error screen (נסה שוב / חזור לספרייה), never a blank one.
+export { RouteErrorBoundary as ErrorBoundary } from '../components/AppErrorBoundary';

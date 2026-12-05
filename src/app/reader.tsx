@@ -7,11 +7,12 @@
  * text on wide screens. Only the active tab's reader is mounted; the others are restored from
  * their saved positions when re-activated.
  */
-import { Stack } from 'expo-router';
-import { useState } from 'react';
-import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Stack, useFocusEffect } from 'expo-router';
+import { useCallback, useEffect, useState } from 'react';
+import { BackHandler, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useCrashTestHook } from '../components/AppErrorBoundary';
 import { HomeIcon, SearchIcon } from '../components/Icons';
 import { AppearanceSheet } from '../components/reader/AppearanceSheet';
 import { BookReader } from '../components/reader/BookReader';
@@ -20,11 +21,14 @@ import { TabSwitcher } from '../components/reader/TabSwitcher';
 import { TocDrawer } from '../components/reader/TocDrawer';
 import { useBookVocalization } from '../db/useBookVocalization';
 import { VocalizationToggles } from '../components/reader/VocalizationToggles';
+import { peekReturn } from '../../shared/readerReturn';
+import { returnToPreviousSource, useReaderReturns } from '../state/readerReturnStore';
 import { selectActiveTab, useTabs } from '../state/tabsStore';
 import { radius, spacing, useThemedStyles, type Palette } from '../theme';
 import { useAppNav } from '../lib/appNav';
 
 export default function ReaderWorkspace() {
+  useCrashTestHook('reader');
   const s = useThemedStyles(createStyles);
   const insets = useSafeAreaInsets();
   const nav = useAppNav();
@@ -38,8 +42,22 @@ export default function ReaderWorkspace() {
   // Tablets / desktop: the TOC docks beside the text and stays open after a jump.
   const docked = width >= 900;
 
-  // No in-app Back button on the reader (the header has a Home button): Android system Back / gesture pops the stack as usual.
+  // No in-app Back button on the reader (the header has a Home button). Android system Back / gesture first returns to
+  // the tab a "פתח בספר" left (readerReturnStore, one step per press), then pops the stack as usual.
   const goLibrary = nav.goHome;
+  const returns = useReaderReturns((x) => x.stack);
+  const tabs = useTabs((x) => x.tabs);
+  const activeTabId = useTabs((x) => x.activeTabId);
+  const returnTo = peekReturn(returns, { tabs, activeTabId });
+  useFocusEffect(
+    useCallback(() => {
+      // Registered while the Reader is focused, after the root guard: BackHandler calls the newest listener first.
+      const sub = BackHandler.addEventListener('hardwareBackPress', () => returnToPreviousSource());
+      return () => sub.remove();
+    }, []),
+  );
+  // In-session only: leaving the Reader (Home, a Back that pops it) forgets the return steps.
+  useEffect(() => () => useReaderReturns.getState().clear(), []);
 
   return (
     <View style={s.screen}>
@@ -77,6 +95,20 @@ export default function ReaderWorkspace() {
         >
           <SearchIcon size={19} />
         </Pressable>
+        {returnTo ? (
+          <Pressable
+            onPress={() => returnToPreviousSource()}
+            hitSlop={6}
+            style={s.returnBtn}
+            accessibilityRole="button"
+            accessibilityLabel={`חזרה אל ${returnTo.bookTitle}`}
+            testID="reader-return"
+          >
+            <Text style={s.returnText} numberOfLines={1}>
+              {`↩ ${returnTo.bookTitle}`}
+            </Text>
+          </Pressable>
+        ) : null}
         <View style={s.flex} />
         <VocalizationToggles hasNikud={vocal.hasNikud} hasTaamim={vocal.hasTaamim} />
         <Pressable
@@ -105,7 +137,7 @@ export default function ReaderWorkspace() {
             />
           ) : null}
           <View style={s.flex}>
-            <BookReader key={activeTab.tabId} tab={activeTab} />
+            <BookReader key={`${activeTab.tabId}:${activeTab.bookId}`} tab={activeTab} />
           </View>
         </View>
       ) : (
@@ -167,9 +199,14 @@ const createStyles = (c: Palette) =>
     iconBtn: { minWidth: 36, height: 34, paddingHorizontal: 4, flexDirection: 'row', gap: 4, alignItems: 'center', justifyContent: 'center', borderRadius: radius.md },
     iconText: { fontSize: 20, color: c.accent },
     aaBtn: { backgroundColor: c.accentSoft },
+    returnBtn: { maxWidth: 150, height: 34, paddingHorizontal: spacing.sm, justifyContent: 'center', borderRadius: 999, backgroundColor: c.accentSoft },
+    returnText: { fontSize: 13, fontWeight: '700', color: c.accent },
     aaText: { fontSize: 17, fontWeight: '700', color: c.accent },
     empty: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: spacing.md },
     emptyText: { fontSize: 16, color: c.textMuted },
     emptyBtn: { backgroundColor: c.accent, paddingHorizontal: spacing.xl, paddingVertical: spacing.sm, borderRadius: radius.md },
     emptyBtnText: { color: c.surface, fontSize: 16, fontWeight: '600' },
   });
+
+// A render error in this screen shows the Hebrew error screen (נסה שוב / חזור לספרייה), never a blank one.
+export { RouteErrorBoundary as ErrorBoundary } from '../components/AppErrorBoundary';

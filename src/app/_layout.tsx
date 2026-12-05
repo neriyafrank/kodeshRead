@@ -122,3 +122,6 @@ const styles = StyleSheet.create({
   errorTitle: { color: colors.danger, fontSize: 18, fontWeight: '700' },
   errorText: { color: colors.text, fontSize: 14, textAlign: 'center' },
 });
+
+// Last line of defence (an error in the layout / providers themselves): same Hebrew error screen.
+export { RootErrorBoundary as ErrorBoundary } from '../components/AppErrorBoundary';

@@ -433,6 +433,21 @@ async function findPlainMarker(db, bookId, token, start, end) {
   return hit ? hit.line : null;
 }
 
+/** A daf heading ("דף ב", Bavli / Yerushalmi with "עמוד א / ב" sub-headings): the only place "ב:" means amud ב. */
+function isDafNode(node) {
+  return /^דף(\s|$)/.test(String((node && node.title) || '').trim());
+}
+
+/** The book is divided into numbered TOC sections (chapters, simanim, dapim): at least two numeral ref_keys. */
+async function hasNumberedSections(db, bookId, toc) {
+  const rows = toc || (await db.all('SELECT ref_key FROM toc_nodes WHERE book_id = ? LIMIT 200', [bookId]));
+  let n = 0;
+  for (const r of rows) {
+    if (dict.isHebrewNumeral(String(r.ref_key || '').replace(/[.:]$/, '')) && ++n >= 2) return true;
+  }
+  return false;
+}
+
 async function resolveInBook(router, book, locTokens) {
   const db = adapterForBook(router, book.id);
   const tocP = locTokens.length ? memoToc(router, db, book) : null;
@@ -469,9 +484,16 @@ async function resolveInBook(router, book, locTokens) {
       path.push(node.title);
       targetLine = node.start_line;
       i += matched.opt.consume;
-      if (matched.opt.thenAmud) toks = toks.slice(0, i).concat({ key: matched.opt.thenAmud }, toks.slice(i));
+      // "ב." / "ב:" typed for a book with "דף ב" > "עמוד א / ב" headings. Anywhere else the mark only separates two
+      // numbers ("בראשית לט:ז", "39:7" = chapter לט, verse ז): it never reads as amud ב (it used to land on verse ב).
+      if (matched.opt.thenAmud && isDafNode(node) && !(i < toks.length && isNumberToken(toks[i].key))) {
+        toks = toks.slice(0, i).concat({ key: matched.opt.thenAmud }, toks.slice(i));
+      }
       continue;
     }
+    // A number at the top of a book divided into numbered sections names a section that does not exist ("בראשית נא א"):
+    // never search the whole book for a "(נא)" marker (it used to land on verse נא of chapter כד).
+    if (!node && isNumberToken(toks[i].key) && (await hasNumberedSections(db, book.id, toc))) break;
     // No heading matched: maybe an inline marker such as a verse number.
     let line = await findInlineMarker(db, book.id, toks[i].key, node ? node.start_line : 1, end);
     let used = toks[i].key;
@@ -1101,6 +1123,8 @@ async function resolveGenericReference(db, index, words, limit) {
   for (const book of unique.slice(0, limit)) {
     const r = await resolveInBook(db, book, loc);
     const complete = r.unmatched.length === 0;
+    // A location was typed and none of it exists in the book ("בראשית נא א"): "לא נמצא", never the book's first line.
+    const notFound = loc.length > 0 && r.path.length === 0 && !r.marker;
     results.push({
       bookId: book.id,
       bookTitle: book.title,
@@ -1115,6 +1139,7 @@ async function resolveGenericReference(db, index, words, limit) {
       location: locationLabel(r.path, r.marker),
       // A fully resolved reference to a place inside the book ("פתח: ... — ...").
       direct: complete && loc.length > 0 && (r.path.length > 0 || !!r.marker),
+      notFound,
     });
   }
   // Fully resolved references first, then the most specific.

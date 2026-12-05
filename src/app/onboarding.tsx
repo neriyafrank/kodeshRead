@@ -320,3 +320,6 @@ const createStyles = (c: Palette) =>
     disabled: { opacity: 0.5 },
     pressed: { opacity: 0.8 },
   });
+
+// A render error in this screen shows the Hebrew error screen (נסה שוב / חזור לספרייה), never a blank one.
+export { RouteErrorBoundary as ErrorBoundary } from '../components/AppErrorBoundary';

@@ -521,3 +521,6 @@ const createStyles = (c: Palette) =>
     dividerText: { fontSize: 13, fontWeight: '700', color: c.textMuted, ...alignRight },
     empty: { color: c.textMuted, fontSize: 15, padding: spacing.xl, textAlign: 'center' },
   });
+
+// A render error in this screen shows the Hebrew error screen (נסה שוב / חזור לספרייה), never a blank one.
+export { RouteErrorBoundary as ErrorBoundary } from '../components/AppErrorBoundary';
