@@ -188,7 +188,7 @@ Layout: `raw_library/<source>/<Category>/<SubCategory>/<Book>.txt`. Headings use
     another one; any other book is a cross-reference, shown after everything else in one folded section per
     Sefaria-style category taken from its top folder (תנ"ך, משנה, תוספתא, תלמוד, מדרש, הלכה, שו"ת, קבלה, חסידות,
     מחשבת ישראל, ספרי מוסר, סדר התפילה, מילונים וספרי יעץ, ספרים נוספים). The commentator dropdown lists
-    commentators only (no cross-references, no parallel works). Works on existing cloud libraries; no rebuild.
+    the commentators first and, under a `לא מפרשים` divider, these books too, each tagged with its category. Works on existing cloud libraries; no rebuild.
   * **Quoting commentary (`פרשנות מצטטת`)**: a commentary on ANOTHER passage that cites the one being read
     (reading בראשית לט:ז, רש"י on לז:ב). Libraries built before the type was kept store such links as plain
     `commentary` (the published cloud release), so `shared/quotingCommentary.js` also detects them app-side from the

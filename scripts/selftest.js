@@ -5787,7 +5787,7 @@ async function commentaryProgressiveTests() {
     assert.ok(/<Pressable style=\{StyleSheet\.absoluteFill\} onPress=\{onClose\}/.test(pop), 'tap outside closes');
     assert.ok(/maxHeight: p\.maxHeight/.test(pop) && /insets\.bottom/.test(overlay.slice(overlay.indexOf('export function popoverPlacement'))), 'capped to the room on screen (above the navigation bar)');
     assert.ok(/measureInWindow/.test(picker) && /if \(open\) return close\(\);/.test(picker), 'placed from the trigger; a second tap on the trigger closes');
-    assert.ok(/<FlatList/.test(picker) && /contentHeight=\{HEADER_H \+ items\.length \* PICKER_ROW_H\}/.test(picker), 'a vertical, height-capped list (40+ commentators scroll)');
+    assert.ok(/<FlatList/.test(picker) && /contentHeight=\{HEADER_H \+ items\.length \* PICKER_ROW_H/.test(picker), 'a vertical, height-capped list (40+ commentators scroll)');
     // Each row: checkbox FIRST (= right / start edge in RTL) keeps the list open; the name closes it.
     const row = picker.slice(picker.indexOf('const renderRow'), picker.indexOf('return (\n    <>'));
     assert.ok(row.indexOf('commentary-picker-check') < row.indexOf('commentary-picker-name'), 'checkbox before the name (RTL start)');
@@ -6653,7 +6653,9 @@ async function linkCategoriesTests() {
         const mid = r.find((g) => g.displayName === 'בראשית רבה');
         assert.deepStrictEqual([mid.linkType, mid.reference, mid.entries[0].reference, mid.key], ['reference', { category: 'midrash', label: 'מדרש' }, { category: 'midrash', label: 'מדרש' }, 'reference:בראשית רבה']);
         // The commentator dropdown: commentators only (a quoting-only one keeps its flagged row); references start folded.
-        assert.deepStrictEqual(rank.pickerItems(r).map((g) => g.displayName), ['רש"י', 'בן יהוידע']);
+        // Commentators first, then the books that are not commentators (flagged, in category order); the same key never twice.
+        assert.deepStrictEqual(rank.pickerItems(r).map((g) => [g.displayName, !!g.isReference]), [['רש"י', false], ['בן יהוידע', false], ['ישעיהו', true], ['חגיגה', true], ['בראשית רבה', true], ['באר מים חיים', true], ['מחברת מנחם', true]]);
+        assert.deepStrictEqual(rank.pickerItems(r).filter((g) => g.isReference).map((g) => g.categoryLabel), ['תנ"ך', 'תלמוד', 'מדרש', 'חסידות', 'מילונים וספרי יעץ']);
         assert.deepStrictEqual([...rank.defaultExpandedKeys(r)], [r[0].key], 'only the commentator opens; references and quoting start folded');
         assert.deepStrictEqual(rank.selectCommentaries(r, [r[0].key]).map((g) => g.displayName), ['רש"י'], 'a picked commentator hides the cross-references');
         // A ⭐ never lifts a cross-reference.
@@ -11935,7 +11937,8 @@ async function parallelWorksTests() {
       ]);
       assert.deepStrictEqual([...rank.defaultExpandedKeys(ranked)], [ranked[0].key], 'only the commentary opens by default');
       assert.deepStrictEqual(rank.kindCounts(ranked), { commentary: 1, targum: 0, parallel: 4, quoting: 0, reference: 0 });
-      assert.deepStrictEqual(rank.pickerItems(ranked).map((g) => g.displayName), ['משנה ברורה'], 'the commentator dropdown lists commentators only (no parallel work)');
+      assert.deepStrictEqual(rank.pickerItems(ranked).map((g) => g.displayName), ['משנה ברורה', 'טור', 'לבוש', 'ערוך השולחן', 'שולחן ערוך הרב'], 'the commentator first, then the parallel works');
+      assert.ok(rank.pickerItems(ranked).slice(1).every((g) => g.isParallel), 'the Tur family follows, flagged as parallels (not commentators)');
       assert.deepStrictEqual(rank.filterCommentaries(ranked, { kind: 'parallel' }).map((g) => g.displayName), ['טור', 'לבוש', 'ערוך השולחן', 'שולחן ערוך הרב']);
       assert.deepStrictEqual(rank.filterCommentaries(ranked, { kind: 'commentary' }).map((g) => g.displayName), ['משנה ברורה']);
       const tur = ranked.find((g) => g.displayName === 'טור');
@@ -12085,7 +12088,7 @@ async function parallelWorksTests() {
     for (const id of ['findParallels', 'createCommentaryLoad', 'parallel-group', 'parallel-group-name', 'parallel-section', 'parallel-open', 'parallel-focus-row', 'parallel-block', 'מקבילים', 'ספרים עצמאיים']) assert.ok(pane.includes(id), id);
     assert.ok(!pane.includes('commentary-kind-') && !pane.includes('KIND_LABELS') && !pane.includes('setKindFilter'), 'no פרשנים / תרגומים / מקבילים category buttons');
     const picker = fs.readFileSync(path.join(ROOT, 'src/components/reader/CommentatorPicker.tsx'), 'utf8');
-    assert.ok(pane.includes('items={pickerRows}') && pane.includes('pickerItems(ranked)') && !picker.includes('⇄') && !picker.includes('isParallel'), 'the commentator dropdown lists commentators (targumim too), never a parallel work');
+    assert.ok(pane.includes('items={pickerRows}') && pane.includes('pickerItems(ranked)') && picker.includes("'⇄ מקביל'") && picker.includes('commentary-picker-others') && picker.includes('לא מפרשים'), 'the dropdown lists commentators first, then a "לא מפרשים" part for parallels / cross-references, each row tagged');
     assert.ok(pane.includes('(pickerRows.length >= 2 || selection.length > 0)'), 'the dropdown shows when there are 2+ commentators to pick from');
     assert.ok(/header: \{[^}]*height: 36/.test(pane), 'compact 36px title bar');
     assert.ok(/trigger: \{[^}]*height: 26/.test(picker), 'compact dropdown trigger in the title bar');

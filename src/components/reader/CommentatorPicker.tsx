@@ -4,10 +4,11 @@
  * The trigger sits in the drawer's title bar and names the active filter: `הכל ▾`, `רש"י ▾`, `רש"י +2 ▾`
  * (shared/commentaryRank.js selectionLabel). Tapping it opens a vertical, scrollable list in its own Modal window, so it
  * is never clipped by the drawer's height (Android Fabric and web): `הכל` first, then every commentator of the paragraph
- * in the drawer's priority order (⭐ pins, canonical lists). Commentators only (shared/commentaryRank.js pickerItems):
- * parallel works and cross-references (books of their own) are opened from their cards, never listed here. One row per
- * commentator: רש"י with direct AND quoting cards (פרשנות מצטטת) is one row (picking it shows both); a commentator with
- * quoting cards only is flagged `מצטט`.
+ * in the drawer's priority order (⭐ pins, canonical lists). Books that are NOT commentators (parallel works, then
+ * cross-references: shared/commentaryRank.js pickerItems) follow in their own part of the list under the header
+ * `ספרים מקושרים · לא מפרשים`, each row tagged with what it is (`⇄ מקביל` / its category: `תלמוד`, `מדרש` ...), so they can be
+ * picked like a commentator without passing for one. One row per commentator: רש"י with direct AND quoting cards
+ * (פרשנות מצטטת) is one row (picking it shows both); a commentator with quoting cards only is flagged `מצטט`.
  *
  * Each commentator row has two tap targets (RTL: the checkbox is at the right / start edge):
  *  - the checkbox (44 x 44): adds / removes the commentator to the current selection and keeps the list open
@@ -33,7 +34,15 @@ export interface PickerItem {
   pinned: boolean;
   /** Only quoting commentary of this commentator on the paragraph (shared/commentaryRank.js pickerItems). */
   isQuoting?: boolean;
+  /** Not a commentator: a parallel work (`⇄ מקביל`) or a cross-reference (tagged with `categoryLabel`). */
+  isParallel?: boolean;
+  isReference?: boolean;
+  categoryLabel?: string;
 }
+
+/** What a row that is not a commentator is called in the list. */
+const kindTag = (g: PickerItem) => (g.isParallel ? '⇄ מקביל' : g.isReference ? g.categoryLabel || 'קישור' : '');
+const isOther = (g: PickerItem) => !!(g.isParallel || g.isReference);
 
 interface Props<T extends PickerItem> {
   items: T[];
@@ -55,6 +64,8 @@ export const PICKER_ROW_H = 44;
 const PANEL_MAX_W = 300;
 /** הכל row + the one-line hint above the commentators. */
 const HEADER_H = PICKER_ROW_H + 30;
+/** The `ספרים מקושרים · לא מפרשים` divider above the first non-commentator row. */
+const DIVIDER_H = 28;
 
 export function CommentatorPicker<T extends PickerItem>({ items, selection, label, palette: c, onAll, onOnly, onToggle }: Props<T>) {
   const s = styles(c);
@@ -71,9 +82,19 @@ export function CommentatorPicker<T extends PickerItem>({ items, selection, labe
 
   const all = !selection.length;
 
-  const renderRow = ({ item }: { item: T }) => {
+  const renderRow = ({ item, index }: { item: T; index: number }) => {
     const on = selection.includes(item.key);
+    const other = isOther(item);
+    const tag = kindTag(item);
     return (
+      <>
+        {other && (index === 0 || !isOther(items[index - 1])) ? (
+          <View style={s.divider} accessibilityRole="header" testID="commentary-picker-others">
+            <Text style={s.dividerText} numberOfLines={1}>
+              ספרים מקושרים · לא מפרשים
+            </Text>
+          </View>
+        ) : null}
       <View style={[s.row, on && { backgroundColor: c.accentSoft }]} testID="commentary-picker-row" accessibilityLabel={item.displayName}>
         {/* First child = the right (start) edge in RTL. */}
         <Pressable
@@ -94,16 +115,18 @@ export function CommentatorPicker<T extends PickerItem>({ items, selection, labe
           }}
           style={s.nameTarget}
           accessibilityRole="button"
-          accessibilityLabel={`${item.displayName}${item.isQuoting ? ' (פרשנות מצטטת)' : ''}: הצג רק אותו`}
+          accessibilityLabel={`${item.displayName}${item.isQuoting ? ' (פרשנות מצטטת)' : ''}${other ? ` (לא מפרש: ${tag})` : ''}: הצג רק אותו`}
           testID="commentary-picker-name"
         >
           <Text style={[s.name, on && { fontWeight: '700' }]} numberOfLines={1}>
             {item.pinned ? '★ ' : ''}
             {item.displayName}
             {item.isQuoting ? <Text style={s.quotingHint}>{' · מצטט'}</Text> : null}
+            {other ? <Text style={s.quotingHint}>{` · ${tag}`}</Text> : null}
           </Text>
         </Pressable>
       </View>
+      </>
     );
   };
 
@@ -129,7 +152,7 @@ export function CommentatorPicker<T extends PickerItem>({ items, selection, labe
         anchor={anchor}
         onClose={close}
         width={PANEL_MAX_W}
-        contentHeight={HEADER_H + items.length * PICKER_ROW_H}
+        contentHeight={HEADER_H + items.length * PICKER_ROW_H + (items.some(isOther) ? DIVIDER_H : 0)}
         testID="commentary-picker"
         backdropTestID="commentary-picker-backdrop"
         closeLabel="סגור את בחירת המפרשים"
@@ -199,6 +222,8 @@ const createStyles = (c: Palette) =>
     quotingHint: { fontSize: 12, fontWeight: '400', color: c.textMuted },
     triggerText: { fontSize: 12, fontWeight: '700', color: c.accent, writingDirection: 'rtl' },
     row: { flexDirection: 'row', alignItems: 'center', height: PICKER_ROW_H, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.border },
+    divider: { height: DIVIDER_H, justifyContent: 'center', paddingHorizontal: spacing.md, backgroundColor: c.background, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.border },
+    dividerText: { fontSize: 12, fontWeight: '700', color: c.textMuted, ...alignRight },
     allRow: { flexDirection: 'row', alignItems: 'center', height: PICKER_ROW_H },
     checkTarget: { width: PICKER_ROW_H, height: PICKER_ROW_H, alignItems: 'center', justifyContent: 'center' },
     box: { width: 20, height: 20, borderRadius: 4, borderWidth: 1.5, borderColor: c.textMuted, alignItems: 'center', justifyContent: 'center' },

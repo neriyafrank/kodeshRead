@@ -22,7 +22,7 @@
  *
  * Parallel works (shared/parallelWorks.js): on שבת ב. the sample's משנה שבת is a standalone
  * parallel work, never a commentator: its own "⇄ מקבילים · שבת פרק א'" section after רש"י /
- * תוספות and NO row in the commentator dropdown (commentators only); opening its card shows the opening of the
+ * תוספות and, in the dropdown, a row AFTER the commentators under the header `ספרים מקושרים · לא מפרשים` tagged `⇄ מקביל`; picking it shows the opening of the
  * Mishnah perek with a filled "פתח בספר ↗", which opens it; from the Mishnah the drawer shows the
  * Bavli's perek (cut at "הדרן עלך") and opens it back.
  *
@@ -160,8 +160,8 @@ try {
     assert.ok(!(await tid('commentary-pane').innerText()).includes('סנכרון'), 'no סנכרון button');
     assert.strictEqual(await triggerLabel(), 'הכל ▾');
     assert.strictEqual(await tid('commentary-picker-trigger').getAttribute('aria-expanded'), 'false');
-    // The dropdown is just הכל + the commentators (the parallel משנה is a book of its own: never a row).
-    assert.deepStrictEqual(await pickerTexts(), ['הכל', 'רש"י', 'תוספות']);
+    // The dropdown: הכל + the commentators, then the parallel משנה under the "not commentators" divider, tagged.
+    assert.deepStrictEqual(await pickerTexts(), ['הכל', 'רש"י', 'תוספות', 'משנה · ⇄ מקביל']);
     await shot('2-drawer');
     step('drawer shows each commentator\'s full block for the amud');
 
@@ -942,9 +942,17 @@ try {
     // Compact layout kept: 36px title bar; the parallel work is not in the commentator dropdown (commentators only).
     assert.ok(Math.abs((await tid('commentary-title').evaluate((e) => e.parentElement.getBoundingClientRect().height)) - 36) <= 1);
     assert.strictEqual(await page.locator('[data-testid^="commentary-kind-"]').count(), 0, 'no מפרשים / מקבילים buttons');
-    assert.deepStrictEqual(await pickerTexts(), ['הכל', 'רש"י', 'תוספות'], 'הכל + רש"י + תוספות: no parallel row, no category entries');
+    assert.deepStrictEqual(await pickerTexts(), ['הכל', 'רש"י', 'תוספות', 'משנה · ⇄ מקביל'], 'the parallel is a tagged row after the commentators');
+    await openPicker();
+    assert.strictEqual(await rawTid('commentary-picker-others').count(), 1, 'one "לא מפרשים" divider');
+    assert.ok((await rawTid('commentary-picker-others').innerText()).includes('לא מפרשים'));
+    const dividerY = await rawTid('commentary-picker-others').evaluate((e) => e.getBoundingClientRect().top);
+    const lastCommentatorY = await pickerRow('תוספות').evaluate((e) => e.getBoundingClientRect().top);
+    const parallelY = await pickerRow('משנה').evaluate((e) => e.getBoundingClientRect().top);
+    assert.ok(lastCommentatorY < dividerY && dividerY < parallelY, 'commentators, then the divider, then the non-commentator');
+    await closePicker();
     await shot('11-parallel-section');
-    step('parallel works: מקבילים section after רש"י / תוספות, no dropdown row (compact 36px title bar)');
+    step('parallel works: מקבילים section after רש"י / תוספות; a tagged row under the "לא מפרשים" divider in the dropdown (compact 36px title bar)');
 
     // Opening the parallel card shows the opening of משנה שבת פרק א with a prominent "פתח בספר ↗".
     await tid('parallel-group-header').click();
@@ -1005,11 +1013,19 @@ try {
     assert.strictEqual(await refCard.locator('[data-testid="commentary-pin"]').count(), 0, 'no ⭐ on a cross-reference');
     assert.strictEqual(await refCard.locator('[data-testid="reference-open"]').count(), 1);
     const refPicker = await pickerTexts();
-    assert.strictEqual(refPicker.length, 8, 'הכל + the 7 commentators');
-    assert.ok(!refPicker.includes('תענית'), 'a cross-reference is never a dropdown row');
+    assert.strictEqual(refPicker.length, 9, 'הכל + the 7 commentators + the cross-reference');
+    assert.strictEqual(refPicker[8], 'תענית · תלמוד', 'a cross-reference is a row AFTER the commentators, tagged with its category');
+    await openPicker();
+    assert.ok((await rawTid('commentary-picker-others').innerText()).includes('לא מפרשים'));
+    await closePicker();
     await tid('reference-group-header').click();
     await tid('reference-entry').first().waitFor();
     assert.ok((await tid('reference-entry').first().innerText()).replace(/[\u0591-\u05C7]/g, '').includes('ויהי מארת'), 'the Mishnah of תענית that reads the verse');
+    // Picking it shows just its card (opened); הכל brings the commentators back.
+    await pickOnly('תענית');
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid="commentary-group"]').length === 0 && document.querySelectorAll('[data-testid="reference-group"]').length === 1, null, { timeout: 5000 });
+    await pickAll();
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid="commentary-group"]').length === 7, null, { timeout: 5000 });
     await shot('14-reference-section');
     step('cross-references: בראשית א:יד = 7 commentators, then "תלמוד (1)" with a folded תענית card (no ⭐, no dropdown row; title קישורים (1))');
 
@@ -1025,7 +1041,7 @@ try {
     assert.strictEqual(await tid('reference-group-header').getAttribute('aria-expanded'), 'true', 'only cross-references: they open');
     assert.strictEqual(await tid('reference-entry').count(), 2, 'בראשית א:יד + א:כ');
     assert.ok(/^קישורים \(1\)/.test((await tid('commentary-title').innerText()).trim()), await tid('commentary-title').innerText());
-    assert.strictEqual(await tid('commentary-picker-trigger').count(), 0, 'no commentators: no dropdown');
+    assert.strictEqual(await tid('commentary-picker-trigger').count(), 0, 'a single card: no dropdown');
     await shot('15-reference-reverse');
     step('reverse: תענית (Mishnah of the maamadot) -> "תנ"ך (1)" with בראשית א:יד + א:כ in one open card, no dropdown');
 

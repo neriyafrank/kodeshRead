@@ -622,19 +622,21 @@ function withoutQuoting(ranked) {
 }
 
 /**
- * Rows of the commentator dropdown: one per commentator key, in rank order (a commentator with direct AND quoting cards is
- * listed once, at its direct place; one with quoting cards only keeps its place in the quoting section, flagged).
- * Commentators only: parallel works and cross-references are books of their own (their cards are in the list).
+ * Rows of the commentator dropdown: one per key, in rank order. The commentators come first (a commentator with direct AND
+ * quoting cards is listed once, at its direct place; one with quoting cards only keeps its place, flagged); the books that
+ * are NOT commentators (parallel works, then cross-references by category) follow in their own labelled part of the list
+ * (`isParallel` / `isReference` + `categoryLabel`), so they can be picked too but never pass for commentators.
  */
 function pickerItems(ranked) {
   const seen = new Set();
-  const out = [];
+  const commentators = [];
+  const others = [];
   for (const r of ranked || []) {
-    if (r.isParallel || r.isReference || seen.has(r.key)) continue;
+    if (seen.has(r.key)) continue;
     seen.add(r.key);
-    out.push(r);
+    (r.isParallel || r.isReference ? others : commentators).push(r);
   }
-  return out;
+  return [...commentators, ...others];
 }
 
 /**

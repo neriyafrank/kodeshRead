@@ -85,7 +85,7 @@ export function referenceSections(ranked: Partial<CommentaryClass>[]): { categor
 export function expandKey(item: { key: string; isQuoting?: boolean }): string;
 /** The ranked items without quoting commentary (the `פרשנות מצטטת` preference off). */
 export function withoutQuoting<T extends { isQuoting?: boolean }>(ranked: T[]): T[];
-/** Dropdown rows: one per commentator key, in rank order; never a parallel work or a cross-reference. */
+/** Dropdown rows: one per key in rank order, the commentators first, then (flagged `isParallel` / `isReference`) the books that are not commentators. */
 export function pickerItems<T extends { key: string; isParallel?: boolean; isReference?: boolean }>(ranked: T[]): T[];
 /** Dropdown gesture: `only` = the row's name (just this commentator), `toggle` = its checkbox (in / out of the set). */
 export function nextSelection(selection: string[], key: string, gesture: 'only' | 'toggle'): string[];

@@ -85,7 +85,8 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > selection absent from the paragraph). It opens `Overlay.tsx` `Popover` (own Modal window: never clipped by the drawer on Android / web;
 > measured with `measureInWindow`, right-aligned under the trigger, above it only with clearly more room; closed by Back / Escape, a tap
 > outside, a second tap on the trigger) holding a vertical `FlatList`: `הכל` first (resets + closes), then every commentator in priority
-> order (⭐; commentators only: parallel works and cross-references are never rows). A row = a 44x44 checkbox at the RIGHT (RTL start, `commentary-picker-check`: `nextSelection(...,
+> order (⭐), then, under the divider `ספרים מקושרים · לא מפרשים` (`commentary-picker-others`), the books that are NOT commentators (parallel
+> works, then cross-references by category), each tagged (`⇄ מקביל` / `תלמוד` ...) and pickable like a commentator. A row = a 44x44 checkbox at the RIGHT (RTL start, `commentary-picker-check`: `nextSelection(...,
 > 'toggle')`, from הכל it starts the set, unchecking the last one = הכל, the list stays open) + the name (`commentary-picker-name`:
 > `'only'`, replaces the selection, closes). Selection = `commentaryStore.selection` (list, empty = הכל), book-scoped as before
 > (`scopeSelection`; "הצג את כל המפרשים לפסקה זו" keeps the set). The sliders button now folds only the name filter / open-all row.
@@ -183,8 +184,8 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > חסידות, מחשבת ישראל, ספרי מוסר, סדר התפילה, מילונים וספרי יעץ, ספרים נוספים); groups keyed `r:<bookId>` (`groupKey(bookId, quoting,
 > reference)`), pending groups too; reference rows never replace a direct block (`isDirect`). `commentaryRank`: kind `reference` /
 > `isReference`, sections direct -> quoting -> parallels -> references by `categoryOrder` (a ⭐ never lifts one; no ⭐ button),
-> folded by default, `referenceSections`, `kindCounts().reference`; `pickerItems` = commentators only (no references, no parallels: the
-> dropdown shows only with 2+ picker rows). `CommentaryPane`: `reference-section` (`<label> (N)`) before each category's first card,
+> folded by default, `referenceSections`, `kindCounts().reference`; `pickerItems` = commentators first, then the flagged parallels / references (the
+> dropdown shows with 2+ rows). `CommentaryPane`: `reference-section` (`<label> (N)`) before each category's first card,
 > `reference-group` / `-header` / `-name` / `-entry` / `-open`, title `… · קישורים (N)`. Build (future libraries): `indexLinks` keeps
 > every known type (`KEPT_LINK_TYPES`, families commentary / targum / quoting / reference, + untyped; unknown = skipped), a pair keeps
 > its most direct type (`linkTypeRank`), log line `links: by family:` (~+8% link rows). Sample: `raw_links/sample/תענית_links.json`
