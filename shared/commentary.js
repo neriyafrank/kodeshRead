@@ -20,6 +20,13 @@
  * own `quoting` entries / group (never merged into the same commentator's direct card) and never counts as an exact link
  * that replaces the commentator's coarse direct block.
  *
+ * Cross-references (shared/linkCategories.js): an explicit link to a book that is NOT a commentary (a midrash on the verse,
+ * the Talmud / a halacha work / a responsum citing it, מסורת הש"ס / עין משפט, another Tanakh book, a dictionary ...) is
+ * a `reference` entry, grouped apart under the linked book's category (תנ"ך, משנה, תלמוד, מדרש, הלכה, שו"ת, ...,
+ * מילונים וספרי יעץ): never a commentator card, never in the commentator dropdown. A commentary on ANOTHER corpus that is not
+ * aligned with this book is quoting commentary. Decided by the linked book (its folder, title and alignment), so the published
+ * libraries (types commentary / targum / NULL only) and future builds (every Otzaria type) are read alike.
+ *
  * Two-stage library (shared/coreLibrary.js): a commentary of the extended database can comment on a base book of the
  * core database (and vice versa). The links of a book are therefore looked up in EVERY installed database ("holders":
  * the rows live with their commentary book), and the text of each linked block is read from the database that owns the
@@ -31,6 +38,10 @@ const { adapterForBook, sourcesOf } = require('./sources');
 const { paragraphNumber, unitLabels, labelsFromRefKey } = require('./refAlign');
 const { normalizeHebrew } = require('./hebrew');
 const quotingLib = require('./quotingCommentary');
+const linkCategories = require('./linkCategories');
+
+/** link_type of a cross-reference entry / group (a linked book that is not a commentary). */
+const REFERENCE = 'reference';
 
 /** Longest commentary / base block rendered in the drawer (a whole chapter at most). */
 const MAX_BLOCK_LINES = 400;
@@ -551,7 +562,7 @@ async function ownUnitsOf(db, refs, opts) {
   return { units, aligned };
 }
 
-/** Title + breadcrumb of lines, batched (one statement per owning database). -> Map "book:line" -> { title, toc_path }. */
+/** Title, folder + breadcrumb of lines, batched (one statement per owning database). -> Map "book:line" -> { title, category_path, toc_path }. */
 async function lineInfo(db, items, opts) {
   const out = new Map();
   checkpoint(opts);
@@ -561,14 +572,15 @@ async function lineInfo(db, items, opts) {
       jobs.push(
         a
           .all(
-            `SELECT v.column1 AS book_id, v.column2 AS line, b.title, p.toc_path
+            `SELECT v.column1 AS book_id, v.column2 AS line, b.title, c.path AS category_path, p.toc_path
                FROM (VALUES ${valuesClause(part.length, 2)}) v
                JOIN books b ON b.id = v.column1
+               LEFT JOIN categories c ON c.id = b.category_id
                LEFT JOIN paragraphs p ON p.book_id = b.id AND p.line_index = v.column2`,
             part.flatMap((r) => [r.book_id, r.line]),
           )
           .then((rows) => {
-            for (const r of rows) out.set(r.book_id + ':' + r.line, { title: r.title, toc_path: r.toc_path });
+            for (const r of rows) out.set(r.book_id + ':' + r.line, { title: r.title, category_path: r.category_path, toc_path: r.toc_path });
           }),
       );
     }
@@ -578,10 +590,11 @@ async function lineInfo(db, items, opts) {
 }
 
 /**
- * Which explicit link rows of one paragraph are QUOTING commentary (shared/quotingCommentary.js classifyLinkedRef).
- * A link to the paragraph's own base text, or into a unit already aligned with this paragraph, is direct without a
- * lookup (the common case: no statement at all); the others are checked against their commentary line's own unit
- * (batched), or its breadcrumb when it has none. -> Map "book:line" -> { refKey, otherBase }.
+ * Which explicit link rows of one paragraph are QUOTING commentary or a CROSS-REFERENCE (shared/quotingCommentary.js
+ * classifyLinkedRef). A link to the paragraph's own base text, or into a unit already aligned with this paragraph, is
+ * direct without a lookup (the common case: no statement at all); the others are checked against their commentary line's
+ * own unit (batched), or, without one, the linked book (commentary or a work of its own, same corpus or not) and its
+ * breadcrumb. -> Map "book:line" -> { quoting: { refKey, otherBase } } | { reference: { category, label } }.
  */
 async function classifyRefs(db, bookId, line, refs, units, opts) {
   const out = new Map();
@@ -601,9 +614,12 @@ async function classifyRefs(db, bookId, line, refs, units, opts) {
   const comparable = labels.some((l) => l.type && l.type !== 'שורה');
   if (bare.length || !comparable) {
     info = await lineInfo(db, [...bare, { book_id: bookId, line }], opts);
-    const self = info.get(bookId + ':' + line);
-    labels = quotingLib.mergeLabels(labels, quotingLib.tocLabels(self && self.toc_path));
+    const own = info.get(bookId + ':' + line);
+    labels = quotingLib.mergeLabels(labels, quotingLib.tocLabels(own && own.toc_path));
   }
+  const self = info.get(bookId + ':' + line);
+  // A book linked by a `targum` row is a translation, whatever its other rows of this paragraph say.
+  const targum = new Set(todo.filter((r) => linkCategories.linkTypeFamily(r.link_type) === 'targum').map((r) => r.book_id));
   // Related books: this book's commentaries and its own base books (partner lists cached by fetchUnitLinks).
   const related = new Set();
   for (const a of holdersOf(db)) for (const side of ['base', 'comm']) for (const p of await refPartners(a, side, bookId)) related.add(p.id);
@@ -617,11 +633,15 @@ async function classifyRefs(db, bookId, line, refs, units, opts) {
         linkType: r.link_type,
         ownUnits: own.units.get(k),
         tocPath: inf ? inf.toc_path : null,
-        isCommentary: own.aligned.has(r.book_id) || (!!inf && / על /.test(String(inf.title || ''))),
+        isCommentary:
+          own.aligned.has(r.book_id) || targum.has(r.book_id) || (!!inf && linkCategories.isCommentaryBook({ title: inf.title, categoryPath: inf.category_path })),
+        // Unknown folders (a personal import at the root) never decide.
+        sameCorpus: inf && self && inf.category_path && self.category_path ? linkCategories.sameCorpus(inf.category_path, self.category_path) : undefined,
       },
       ctx,
     );
-    if (res.quoting) out.set(k, { refKey: res.refKey || '', otherBase: !!res.otherBase });
+    if (res.quoting) out.set(k, { quoting: { refKey: res.refKey || '', otherBase: !!res.otherBase } });
+    else if (res.reference) out.set(k, { reference: linkCategories.referenceOf(inf ? inf.category_path : null) });
   }
   return out;
 }
@@ -656,18 +676,21 @@ async function planLinkedEntries(db, bookId, line, opts) {
     const [bs, be] = u.role === 'base' ? [u.start, u.end] : [u.otherStart, u.otherEnd];
     return { key: i, bookId: baseBook, start: bs, end: be };
   });
-  const [coarseSet, quoted] = await Promise.all([coarseRanges(db, ranges.filter((r) => r.end > r.start), opts), classifyRefs(db, bookId, line, refs, units, opts)]);
-  // Quoting commentary (a note on ANOTHER passage citing this one) is marked and kept apart from the direct links.
-  if (quoted.size) {
+  const [coarseSet, classified] = await Promise.all([coarseRanges(db, ranges.filter((r) => r.end > r.start), opts), classifyRefs(db, bookId, line, refs, units, opts)]);
+  // Quoting commentary (a note on ANOTHER passage citing this one) and cross-references (a work of its own) are marked
+  // and kept apart from the direct links.
+  if (classified.size) {
     for (let n = 0; n < refs.length; n++) {
-      const q = quoted.get(refs[n].book_id + ':' + refs[n].line);
-      if (q) refs[n] = { ...refs[n], quoting: true, quote: q };
+      const c = classified.get(refs[n].book_id + ':' + refs[n].line);
+      if (c && c.quoting) refs[n] = { ...refs[n], quoting: true, quote: c.quoting };
+      else if (c && c.reference) refs[n] = { ...refs[n], reference: c.reference };
     }
   }
+  const isDirect = (r) => !r.quoting && !r.reference;
   // Exact links win over a coarse block of the same commentary: such blocks are never read. (A link row whose book is
   // missing cannot change the result: that book has no paragraphs to show either way.) A quoting link never does: it
   // is about another passage, the commentator's own (coarse) note on this one stays.
-  const exactBooks = new Set(refs.filter((r) => !r.quoting).map((r) => r.book_id));
+  const exactBooks = new Set(refs.filter(isDirect).map((r) => r.book_id));
   const kept = [];
   units.forEach((u, i) => {
     const coarse = coarseSet.has(i);
@@ -690,7 +713,7 @@ async function planLinkedEntries(db, bookId, line, opts) {
     opts && opts.meta ? bookMeta(db, ids, opts) : null,
   ]);
   kept.forEach((k, n) => (k.kind = kinds[n]));
-  return { bookId, line, refs, kept, loose, ids, meta, explicit: new Set(refs.filter((r) => !r.quoting).map((r) => r.book_id + ':' + r.line)) };
+  return { bookId, line, refs, kept, loose, ids, meta, explicit: new Set(refs.filter(isDirect).map((r) => r.book_id + ':' + r.line)) };
 }
 
 /** Title + folder of linked books, batched: one statement per owning database. -> Map id -> { book_title, category_path }. */
@@ -742,6 +765,10 @@ async function loadPlanEntries(db, plan, want, opts) {
       e.link_type = quotingLib.QUOTING;
       e.quoting = true;
       e.quote = { refKey: r.quote.refKey, otherBase: r.quote.otherBase, location: quotingLib.quoteLocation(r.quote.refKey, t.toc_path) };
+    } else if (r.reference) {
+      // A work of its own (shared/linkCategories.js): grouped under its category, never a commentator.
+      e.link_type = REFERENCE;
+      e.reference = { category: r.reference.category, label: r.reference.label };
     }
     lineLinks.push(e);
   }
@@ -797,13 +824,11 @@ function pendingGroups(plan, except) {
     if (except && except.has(id)) continue;
     const m = plan.meta.get(id);
     if (!m) continue; // a missing book has nothing to show
+    const head = { bookId: id, bookTitle: m.book_title, name: commentatorName(m.book_title), categoryPath: m.category_path || null };
     const quoting = plan.loose.filter((r) => r.book_id === id && r.quoting);
     if (quoting.length) {
       out.push({
-        bookId: id,
-        bookTitle: m.book_title,
-        name: commentatorName(m.book_title),
-        categoryPath: m.category_path || null,
+        ...head,
         linkType: quotingLib.QUOTING,
         rank: typeRank(quotingLib.QUOTING),
         entries: [],
@@ -812,8 +837,13 @@ function pendingGroups(plan, except) {
         quote: { refKey: quoting[0].quote.refKey, otherBase: quoting[0].quote.otherBase, location: quotingLib.quoteLocation(quoting[0].quote.refKey, null) },
         pending: true,
       });
-      if (!plan.kept.some((k) => k.u.otherBookId === id) && !plan.loose.some((r) => r.book_id === id && !r.quoting)) continue;
     }
+    const reference = plan.loose.find((r) => r.book_id === id && r.reference);
+    if (reference) {
+      const { category, label } = reference.reference;
+      out.push({ ...head, linkType: REFERENCE, rank: typeRank(REFERENCE), entries: [], block: null, reference: { category, label }, pending: true });
+    }
+    if (!plan.kept.some((k) => k.u.otherBookId === id) && !plan.loose.some((r) => r.book_id === id && !r.quoting && !r.reference)) continue;
     let linkType;
     let rank = Infinity;
     let block = null;
@@ -830,11 +860,11 @@ function pendingGroups(plan, except) {
       }
     }
     for (const r of plan.loose) {
-      if (r.book_id !== id || r.quoting) continue;
+      if (r.book_id !== id || r.quoting || r.reference) continue;
       if (linkType === undefined) linkType = r.link_type;
       rank = Math.min(rank, typeRank(r.link_type));
     }
-    out.push({ bookId: id, bookTitle: m.book_title, name: commentatorName(m.book_title), categoryPath: m.category_path || null, linkType: linkType || null, rank, entries: [], block, pending: true });
+    out.push({ ...head, linkType: linkType || null, rank, entries: [], block, pending: true });
   }
   return out;
 }
@@ -859,8 +889,8 @@ async function fetchLinkedEntries(db, bookId, line, opts) {
   return loadPlanEntries(db, plan, null, opts);
 }
 
-/** Display order of link types: commentaries first, then translations, then the rest; parallel works last. */
-const TYPE_RANK = { commentary: 0, targum: 1, translation: 1, source: 2, reference: 3, other: 4, quoting: 4.5, parallel: 5 };
+/** Display order of link types: commentaries first, then translations, then the rest; parallel works, then cross-references last. */
+const TYPE_RANK = { commentary: 0, targum: 1, translation: 1, source: 2, other: 4, quoting: 4.5, parallel: 5, reference: 6 };
 const typeRank = (t) => (t && TYPE_RANK[t] !== undefined ? TYPE_RANK[t] : 3);
 
 /**
@@ -874,8 +904,8 @@ function commentatorName(title) {
   return i > 0 ? t.slice(0, i) : t;
 }
 
-/** Identity of a drawer group: its book, plus whether it holds the book's quoting commentary. */
-const groupKey = (bookId, quoting) => (quoting ? 'q:' : '') + bookId;
+/** Identity of a drawer group: its book, plus whether it holds the book's quoting commentary / its cross-references. */
+const groupKey = (bookId, quoting, reference) => (quoting ? 'q:' : reference ? 'r:' : '') + bookId;
 
 /**
  * Groups linked entries by commentator book (one group per book, entries by line),
@@ -888,8 +918,8 @@ const groupKey = (bookId, quoting) => (quoting ? 'q:' : '') + bookId;
 function groupLinkedEntries(entries, pending) {
   const groups = new Map();
   for (const e of entries) {
-    // A quoting commentary is its own group, next to (never merged into) the same book's direct one.
-    const gk = groupKey(e.book_id, !!e.quoting);
+    // A quoting commentary / a cross-reference is its own group, next to (never merged into) the same book's direct one.
+    const gk = groupKey(e.book_id, !!e.quoting, !!e.reference);
     let g = groups.get(gk);
     if (!g) {
       g = {
@@ -906,6 +936,7 @@ function groupLinkedEntries(entries, pending) {
         g.quoting = true;
         g.quote = e.quote || null;
       }
+      if (e.reference) g.reference = { category: e.reference.category, label: e.reference.label };
       groups.set(gk, g);
     }
     g.rank = Math.min(g.rank, typeRank(e.link_type));
@@ -920,7 +951,7 @@ function groupLinkedEntries(entries, pending) {
   const out = [...groups.values()];
   for (const g of out) g.entries.sort((a, b) => a.line - b.line);
   // Progressive drawer: header-only groups of books whose text is not loaded yet take their place in the same order.
-  if (pending) for (const p of pending) if (!groups.has(groupKey(p.bookId, !!p.quoting))) out.push(p);
+  if (pending) for (const p of pending) if (!groups.has(groupKey(p.bookId, !!p.quoting, !!p.reference))) out.push(p);
   out.sort((a, b) => a.rank - b.rank || a.bookId - b.bookId);
   return dedupeCommentaryGroups(out);
 }
@@ -961,10 +992,10 @@ function richness(g) {
 function dedupeCommentaryGroups(groups) {
   const list = groups || [];
   if (list.length < 2) return list;
-  // A quoting group is never a duplicate of a direct one (same commentator, another passage).
+  // A quoting group is never a duplicate of a direct one (same commentator, another passage); nor is a cross-reference.
   const names = list.map((g) => {
     const n = dupName(g.name || g.bookTitle);
-    return n && g.quoting ? 'q:' + n : n;
+    return n && g.quoting ? 'q:' + n : n && g.reference ? 'r:' + n : n;
   });
   const count = new Map();
   for (const n of names) if (n) count.set(n, (count.get(n) || 0) + 1);
@@ -1038,4 +1069,4 @@ function mergeParallelGroups(groups, parallels) {
   return [...(groups || []).filter((g) => !ids.has(g.bookId)), ...(parallels || [])];
 }
 
-module.exports = { groupKey, MAX_BLOCK_LINES, StaleLoadError, isStaleError, checkpoint, scopeLabel, parallelGroups, mergeParallelGroups, fetchUnitLinks, fetchLinkCounts, attachLinkCounts, fetchLinkedEntries, planLinkedEntries, loadPlanEntries, pendingGroups, commentatorName, groupLinkedEntries, dedupeCommentaryGroups, clearRefCache };
+module.exports = { REFERENCE, groupKey, MAX_BLOCK_LINES, StaleLoadError, isStaleError, checkpoint, scopeLabel, parallelGroups, mergeParallelGroups, fetchUnitLinks, fetchLinkCounts, attachLinkCounts, fetchLinkedEntries, planLinkedEntries, loadPlanEntries, pendingGroups, commentatorName, groupLinkedEntries, dedupeCommentaryGroups, clearRefCache };

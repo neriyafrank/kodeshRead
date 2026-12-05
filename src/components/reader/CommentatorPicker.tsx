@@ -4,8 +4,10 @@
  * The trigger sits in the drawer's title bar and names the active filter: `הכל ▾`, `רש"י ▾`, `רש"י +2 ▾`
  * (shared/commentaryRank.js selectionLabel). Tapping it opens a vertical, scrollable list in its own Modal window, so it
  * is never clipped by the drawer's height (Android Fabric and web): `הכל` first, then every commentator of the paragraph
- * in the drawer's priority order (⭐ pins, canonical lists, ⇄ parallel works last). One row per commentator: רש"י with direct
- * AND quoting cards (פרשנות מצטטת) is one row (picking it shows both); a commentator with quoting cards only is flagged `מצטט`.
+ * in the drawer's priority order (⭐ pins, canonical lists). Commentators only (shared/commentaryRank.js pickerItems):
+ * parallel works and cross-references (books of their own) are opened from their cards, never listed here. One row per
+ * commentator: רש"י with direct AND quoting cards (פרשנות מצטטת) is one row (picking it shows both); a commentator with
+ * quoting cards only is flagged `מצטט`.
  *
  * Each commentator row has two tap targets (RTL: the checkbox is at the right / start edge):
  *  - the checkbox (44 x 44): adds / removes the commentator to the current selection and keeps the list open
@@ -29,7 +31,6 @@ export interface PickerItem {
   bookId: number;
   displayName: string;
   pinned: boolean;
-  isParallel?: boolean;
   /** Only quoting commentary of this commentator on the paragraph (shared/commentaryRank.js pickerItems). */
   isQuoting?: boolean;
 }
@@ -72,7 +73,6 @@ export function CommentatorPicker<T extends PickerItem>({ items, selection, labe
 
   const renderRow = ({ item }: { item: T }) => {
     const on = selection.includes(item.key);
-    const par = !!item.isParallel;
     return (
       <View style={[s.row, on && { backgroundColor: c.accentSoft }]} testID="commentary-picker-row" accessibilityLabel={item.displayName}>
         {/* First child = the right (start) edge in RTL. */}
@@ -94,12 +94,11 @@ export function CommentatorPicker<T extends PickerItem>({ items, selection, labe
           }}
           style={s.nameTarget}
           accessibilityRole="button"
-          accessibilityLabel={`${item.displayName}${par ? ' (ספר מקביל)' : item.isQuoting ? ' (פרשנות מצטטת)' : ''}: הצג רק אותו`}
+          accessibilityLabel={`${item.displayName}${item.isQuoting ? ' (פרשנות מצטטת)' : ''}: הצג רק אותו`}
           testID="commentary-picker-name"
         >
-          <Text style={[s.name, par && { color: c.accent }, on && { fontWeight: '700' }]} numberOfLines={1}>
+          <Text style={[s.name, on && { fontWeight: '700' }]} numberOfLines={1}>
             {item.pinned ? '★ ' : ''}
-            {par ? '⇄ ' : ''}
             {item.displayName}
             {item.isQuoting ? <Text style={s.quotingHint}>{' · מצטט'}</Text> : null}
           </Text>

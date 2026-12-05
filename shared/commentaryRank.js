@@ -13,8 +13,11 @@
  *   5. alphabetical (Hebrew), then book id.
  * Sections come first: direct commentaries (+ pinned parallel works, as before) -> quoting commentary ("פרשנות מצטטת",
  * shared/quotingCommentary.js: notes on OTHER passages that cite this one, ranked by the same rules among themselves, a ⭐
- * never lifts one above the direct commentators) -> parallel works. A quoting card keeps its commentator's key (the
- * dropdown selection / ⭐ hold for both) but has its own expansion key (expandKey).
+ * never lifts one above the direct commentators) -> parallel works -> cross-references (`reference`: linked books that are
+ * not commentaries, shared/linkCategories.js), by category (תנ"ך, משנה, תוספתא, תלמוד, מדרש, הלכה, שו"ת, קבלה, חסידות,
+ * מחשבת ישראל, ספרי מוסר, סדר התפילה, מילונים וספרי יעץ, ספרים נוספים), then era, then name. A quoting card keeps its
+ * commentator's key (the dropdown selection / ⭐ hold for both) but has its own expansion key (expandKey). The commentator
+ * dropdown (pickerItems) lists commentators only: parallel works and cross-references are books of their own.
  *
  * Names are matched spelling- and punctuation-insensitively: Otzaria file titles carry no
  * gershayim ("רשי על בראשית", "מלבים", "ריטבא", "בח"), commentaries on commentaries ("הערות על
@@ -30,6 +33,7 @@
 
 const { acronyms } = require('./hebrew');
 const { isQuotingType } = require('./quotingCommentary');
+const linkCategories = require('./linkCategories');
 const { normKey, skeletonPhrase, expandAbbreviation } = require('./hebrewTorahDict');
 
 // ---------------------------------------------------------------------------
@@ -161,9 +165,9 @@ const CORPUS_LABEL = {
 };
 
 /** Display groups. `מקור` is the base text shown from inside a commentary. */
-const TIERS = { source: 'מקור', core: 'עיקריים', targum: 'תרגומים', rishonim: 'ראשונים', acharonim: 'אחרונים', other: 'נוספים', parallel: 'מקבילים' };
+const TIERS = { source: 'מקור', core: 'עיקריים', targum: 'תרגומים', rishonim: 'ראשונים', acharonim: 'אחרונים', other: 'נוספים', parallel: 'מקבילים', reference: 'קישורים' };
 /** Kind of a linked book: what the drawer groups and filters by. */
-const KINDS = { commentary: 'מפרשים', targum: 'תרגומים', parallel: 'מקבילים', source: 'מקור', quoting: 'פרשנות מצטטת' };
+const KINDS = { commentary: 'מפרשים', targum: 'תרגומים', parallel: 'מקבילים', source: 'מקור', quoting: 'פרשנות מצטטת', reference: 'קישורים' };
 const TARGUM_TITLE_RE = /^(?:תרגום|אונקלוס|תפסיר)(?:\s|$)/;
 
 /** Era fallback order (lower first). */
@@ -372,7 +376,31 @@ function classifyCommentary(item, corpus) {
       kind: 'parallel',
       isParallel: true,
       isQuoting: false,
+      isReference: false,
       parallelOrder: item.parallel && item.parallel.order != null ? item.parallel.order : 0,
+    };
+  }
+  if (item.reference || item.linkType === 'reference') {
+    // A cross-reference: a book of its own (מדרש, תלמוד, הלכה, שו"ת ...), never a commentator; named by its full title.
+    const cat = item.reference ? linkCategories.categoryById(item.reference.category) : linkCategories.categoryOf(item.categoryPath);
+    const title = String(item.bookTitle || name);
+    return {
+      key: 'reference:' + commentatorKey(title),
+      displayName: title,
+      corpus: corpus || null,
+      core: false,
+      coreIndex: null,
+      era: eraOf(item.categoryPath, null),
+      tier: TIERS.reference,
+      isSource: false,
+      kind: 'reference',
+      isParallel: false,
+      isQuoting: false,
+      isReference: true,
+      category: cat.id,
+      categoryLabel: cat.label,
+      categoryOrder: cat.order,
+      parallelOrder: null,
     };
   }
   const hit = isSource ? null : findCore(name, corpus, item.bookTitle);
@@ -405,6 +433,7 @@ function classifyCommentary(item, corpus) {
     kind: isSource ? 'source' : quoting ? 'quoting' : targum ? 'targum' : 'commentary',
     isParallel: false,
     isQuoting: quoting,
+    isReference: false,
     parallelOrder: null,
   };
 }
@@ -429,9 +458,11 @@ function rankCommentaries(groups, opts) {
   });
   const inf = Number.POSITIVE_INFINITY;
   const sortKey = (r) => [
-    // Section: direct (and pinned parallel works, as before) -> quoting commentary -> parallel works.
-    r.isQuoting ? 1 : r.isParallel && !r.pinned ? 2 : 0,
-    r.pinned ? r.pinIndex : inf,
+    // Section: direct (and pinned parallel works, as before) -> quoting commentary -> parallel works -> cross-references.
+    r.isReference ? 3 : r.isQuoting ? 1 : r.isParallel && !r.pinned ? 2 : 0,
+    // Cross-references by category (תנ"ך, משנה, ... מילונים וספרי יעץ); never lifted by a ⭐.
+    r.isReference ? r.categoryOrder : 0,
+    r.pinned && !r.isReference ? r.pinIndex : inf,
     r.isSource ? 0 : 1,
     // Parallel works after every commentary / translation, in their family order.
     r.isParallel ? 1 : 0,
@@ -460,9 +491,9 @@ function defaultExpandedKeys(ranked, opts) {
   const out = new Set();
   // Quoting commentary starts folded, under its own section header (a tap opens a card).
   ranked = ranked.filter((r) => !r.isQuoting);
-  // Parallel works start folded (one tap on their chip / header shows the parallel unit), unless
-  // they are all the passage has.
-  const own = ranked.filter((r) => !r.isParallel);
+  // Parallel works and cross-references start folded (one tap on their header shows the passage), unless they are all
+  // the passage has.
+  const own = ranked.filter((r) => !r.isParallel && !r.isReference);
   const pool = own.length ? own : ranked;
   for (const r of ranked) if (r.isParallel && r.pinned) out.add(r.key);
   if (pool.length <= allBelow) {
@@ -540,14 +571,17 @@ function filterCommentaries(ranked, opts) {
   });
 }
 
-/** 'commentary' | 'targum' | 'parallel' | 'source' | 'quoting' of a ranked item. */
+/** 'commentary' | 'targum' | 'parallel' | 'source' | 'quoting' | 'reference' of a ranked item. */
 function kindOf(r) {
-  return (r && r.kind) || (r && r.isParallel ? 'parallel' : r && r.isQuoting ? 'quoting' : r && r.isSource ? 'source' : 'commentary');
+  return (
+    (r && r.kind) ||
+    (r && r.isParallel ? 'parallel' : r && r.isReference ? 'reference' : r && r.isQuoting ? 'quoting' : r && r.isSource ? 'source' : 'commentary')
+  );
 }
 
-/** Item count per kind (מקור counts with מפרשים): { commentary, targum, parallel, quoting }. */
+/** Item count per kind (מקור counts with מפרשים): { commentary, targum, parallel, quoting, reference }. */
 function kindCounts(ranked) {
-  const out = { commentary: 0, targum: 0, parallel: 0, quoting: 0 };
+  const out = { commentary: 0, targum: 0, parallel: 0, quoting: 0, reference: 0 };
   for (const r of ranked || []) {
     const k = kindOf(r);
     out[k === 'source' ? 'commentary' : k] = (out[k === 'source' ? 'commentary' : k] || 0) + 1;
@@ -568,6 +602,20 @@ function expandKey(r) {
   return r && r.isQuoting ? 'quoting:' + r.key : r ? r.key : '';
 }
 
+/**
+ * Cross-reference sections of ranked items, in order: [{ category, label, count }] (one per category present).
+ */
+function referenceSections(ranked) {
+  const at = new Map();
+  for (const r of ranked || []) {
+    if (!r.isReference) continue;
+    const s = at.get(r.category);
+    if (s) s.count++;
+    else at.set(r.category, { category: r.category, label: r.categoryLabel, order: r.categoryOrder, count: 1 });
+  }
+  return [...at.values()].sort((a, b) => a.order - b.order).map(({ category, label, count }) => ({ category, label, count }));
+}
+
 /** Ranked items without the quoting commentary (the drawer's `פרשנות מצטטת` preference turned off). */
 function withoutQuoting(ranked) {
   return (ranked || []).filter((r) => !r.isQuoting);
@@ -576,12 +624,13 @@ function withoutQuoting(ranked) {
 /**
  * Rows of the commentator dropdown: one per commentator key, in rank order (a commentator with direct AND quoting cards is
  * listed once, at its direct place; one with quoting cards only keeps its place in the quoting section, flagged).
+ * Commentators only: parallel works and cross-references are books of their own (their cards are in the list).
  */
 function pickerItems(ranked) {
   const seen = new Set();
   const out = [];
   for (const r of ranked || []) {
-    if (seen.has(r.key)) continue;
+    if (r.isParallel || r.isReference || seen.has(r.key)) continue;
     seen.add(r.key);
     out.push(r);
   }
@@ -646,6 +695,7 @@ function scopeSelection(state, bookId, availableKeys) {
 module.exports = {
   expandKey,
   withoutQuoting,
+  referenceSections,
   pickerItems,
   nextSelection,
   selectionLabel,

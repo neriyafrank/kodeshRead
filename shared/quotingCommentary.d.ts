@@ -27,7 +27,8 @@ export interface OwnUnit {
   refKey: string;
 }
 
+/** Quoting / direct / cross-reference (`reference`: a linked book that is not a commentary) of one explicitly linked line. */
 export function classifyLinkedRef(
-  ref: { bookId?: number; linkType?: string | null; ownUnits?: OwnUnit[] | null; tocPath?: string | null; isCommentary?: boolean },
+  ref: { bookId?: number; linkType?: string | null; ownUnits?: OwnUnit[] | null; tocPath?: string | null; isCommentary?: boolean; sameCorpus?: boolean },
   ctx: { bookId: number; line: number; labels: RefLabel[]; isOwnBase?: (id: number) => boolean; isRelated?: (id: number) => boolean },
-): { quoting: boolean; reason: string; refKey?: string; otherBase?: boolean };
+): { quoting: boolean; reason: string; refKey?: string; otherBase?: boolean; reference?: true };

@@ -422,8 +422,9 @@ async function main() {
         '"רש""י על ברכות",1,ברכות,4,commentary', // must not fuzzy-match ברכות
         'ברכות,999,הלכות שבת,4,commentary', // beyond the book's last line
         'שו"ע או"ח,5,ברכות.txt,6,Targum', // alias + file name (type compared case-insensitively)
-        'ברכות,5,הלכות שבת,5,reference', // cross-reference: type filter
-        'ברכות,6,הלכות שבת,6,quotation', // quotation: type filter
+        'ברכות,4,הלכות שבת,4,reference', // the commentary pair typed again: one row, the most direct type (commentary)
+        'ברכות,5,הלכות שבת,5,Mesorat HaShas', // cross-reference (Otzaria type): kept
+        'ברכות,6,הלכות שבת,6,no such type', // unknown type: skipped
       ].join('\n') + '\n',
     );
     const out = path.join(tmp, 'fixture.db');
@@ -1023,17 +1024,19 @@ async function main() {
       assert.strictEqual(top.bookTitle, 'בבא קמא');
       assert.ok(!top.direct);
     });
-    await check('fixture: links (dedupe, missing lines, unmatched warnings)', async () => {
+    await check('fixture: links (dedupe, most direct type, cross-references kept, unknown types skipped, missing lines, unmatched warnings)', async () => {
       const rows = await db.all('SELECT l.*, a.title ta, b.title tb FROM links l JOIN books a ON a.id=l.book_a_id JOIN books b ON b.id=l.book_b_id ORDER BY l.id', []);
-      assert.strictEqual(rows.length, 2, JSON.stringify(rows));
-      const pairs = rows.map((r) => [r.ta, r.line_a, r.tb, r.line_b].join('|')).sort();
-      assert.ok(pairs.some((p) => p.includes('ברכות|4') && p.includes('הלכות שבת|4')), pairs.join(' / '));
-      assert.ok(pairs.some((p) => p.includes('שולחן ערוך אורח חיים|5') && p.includes('ברכות|6')), pairs.join(' / '));
+      assert.strictEqual(rows.length, 3, JSON.stringify(rows));
+      const pairs = rows.map((r) => [r.ta, r.line_a, r.tb, r.line_b, r.link_type].join('|')).sort();
+      assert.ok(pairs.some((p) => p.includes('ברכות|4') && p.includes('הלכות שבת|4') && p.endsWith('|commentary')), pairs.join(' / '));
+      assert.ok(pairs.some((p) => p.includes('שולחן ערוך אורח חיים|5') && p.includes('ברכות|6') && p.endsWith('|targum')), pairs.join(' / '));
+      assert.ok(pairs.some((p) => p.includes('ברכות|5') && p.includes('הלכות שבת|5') && p.endsWith('|mesorat hashas')), pairs.join(' / '));
       assert.ok(/WARNING: 2 unmatched book name/.test(log), log);
       assert.ok(log.includes('"ספר לא קיים"') && log.includes('"רש"י על ברכות"'), log);
-      assert.ok(/links: 2 skipped by type \((1 reference, 1 quotation|1 quotation, 1 reference)\)/.test(log), log);
-      assert.ok(/links: 1 file\(s\) \(0 unreadable\), 8 row\(s\) read, 2 inserted \((1 commentary, 1 targum|1 targum, 1 commentary)\)/.test(log), log);
-      assert.ok(/2 missing book \(2 name\(s\)\), 1 out of bounds, 0 not a paragraph \/ already stored, 0 heRef_2 mismatch, 0 malformed; 1 duplicate \/ reverse pair/.test(log), log);
+      assert.ok(/links: 1 skipped by type \(1 no such type\)/.test(log), log);
+      assert.ok(/links: 1 file\(s\) \(0 unreadable\), 9 row\(s\) read, 3 inserted \(/.test(log) && /1 commentary/.test(log) && /1 targum/.test(log) && /1 mesorat hashas/.test(log), log);
+      assert.ok(/links: by family: /.test(log) && /1 cross-reference/.test(log), log);
+      assert.ok(/2 missing book \(2 name\(s\)\), 1 out of bounds, 0 not a paragraph \/ already stored, 0 heRef_2 mismatch, 0 malformed; 2 duplicate \/ reverse pair/.test(log), log);
       assert.ok(/links: table size \d+ KB/.test(log), log);
     });
     db.close();
@@ -1340,6 +1343,7 @@ async function main() {
   await otzariaLinksIngestionTests();
   await extraBooksTests();
   await quotingCommentaryTests();
+  await linkCategoriesTests();
   await otzariaSampleTests();
   await otzariaIndexTests();
   // 6. Schema v6 streaming pipeline (import_queue, book_units) + the Android foreground service.
@@ -5907,10 +5911,19 @@ async function commentaryDrawerPerfTests() {
 
     await check('drawer perf: sample library (Bavli שורה N, Shulchan Aruch seifim, Chumash, parallels) == the reference on every linked line', async () => {
       const db = openDb(path.join(ROOT, 'assets', 'db', 'library.db'));
-      // The reference predates quoting commentary: the one quoting link of the sample (רש"י on לז:ב cited at בראשית לט:ז,
-      // stored as plain `commentary` like the published library) is the same entry, only marked.
-      const unmark = (list) => list.map((e) => (e.quoting ? (({ quoting, quote, ...rest }) => ({ ...rest, link_type: 'commentary' }))(e) : e));
+      // The reference predates quoting commentary and cross-references: the one quoting link of the sample (רש"י on לז:ב cited
+      // at בראשית לט:ז, stored as plain `commentary` like the published library) and the real untyped rows תענית 791 <->
+      // בראשית א:יד / א:כ are the same entries, only marked.
+      const unmark = (list) =>
+        list.map((e) =>
+          e.quoting
+            ? (({ quoting, quote, ...rest }) => ({ ...rest, link_type: 'commentary' }))(e)
+            : e.reference
+              ? (({ reference, ...rest }) => ({ ...rest, link_type: null }))(e)
+              : e,
+        );
       let quoted = 0;
+      let references = 0;
       try {
         for (const b of await db.all('SELECT id, total_lines FROM books', [])) {
           const counts = await legacy.fetchLinkCounts(db, b.id, 1, b.total_lines);
@@ -5918,10 +5931,12 @@ async function commentaryDrawerPerfTests() {
           for (const line of [...counts.keys(), 1, 2]) {
             const now = await commentary.fetchLinkedEntries(db, b.id, line);
             quoted += now.filter((e) => e.quoting).length;
+            references += now.filter((e) => e.reference).length;
             assert.deepStrictEqual(unmark(now), await legacy.fetchLinkedEntries(db, b.id, line), `book ${b.id} line ${line}`);
           }
         }
         assert.strictEqual(quoted, 1, 'exactly one quoting entry in the sample (בראשית לט:ז <- רש"י לז:ב)');
+        assert.strictEqual(references, 4, 'cross-references: בראשית א:יד / א:כ -> תענית 791, and back (2 entries)');
       } finally {
         db.close();
       }
@@ -5975,8 +5990,9 @@ async function commentaryDrawerPerfTests() {
 
 /**
  * Commentary links Phase 1b: the line-exact `links/` folder of Sivan22/otzaria-library (next to `אוצריא/`), ingested by
- * build-db.js --links=auto (default for --scope builds): only commentary / targum rows, validated (books exist, lines
- * in bounds, heRef_2 names the target), deduplicated, summarized in the build log, and shown by the Phase 1a drawer.
+ * build-db.js --links=auto (default for --scope builds): every known Otzaria connection type (shared/linkCategories.js;
+ * unknown types skipped), validated (books exist, lines in bounds, heRef_2 names the target), deduplicated keeping the most
+ * direct type of a pair, summarized in the build log, and shown by the Phase 1a drawer.
  */
 async function otzariaLinksIngestionTests() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kodeshread-links1b-'));
@@ -5993,27 +6009,34 @@ async function otzariaLinksIngestionTests() {
     w('אוצריא/תלמוד בבלי/סדר זרעים/ברכות.txt', ['<h1>ברכות</h1>', '<h2>דף ב.</h2>', 'מאימתי קורין את שמע בערבין']);
     const rec = (l1, ref, p2, l2, type) => ({ line_index_1: l1, heRef_2: ref, path_2: p2, line_index_2: l2, 'Conection Type': type });
     const BR = 'אוצריא\\תנך\\תורה\\בראשית.txt';
+    const BAVLI_PATH = 'אוצריא\\תלמוד בבלי\\סדר זרעים\\ברכות.txt';
     fs.mkdirSync(path.join(src, 'links'));
     // Otzaria's own shape: float line numbers, Windows paths, a leading space in the file name.
     fs.writeFileSync(path.join(src, 'links', ' רש"י על בראשית_links.json'), JSON.stringify([
       rec(3.0, 'בראשית א׳:א׳', BR, 3.0, 'commentary'),
       rec(3.0, 'בראשית א׳:א׳', BR, 3.0, 'commentary'), // duplicate
       rec(4.0, 'בראשית א׳:ב׳', BR, 4.0, 'Commentary'), // case-insensitive type
-      rec(5.0, 'בראשית א׳:ג׳', BR, 5.0, 'reference'), // dropped by type
-      rec(5.0, 'בראשית א׳:ג׳', BR, 5.0, 'quotation'), // dropped by type
-      rec(5.0, 'בראשית א׳:ג׳', BR, 5.0, 'related'), // dropped by type
+      rec(5.0, 'ברכות ב.', BAVLI_PATH, 3.0, 'reference'), // the Bavli pair below, typed again: one row, its most direct type
+      rec(5.0, 'ברכות ב.', BAVLI_PATH, 3.0, 'Mesorat HaShas'),
+      rec(5.0, 'בראשית א׳:ג׳', BR, 5.0, 'no such type'), // unknown type: skipped
       rec(5.0, 'בראשית א׳:ג׳', BR, 999.0, 'commentary'), // out of bounds (target)
       rec(99.0, 'בראשית א׳:ג׳', BR, 5.0, 'commentary'), // out of bounds (source)
       rec(5.0, 'ספר שלא קיים א׳:א׳', 'אוצריא\\תנך\\תורה\\ספר שלא קיים.txt', 1.0, 'commentary'), // unknown target book
       rec(5.0, 'משנה ברורה א׳:א׳', BR, 5.0, 'commentary'), // heRef_2 names another book
-      rec(5.0, 'ברכות ב.', 'אוצריא\\תלמוד בבלי\\סדר זרעים\\ברכות.txt', 3.0, 'commentary'), // path picks the Bavli ברכות
+      rec(5.0, 'ברכות ב.', BAVLI_PATH, 3.0, 'commentary'), // path picks the Bavli ברכות
     ]));
     fs.writeFileSync(path.join(src, 'links', 'אונקלוס על בראשית_links.json'), JSON.stringify([rec(3.0, 'בראשית א׳:א׳', BR, 3.0, 'targum')]));
 
-    await check('links 1b: Otzaria rows keep only commentary / targum / quoting commentary (case-insensitive), drop reference / quotation / related', () => {
+    await check('links 1b: Otzaria rows keep every known connection type (case-insensitive; cross-references too), skip unknown types', () => {
       const tuples = indexer.parseLinkFile(' רש"י על בראשית_links.json', fs.readFileSync(path.join(src, 'links', ' רש"י על בראשית_links.json'), 'utf8'));
       assert.deepStrictEqual(tuples[0], [' רש"י על בראשית', 3, BR, 3, 'commentary', 'בראשית א׳:א׳']);
-      assert.deepStrictEqual([...indexer.KEPT_LINK_TYPES], ['commentary', 'targum', 'quoting commentary']);
+      const lc = require('../shared/linkCategories');
+      assert.strictEqual(indexer.KEPT_LINK_TYPES, lc.KEPT_LINK_TYPES);
+      // Every `Conection Type` of Sivan22/otzaria-library links/ (5,941 files, 5,259,783 rows) is known.
+      const otzaria = ['commentary', 'ein mishpat / ner mitsvah', 'mesorat hashas', 'targum', 'super_commentary', 'related passage', 'quotation_auto', 'quotation_auto_tanakh', 'related', 'midrash',
+        'ein mishpat', 'sifrei mitzvot', 'quotation', 'parshanut', 'dibur_hamatchil', 'reference', 'mishnah in talmud', 'footnotes', 'allusion', 'liturgy', 'explication', 'summary'];
+      for (const t of otzaria) assert.ok(indexer.KEPT_LINK_TYPES.includes(t), t);
+      assert.ok(indexer.KEPT_LINK_TYPES.includes('quoting commentary'));
       assert.deepStrictEqual(indexer.heRefTitleWords('פסקי הרא"ש על ברכות א, א, א,'), ['פסקי', 'הראש', 'ברכות']);
       assert.ok(indexer.heRefMatchesBook('בראשית א׳:א׳', { title: 'בראשית', filePath: 'תנך/תורה/בראשית.txt' }));
       assert.ok(!indexer.heRefMatchesBook('משנה ברורה א׳:א׳', { title: 'בראשית', filePath: 'תנך/תורה/בראשית.txt' }));
@@ -6034,8 +6057,9 @@ async function otzariaLinksIngestionTests() {
     await check('links 1b: build --scope=all ingests links/ next to אוצריא, with a type / validation / size summary', () => {
       assert.ok(/links: using links/.test(log), log);
       assert.ok(/links: 2 file\(s\) \(0 unreadable\), 12 row\(s\) read, 4 inserted \(3 commentary, 1 targum\)/.test(log), log);
-      assert.ok(/links: 3 skipped by type \(1 reference, 1 quotation, 1 related\)|links: 3 skipped by type \(/.test(log) && /1 reference/.test(log) && /1 quotation/.test(log) && /1 related/.test(log), log);
-      assert.ok(/1 missing book \(1 name\(s\)\), 2 out of bounds, 0 not a paragraph \/ already stored, 1 heRef_2 mismatch, 0 malformed; 1 duplicate \/ reverse pair/.test(log), log);
+      assert.ok(/links: by family: 3 commentary, 1 targum/.test(log), log);
+      assert.ok(/links: 1 skipped by type \(1 no such type\)/.test(log), log);
+      assert.ok(/1 missing book \(1 name\(s\)\), 2 out of bounds, 0 not a paragraph \/ already stored, 1 heRef_2 mismatch, 0 malformed; 3 duplicate \/ reverse pair/.test(log), log);
       assert.ok(/heRef_2 mismatch e\.g\. .*"משנה ברורה א׳:א׳" -> בראשית/.test(log), log);
       assert.ok(/links: table size \d+ KB \(rows \d+ KB \+ indexes \d+ KB\)/.test(log), log);
       assert.ok(/WARNING: 1 unmatched book name/.test(log) && log.includes('ספר שלא קיים'), log);
@@ -6361,7 +6385,7 @@ async function quotingCommentaryTests() {
         assert.deepStrictEqual(quoting.entries[0].quote, { refKey: 'פרק לז|פסוק ב', otherBase: false, location: 'פרק לז · פסוק ב' });
         assert.ok(/שנעשה מושל/.test(r[1].entries[0].display_text) && r[1].block && r[1].block.refKey === 'פרק לט|פסוק ז', 'direct רש"י keeps its own verse block');
         assert.strictEqual(r[1].key, r[2].key, 'one commentator key: the dropdown selection / ⭐ cover both');
-        assert.deepStrictEqual(rank.kindCounts(r), { commentary: 1, targum: 1, parallel: 0, quoting: 1 });
+        assert.deepStrictEqual(rank.kindCounts(r), { commentary: 1, targum: 1, parallel: 0, quoting: 1, reference: 0 });
         // On its own verse (לז:ב) the same note is plain direct commentary.
         const own = await ranked(await lineOf(GEN, 'לז', 'ב'));
         assert.deepStrictEqual(own.map((g) => [g.displayName, g.isQuoting, g.entries.map((e) => e.line)]), [['רש"י', false, [10]]]);
@@ -6486,6 +6510,192 @@ async function quotingCommentaryTests() {
     assert.ok(pane.includes('expandedOverrides[expandKey(g)]') && !pane.includes('expandedOverrides[g.key]'), 'quoting cards have their own open / closed state');
     assert.ok(/showQuoting: true,/.test(store) && /partialize: \(\{ pinned, showQuoting \}\) => \(\{ pinned, showQuoting \}\)/.test(store), 'persisted, on by default');
     assert.strictEqual(q.QUOTING_LABEL, 'פרשנות מצטטת');
+  });
+}
+
+/**
+ * Cross-references by category (shared/linkCategories.js): Otzaria's connection types (every known one kept by the build,
+ * the most direct type of a pair wins), the Sefaria-style categories of the linked books, and the drawer's split into
+ * direct commentaries (מפרשים, the nosei kelim of שולחן ערוך included), quoting commentary (פרשנות מצטטת: a commentary on
+ * another work) and cross-references (books of their own, grouped by category, never in the commentator dropdown). The
+ * fixture uses Otzaria's real folder layout and both link formats: the published library's (`commentary` / NULL types)
+ * and the full one (super_commentary, ein mishpat / ner mitsvah, related passage ...).
+ */
+async function linkCategoriesTests() {
+  const lc = require('../shared/linkCategories');
+  const q = require('../shared/quotingCommentary');
+  const load = require('../shared/commentaryLoad');
+
+  await check('link categories: every Otzaria connection type has a family; ranks prefer the most direct type; untyped / none / unknown', () => {
+    const fam = (t) => lc.linkTypeFamily(t);
+    assert.deepStrictEqual(['commentary', 'Super_Commentary', 'footnotes', 'parshanut'].map(fam), ['commentary', 'commentary', 'commentary', 'commentary']);
+    assert.strictEqual(fam('targum'), 'targum');
+    assert.strictEqual(fam(' Quoting  Commentary '), 'quoting');
+    for (const t of ['ein mishpat / ner mitsvah', 'mesorat hashas', 'related passage', 'quotation_auto', 'quotation_auto_tanakh', 'related', 'midrash', 'ein mishpat',
+      'sifrei mitzvot', 'quotation', 'dibur_hamatchil', 'reference', 'mishnah in talmud', 'allusion', 'liturgy', 'explication', 'summary']) assert.strictEqual(fam(t), 'reference', t);
+    for (const t of [null, undefined, '', 'None', 'null']) assert.strictEqual(fam(t), '', String(t));
+    assert.strictEqual(fam('no such type'), null);
+    assert.ok(lc.linkTypeRank('commentary') < lc.linkTypeRank('targum') && lc.linkTypeRank('targum') < lc.linkTypeRank('quoting commentary'));
+    assert.ok(lc.linkTypeRank('quoting commentary') < lc.linkTypeRank('mesorat hashas') && lc.linkTypeRank('mesorat hashas') < lc.linkTypeRank(null) && lc.linkTypeRank(null) < lc.linkTypeRank('x'));
+  });
+
+  await check('link categories: Sefaria-style categories from Otzaria\'s top folders (wrapper folders skipped), in display order', () => {
+    const cat = (p) => lc.categoryOf(p).label;
+    const cases = [
+      ['תנך/נביאים', 'תנ"ך'], ['אוצריא/תנך/תורה', 'תנ"ך'], ['משנה/סדר זרעים', 'משנה'], ['תוספתא/דפוס וילנא/סדר מועד', 'תוספתא'], ['תלמוד בבלי/סדר מועד', 'תלמוד'],
+      ['תלמוד ירושלמי/סדר זרעים', 'תלמוד'], ['תלמוד בבלי/מסכתות קטנות', 'תלמוד'], ['מדרש/אגדה/מדרש רבה', 'מדרש'], ['מדרש/הלכה', 'מדרש'], ['הלכה/משנה תורה/ספר מדע', 'הלכה'],
+      ['הלכה/ספרי מצוות', 'הלכה'], ['שות/אחרונים', 'שו"ת'], ['קבלה/זהר', 'קבלה'], ['חסידות/ברסלב', 'חסידות'], ['מחשבת ישראל/ראשונים', 'מחשבת ישראל'],
+      ['ספרי מוסר/אחרונים', 'ספרי מוסר'], ['סדר התפילה/סידור', 'סדר התפילה'], ['ספרות עזר/מילונים', 'מילונים וספרי יעץ'], ['ספרות עזר/דקדוק', 'מילונים וספרי יעץ'],
+      ['לימוד יומי', 'ספרים נוספים'], ['', 'ספרים נוספים'], [null, 'ספרים נוספים'],
+    ];
+    for (const [p, label] of cases) assert.strictEqual(cat(p), label, String(p));
+    assert.deepStrictEqual(lc.LINK_CATEGORIES.map((c) => c.label), ['תנ"ך', 'משנה', 'תוספתא', 'תלמוד', 'מדרש', 'הלכה', 'שו"ת', 'קבלה', 'חסידות', 'מחשבת ישראל', 'ספרי מוסר', 'סדר התפילה', 'מילונים וספרי יעץ', 'ספרים נוספים']);
+    assert.deepStrictEqual(lc.referenceOf('חסידות/חבד'), { category: 'chasidut', label: 'חסידות' });
+    assert.strictEqual(lc.categoryById('nope').label, 'ספרים נוספים');
+  });
+
+  await check('link categories: commentaries by alignment / title / Otzaria commentary shelf; corpus = top folder (under הלכה, the work)', () => {
+    for (const p of ['תנך/ראשונים/רשי/תורה', 'תנך/תרגומים/תרגום אונקלוס/תורה', 'תנך/אחרונים/שפתי חכמים', 'הלכה/שולחן ערוך/מפרשים/משנה ברורה', 'הלכה/משנה תורה/מפרשים/כסף משנה/ספר זמנים',
+      'הלכה/טור/מפרשים', 'תלמוד בבלי/אחרונים/בן יהוידע', 'משנה/ראשונים/ברטנורא/סדר זרעים', 'מדרש/אגדה/מדרש רבה/מפרשים/עץ יוסף']) assert.ok(lc.isCommentaryShelf(p), p);
+    // Era folders outside the scripture corpora hold works of their own.
+    for (const p of ['הלכה/אחרונים', 'הלכה/ראשונים', 'חסידות/ספרי חסידות נוספים', 'מחשבת ישראל/ראשונים', 'שות/אחרונים', 'מדרש/אגדה/מדרש רבה', 'ספרי מוסר/ראשונים', 'תנך/תורה', '']) assert.ok(!lc.isCommentaryShelf(p), p);
+    assert.ok(lc.isCommentaryBook({ title: 'רש"י על שבת', categoryPath: 'אחר' }) && lc.isCommentaryBook({ title: 'תרגום ירושלמי', categoryPath: '' }) && lc.isCommentaryBook({ title: 'x', aligned: true }));
+    assert.ok(!lc.isCommentaryBook({ title: 'בראשית רבה', categoryPath: 'מדרש/אגדה/מדרש רבה' }) && !lc.isCommentaryBook({ title: 'תניא', categoryPath: 'חסידות/חבד' }));
+    assert.ok(lc.sameCorpus('תנך/תורה', 'תנך/ראשונים/רמבן/תורה') && lc.sameCorpus('הלכה/שולחן ערוך', 'הלכה/שולחן ערוך/מפרשים/משנה ברורה'));
+    assert.ok(lc.sameCorpus('הלכה/משנה תורה/ספר זמנים', 'הלכה/משנה תורה/מפרשים/כסף משנה/ספר זמנים'));
+    assert.ok(!lc.sameCorpus('הלכה/שולחן ערוך', 'הלכה/טור/מפרשים') && !lc.sameCorpus('הלכה/משנה תורה/ספר זמנים', 'הלכה/שולחן ערוך/מפרשים/מגן אברהם'), 'בית יוסף / מגן אברהם are not nosei kelim of another work');
+    assert.ok(!lc.sameCorpus('תנך/תורה', 'תלמוד בבלי/ראשונים/רשי') && !lc.sameCorpus('', ''));
+  });
+
+  await check('link categories: the pure classifier - a work of its own is a cross-reference, a commentary on another corpus quotes, targum stays direct', () => {
+    const ctx = { bookId: 1, line: 3, labels: q.refKeyLabels('פרק א|פסוק א'), isOwnBase: () => false, isRelated: (id) => id === 50 };
+    const cls = (ref) => q.classifyLinkedRef({ bookId: 7, linkType: null, ...ref }, ctx);
+    assert.deepStrictEqual(cls({ isCommentary: false }), { quoting: false, reason: 'work', reference: true });
+    assert.deepStrictEqual(cls({ isCommentary: false, linkType: 'Targum' }), { quoting: false, reason: 'targum' });
+    assert.deepStrictEqual(cls({ isCommentary: true, sameCorpus: false }), { quoting: true, reason: 'corpus', refKey: '', otherBase: true });
+    assert.strictEqual(cls({ isCommentary: true, sameCorpus: false, bookId: 50 }).quoting, false, 'a commentary aligned with this book is never quoting by corpus');
+    assert.strictEqual(cls({ isCommentary: true, sameCorpus: true, tocPath: 'פרק א' }).quoting, false);
+    assert.strictEqual(cls({ isCommentary: true, tocPath: 'פרק ב > פסוק ג' }).quoting, true, 'unknown corpus: the breadcrumb decides');
+    assert.strictEqual(cls({ isCommentary: false, linkType: 'quoting commentary' }).quoting, true, 'an explicit quoting type still wins');
+    assert.strictEqual(q.quoteLocation('', ' > פרק ג > פסוק ז'), 'פרק ג · פסוק ז', 'empty breadcrumb levels are skipped');
+  });
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kodeshread-linkcat-'));
+  try {
+    const src = path.join(tmp, 'src');
+    const w = (rel, lines) => { fs.mkdirSync(path.dirname(path.join(src, 'אוצריא', rel)), { recursive: true }); fs.writeFileSync(path.join(src, 'אוצריא', rel), lines.join('\n')); };
+    // Lines: 1 <h1>, 2 the first heading, 3.. the text.
+    w('תנך/תורה/בראשית.txt', ['<h1>בראשית</h1>', '<h2>פרק א</h2>', '(א) בראשית ברא אלהים', '(ב) והארץ היתה תהו']);
+    w('תנך/נביאים/ישעיהו.txt', ['<h1>ישעיהו</h1>', '<h2>פרק מב</h2>', '(ה) כה אמר האל ה\' בורא השמים']);
+    w('תנך/ראשונים/רשי/תורה/רש"י על בראשית.txt', ['<h1>רש"י על בראשית</h1>', '<h2>פרק א</h2>', '<h3>פסוק א</h3>', 'בראשית - אמר רבי יצחק', '<h3>פסוק ב</h3>', 'תהו ובהו - תוהא ובוהא']);
+    w('מדרש/אגדה/מדרש רבה/בראשית רבה.txt', ['<h1>בראשית רבה</h1>', '<h2>פרשה א</h2>', 'בראשית ברא, רבי אושעיא פתח']);
+    w('תלמוד בבלי/סדר מועד/חגיגה.txt', ['<h1>חגיגה</h1>', '<h2>דף יב.</h2>', 'עשרה דברים נבראו ביום ראשון']);
+    w('תלמוד בבלי/אחרונים/בן יהוידע/בן יהוידע על חגיגה.txt', ['<h1>בן יהוידע על חגיגה</h1>', '<h2>דף יב.</h2>', 'עשרה דברים - כמו שנאמר בראשית ברא']);
+    w('חסידות/ספרי חסידות נוספים/באר מים חיים.txt', ['<h1>באר מים חיים</h1>', '<h2>בראשית</h2>', 'בראשית ברא אלהים, הנה ידוע']);
+    w('ספרות עזר/דקדוק/מחברת מנחם.txt', ['<h1>מחברת מנחם</h1>', '<h2>אות ב</h2>', 'ברא - בראשית ברא אלהים']);
+    w('הלכה/שולחן ערוך/שולחן ערוך, אורח חיים.txt', ['<h1>שולחן ערוך, אורח חיים</h1>', '<h2>סימן א</h2>', '(א) יתגבר כארי לעמוד בבוקר', '(ב) המשכים להתחנן']);
+    w('הלכה/שולחן ערוך/מפרשים/מחצית השקל/מחצית השקל על אורח חיים.txt', ['<h1>מחצית השקל על אורח חיים</h1>', '<h2>סימן א</h2>', '(א) יתגבר - כתב המגן אברהם']);
+    w('הלכה/טור/מפרשים/בית יוסף.txt', ['<h1>בית יוסף</h1>', '<h2>סימן א</h2>', 'יתגבר כארי - כתב הרב המגיד']);
+    w('שות/אחרונים/שו"ת חתם סופר.txt', ['<h1>שו"ת חתם סופר</h1>', '<h2>סימן א</h2>', 'על דבר השכמת הבוקר']);
+    const BR = 'אוצריא\\תנך\\תורה\\בראשית.txt';
+    const SA = 'אוצריא\\הלכה\\שולחן ערוך\\שולחן ערוך, אורח חיים.txt';
+    const HAG = 'אוצריא\\תלמוד בבלי\\סדר מועד\\חגיגה.txt';
+    const rec = (l1, ref, p2, l2, type) => ({ line_index_1: l1, heRef_2: ref, path_2: p2, line_index_2: l2, 'Conection Type': type });
+    const links = {
+      'רש"י על בראשית': [rec(4, 'בראשית א, א,', BR, 3, 'commentary')],
+      'בראשית רבה': [rec(3, 'בראשית א, א,', BR, 3, null)], // published format: untyped
+      חגיגה: [rec(3, 'בראשית א, א,', BR, 3, null), rec(3, 'שולחן ערוך, אורח חיים א, א,', SA, 3, 'ein mishpat / ner mitsvah')],
+      'בן יהוידע על חגיגה': [rec(3, 'חגיגה יב.', HAG, 3, 'commentary'), rec(3, 'בראשית א, א,', BR, 3, 'commentary')],
+      'באר מים חיים': [rec(3, 'בראשית א, א,', BR, 3, 'commentary')], // typed commentary, but a book of its own (חסידות)
+      'מחברת מנחם': [rec(3, 'בראשית א, א,', BR, 3, null)],
+      ישעיהו: [rec(3, 'בראשית א, א,', BR, 3, 'related passage')],
+      'מחצית השקל על אורח חיים': [rec(3, 'שולחן ערוך, אורח חיים א, א,', SA, 3, 'super_commentary')],
+      'בית יוסף': [rec(3, 'שולחן ערוך, אורח חיים א, א,', SA, 3, 'commentary')],
+      'שו"ת חתם סופר': [rec(3, 'שולחן ערוך, אורח חיים א, א,', SA, 3, 'related')],
+    };
+    fs.mkdirSync(path.join(src, 'links'));
+    for (const [book, rows] of Object.entries(links)) fs.writeFileSync(path.join(src, 'links', `${book}_links.json`), JSON.stringify(rows));
+    const out = path.join(tmp, 'linkcat.db');
+    const proc = spawnSync(process.execPath, [path.join(__dirname, 'build-db.js'), `--source=${src}`, '--scope=all', '--lean', `--out=${out}`], { encoding: 'utf8' });
+    if (proc.status !== 0) throw new Error('link categories fixture build failed:\n' + proc.stderr + proc.stdout);
+    const log = proc.stdout + proc.stderr;
+    const db = openDb(out);
+    try {
+      const idOf = async (t) => (await db.all('SELECT id FROM books WHERE title = ?', [t]))[0].id;
+      const GEN = await idOf('בראשית');
+      const SAOC = await idOf('שולחן ערוך, אורח חיים');
+      const HAGIGA = await idOf('חגיגה');
+      const drawer = async (bookId, line, title) => rank.rankCommentaries(commentary.groupLinkedEntries(await commentary.fetchLinkedEntries(db, bookId, line)), { context: { title } });
+      const view = (r) => r.map((g) => [g.displayName, g.kind, g.categoryLabel || null]);
+
+      await check('link categories: the build keeps the cross-reference types (super_commentary, ein mishpat, related ...) and logs them per family', async () => {
+        const types = (await db.all('SELECT DISTINCT link_type AS t FROM links ORDER BY 1', [])).map((r) => r.t);
+        assert.deepStrictEqual(types, [null, 'commentary', 'ein mishpat / ner mitsvah', 'related', 'related passage', 'super_commentary']);
+        assert.ok(/links: 10 file\(s\) \(0 unreadable\), 12 row\(s\) read, 12 inserted/.test(log), log);
+        assert.ok(/links: by family: 6 commentary, 3 untyped, 3 cross-reference/.test(log), log);
+        assert.ok(/links: 0 skipped by type/.test(log), log);
+      });
+
+      await check('link categories: בראשית א:א - רש"י direct, בן יהוידע (on חגיגה) quoting, the rest as cross-references by category (published-format types)', async () => {
+        const r = await drawer(GEN, 3, 'בראשית');
+        assert.deepStrictEqual(view(r), [
+          ['רש"י', 'commentary', null],
+          ['בן יהוידע', 'quoting', null],
+          ['ישעיהו', 'reference', 'תנ"ך'],
+          ['חגיגה', 'reference', 'תלמוד'],
+          ['בראשית רבה', 'reference', 'מדרש'],
+          ['באר מים חיים', 'reference', 'חסידות'],
+          ['מחברת מנחם', 'reference', 'מילונים וספרי יעץ'],
+        ]);
+        assert.deepStrictEqual(r[1].entries[0].quote.otherBase, true, 'quoting: its own base book (חגיגה) is named');
+        assert.deepStrictEqual(rank.kindCounts(r), { commentary: 1, targum: 0, parallel: 0, quoting: 1, reference: 5 });
+        assert.deepStrictEqual(rank.referenceSections(r).map((x) => [x.label, x.count]), [['תנ"ך', 1], ['תלמוד', 1], ['מדרש', 1], ['חסידות', 1], ['מילונים וספרי יעץ', 1]]);
+        const mid = r.find((g) => g.displayName === 'בראשית רבה');
+        assert.deepStrictEqual([mid.linkType, mid.reference, mid.entries[0].reference, mid.key], ['reference', { category: 'midrash', label: 'מדרש' }, { category: 'midrash', label: 'מדרש' }, 'reference:בראשית רבה']);
+        // The commentator dropdown: commentators only (a quoting-only one keeps its flagged row); references start folded.
+        assert.deepStrictEqual(rank.pickerItems(r).map((g) => g.displayName), ['רש"י', 'בן יהוידע']);
+        assert.deepStrictEqual([...rank.defaultExpandedKeys(r)], [r[0].key], 'only the commentator opens; references and quoting start folded');
+        assert.deepStrictEqual(rank.selectCommentaries(r, [r[0].key]).map((g) => g.displayName), ['רש"י'], 'a picked commentator hides the cross-references');
+        // A ⭐ never lifts a cross-reference.
+        assert.strictEqual(rank.rankCommentaries(r, { pinned: ['reference:בראשית רבה'] }).find((g) => g.isReference).displayName, 'ישעיהו');
+        assert.strictEqual(commentary.groupKey(mid.bookId, false, true), `r:${mid.bookId}`);
+      });
+
+      await check('link categories: שולחן ערוך א:א - nosei kelim stay direct (super_commentary), בית יוסף (on the טור) quotes, שו"ת / ein mishpat are cross-references', async () => {
+        const r = await drawer(SAOC, 3, 'שולחן ערוך, אורח חיים');
+        assert.deepStrictEqual(view(r), [['מחצית השקל', 'commentary', null], ['בית יוסף', 'quoting', null], ['חגיגה', 'reference', 'תלמוד'], ['שו"ת חתם סופר', 'reference', 'שו"ת']]);
+        // From the Talmud, the same ein mishpat row is a הלכה reference and the verse a תנ"ך one; its own commentary is direct.
+        const h = await drawer(HAGIGA, 3, 'חגיגה');
+        assert.deepStrictEqual(view(h), [['בן יהוידע', 'commentary', null], ['בראשית', 'reference', 'תנ"ך'], ['שולחן ערוך, אורח חיים', 'reference', 'הלכה']]);
+      });
+
+      await check('link categories: the progressive drawer shows reference headers before their text, then == the full load', async () => {
+        const plan = await commentary.planLinkedEntries(db, GEN, 3, { meta: true });
+        const pend = commentary.pendingGroups(plan);
+        const refs = pend.filter((g) => g.reference).map((g) => [g.bookTitle, g.linkType, g.reference.label]).sort();
+        assert.deepStrictEqual(refs, [['באר מים חיים', 'reference', 'חסידות'], ['בראשית רבה', 'reference', 'מדרש'], ['חגיגה', 'reference', 'תלמוד'], ['ישעיהו', 'reference', 'תנ"ך'], ['מחברת מנחם', 'reference', 'מילונים וספרי יעץ']]);
+        assert.strictEqual(pend.length, 7, 'one header per card');
+        const s = load.createCommentaryLoad(db, GEN, 3, { prioritize: () => ({ first: [] }) });
+        await s.start();
+        assert.deepStrictEqual(s.snapshot().groups, commentary.groupLinkedEntries(await commentary.fetchLinkedEntries(db, GEN, 3)));
+        // Every link row counts for the verse (7 rows, cross-references included) + רש"י's aligned unit: the reader opens the drawer on it.
+        assert.strictEqual((await commentary.fetchLinkCounts(db, GEN, 3, 3)).get(3), 8);
+      });
+    } finally {
+      db.close();
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+
+  await check('link categories: the drawer UI - one section per category after everything else, no ⭐ on a reference, title counts קישורים', () => {
+    const strip = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    const pane = strip(fs.readFileSync(path.join(ROOT, 'src', 'components', 'reader', 'CommentaryPane.tsx'), 'utf8'));
+    for (const id of ['reference-section', 'reference-section-title', 'reference-group', 'reference-group-header', 'reference-group-name', 'reference-entry', 'reference-open']) assert.ok(pane.includes(`'${id}'`) || pane.includes(`"${id}"`), id);
+    assert.ok(pane.includes('referenceSections(visible)') && pane.includes("out.push({ kind: 'reference-section', ...sec })"), 'a header before the first card of each category');
+    assert.ok(pane.includes('{ref ? null : pinButton(g)}'), 'no ⭐ on a cross-reference card');
+    assert.ok(pane.includes('`קישורים (${counts.reference})`'), 'the title counts the cross-references apart');
+    assert.ok(pane.includes('groupKey(g.bookId, !!g.isQuoting, !!g.isReference)'), 'a reference card has its own identity');
   });
 }
 
@@ -11724,7 +11934,8 @@ async function parallelWorksTests() {
         ['שולחן ערוך הרב', 'parallel', 'מקבילים'],
       ]);
       assert.deepStrictEqual([...rank.defaultExpandedKeys(ranked)], [ranked[0].key], 'only the commentary opens by default');
-      assert.deepStrictEqual(rank.kindCounts(ranked), { commentary: 1, targum: 0, parallel: 4, quoting: 0 });
+      assert.deepStrictEqual(rank.kindCounts(ranked), { commentary: 1, targum: 0, parallel: 4, quoting: 0, reference: 0 });
+      assert.deepStrictEqual(rank.pickerItems(ranked).map((g) => g.displayName), ['משנה ברורה'], 'the commentator dropdown lists commentators only (no parallel work)');
       assert.deepStrictEqual(rank.filterCommentaries(ranked, { kind: 'parallel' }).map((g) => g.displayName), ['טור', 'לבוש', 'ערוך השולחן', 'שולחן ערוך הרב']);
       assert.deepStrictEqual(rank.filterCommentaries(ranked, { kind: 'commentary' }).map((g) => g.displayName), ['משנה ברורה']);
       const tur = ranked.find((g) => g.displayName === 'טור');
@@ -11866,7 +12077,7 @@ async function parallelWorksTests() {
   }
 
   // ---- 4. UI wiring + CI scripts -----------------------------------------------------------------
-  await check('UI wiring: the drawer separates מקבילים / תרגומים from מפרשים (⇄ dropdown rows, section, prominent פתח בספר) in the compact layout', () => {
+  await check('UI wiring: the drawer separates מקבילים / תרגומים from מפרשים (own section, prominent פתח בספר, not in the dropdown) in the compact layout', () => {
     const pane = fs.readFileSync(path.join(ROOT, 'src/components/reader/CommentaryPane.tsx'), 'utf8');
     // (mergeParallelGroups / parallelGroups run in shared/commentaryLoad.js, the drawer's progressive loader.)
     const loader = fs.readFileSync(path.join(ROOT, 'shared/commentaryLoad.js'), 'utf8');
@@ -11874,7 +12085,8 @@ async function parallelWorksTests() {
     for (const id of ['findParallels', 'createCommentaryLoad', 'parallel-group', 'parallel-group-name', 'parallel-section', 'parallel-open', 'parallel-focus-row', 'parallel-block', 'מקבילים', 'ספרים עצמאיים']) assert.ok(pane.includes(id), id);
     assert.ok(!pane.includes('commentary-kind-') && !pane.includes('KIND_LABELS') && !pane.includes('setKindFilter'), 'no פרשנים / תרגומים / מקבילים category buttons');
     const picker = fs.readFileSync(path.join(ROOT, 'src/components/reader/CommentatorPicker.tsx'), 'utf8');
-    assert.ok(pane.includes('items={pickerRows}') && pane.includes('pickerItems(ranked)') && picker.includes("par ? '⇄ ' : ''"), 'parallels and targumim are plain (⇄) rows of the commentator dropdown (one row per commentator)');
+    assert.ok(pane.includes('items={pickerRows}') && pane.includes('pickerItems(ranked)') && !picker.includes('⇄') && !picker.includes('isParallel'), 'the commentator dropdown lists commentators (targumim too), never a parallel work');
+    assert.ok(pane.includes('(pickerRows.length >= 2 || selection.length > 0)'), 'the dropdown shows when there are 2+ commentators to pick from');
     assert.ok(/header: \{[^}]*height: 36/.test(pane), 'compact 36px title bar');
     assert.ok(/trigger: \{[^}]*height: 26/.test(picker), 'compact dropdown trigger in the title bar');
     assert.ok(/focusRow: \{[^}]*height: 28/.test(pane), 'ultra-slim focus row');
@@ -11891,7 +12103,7 @@ async function parallelWorksTests() {
     try {
       const guardFile = path.join(dir, 'guard.js');
       fs.writeFileSync(guardFile, guard);
-      for (const f of ['scripts/audit-parallels.js', 'scripts/export-starter-packs.js', 'scripts/build-db.js', 'scripts/cloud-release.js', 'shared/parallelWorks.js', 'shared/bookRoles.js', 'shared/canonLists.js', 'shared/libraryCatalog.js']) {
+      for (const f of ['scripts/audit-parallels.js', 'scripts/export-starter-packs.js', 'scripts/build-db.js', 'scripts/cloud-release.js', 'shared/parallelWorks.js', 'shared/bookRoles.js', 'shared/canonLists.js', 'shared/libraryCatalog.js', 'shared/linkCategories.js']) {
         const c = spawnSync(process.execPath, ['-r', guardFile, '-e', `require(${JSON.stringify(path.join(ROOT, f))})`], { encoding: 'utf8' });
         assert.strictEqual(c.status, 0, `${f} needs a third-party module:\n${c.stderr}`);
       }

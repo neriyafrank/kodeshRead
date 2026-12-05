@@ -32,8 +32,8 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > workflow accepts only `Sivan22/otzaria-library` (license guard step). Self-tested (`links 1a:` checks), `e2e:commentary`.
 >
 > **Phase 1b (line-exact Otzaria links):** `scripts/ci/fetch-otzaria-source.sh` unpacks `links/` next to `אוצריא/` (and fails
-> without it); `build-db.js --links=auto` (default for `--scope`) ingests it via `indexer.indexLinks`: only `commentary` / `targum` /
-> `quoting commentary` (`KEPT_LINK_TYPES`, case-insensitive; untyped legacy rows kept; a pair typed both ways keeps its direct type), both books must exist (`makeBookMatcher` resolves `path_2` by its
+> without it); `build-db.js --links=auto` (default for `--scope`) ingests it via `indexer.indexLinks`: every known Otzaria
+> connection type (`linkCategories.KEPT_LINK_TYPES`, case-insensitive; untyped rows kept; unknown types skipped; a pair typed both ways keeps its most direct type, see "Cross-references by category"), both books must exist (`makeBookMatcher` resolves `path_2` by its
 > longest path suffix first), lines inside `1..total_lines` and real paragraphs, `heRef_2` must share a significant word with the
 > target (`heRefMatchesBook`), pairs deduplicated in canonical orientation. `formatLinkStats` + `linksTableBytes` (dbstat, after
 > VACUUM) print the `links:` summary; the workflow fails on 0 rows; `split-library.js` checks core + extended links == full and both
@@ -85,7 +85,7 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > selection absent from the paragraph). It opens `Overlay.tsx` `Popover` (own Modal window: never clipped by the drawer on Android / web;
 > measured with `measureInWindow`, right-aligned under the trigger, above it only with clearly more room; closed by Back / Escape, a tap
 > outside, a second tap on the trigger) holding a vertical `FlatList`: `הכל` first (resets + closes), then every commentator in priority
-> order (⭐, ⇄ parallels as plain rows). A row = a 44x44 checkbox at the RIGHT (RTL start, `commentary-picker-check`: `nextSelection(...,
+> order (⭐; commentators only: parallel works and cross-references are never rows). A row = a 44x44 checkbox at the RIGHT (RTL start, `commentary-picker-check`: `nextSelection(...,
 > 'toggle')`, from הכל it starts the set, unchecking the last one = הכל, the list stays open) + the name (`commentary-picker-name`:
 > `'only'`, replaces the selection, closes). Selection = `commentaryStore.selection` (list, empty = הכל), book-scoped as before
 > (`scopeSelection`; "הצג את כל המפרשים לפסקה זו" keeps the set). The sliders button now folds only the name filter / open-all row.
@@ -168,6 +168,27 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > `quoting-location` (`פרק לז · פסוק ב`, prefixed with the base book when `otherBase`), title `מפרשים (2) · מצטטים (1) · מקבילים (1)`;
 > the sliders row has the persisted switch `commentary-quoting-toggle` (`commentaryStore.showQuoting`, default on; empty state
 > `commentary-quoting-show`). Self-tested (`quoting commentary:`), `e2e:commentary` (sample בראשית לט:ז, stored as plain `commentary`).
+>
+> **Cross-references by category (`shared/linkCategories.js`, no schema change, no rebuild):** measured on Sivan22/otzaria-library
+> `links/` (4.9M rows): `commentary` 3.72M, untyped 1.07M, `ein mishpat / ner mitsvah`, `mesorat hashas`, `targum`, `super_commentary`,
+> `related passage`, `quotation_auto(_tanakh)`, `related`, `midrash`, `sifrei mitzvot`, `quotation`, `parshanut`, `dibur_hamatchil`,
+> `reference`, `mishnah in talmud`, `footnotes`, `allusion` ...; no `quoting commentary` rows. The type is unreliable (Midrash / Talmud /
+> Chassidut books are typed `commentary` or untyped), so the drawer decides by the LINKED BOOK: `commentary.classifyRefs` ->
+> `quotingCommentary.classifyLinkedRef` rule 4: a commentary (`isCommentaryBook`: aligned `ref_links`, commentator title via
+> `pairing.isCommentaryTitle` / `תרגום`, or an Otzaria commentary shelf = `bookRoles.commentaryContext(pairing.placeOf(path))`) on the
+> same corpus (`corpusOf`: top folder; under `הלכה` the work: שולחן ערוך / משנה תורה / טור) = the existing direct / quoting rules (nosei
+> kelim stay direct); on another corpus = quoting (`reason: 'corpus'`, unless aligned with this book); any other book = cross-reference
+> (`reference: true`, a `targum`-typed row stays direct). Entries: `link_type 'reference'`, `reference { category, label }` (`categoryOf`:
+> Sefaria-style `LINK_CATEGORIES` from the top folder, wrapper folders skipped: תנ"ך, משנה, תוספתא, תלמוד, מדרש, הלכה, שו"ת, קבלה,
+> חסידות, מחשבת ישראל, ספרי מוסר, סדר התפילה, מילונים וספרי יעץ, ספרים נוספים); groups keyed `r:<bookId>` (`groupKey(bookId, quoting,
+> reference)`), pending groups too; reference rows never replace a direct block (`isDirect`). `commentaryRank`: kind `reference` /
+> `isReference`, sections direct -> quoting -> parallels -> references by `categoryOrder` (a ⭐ never lifts one; no ⭐ button),
+> folded by default, `referenceSections`, `kindCounts().reference`; `pickerItems` = commentators only (no references, no parallels: the
+> dropdown shows only with 2+ picker rows). `CommentaryPane`: `reference-section` (`<label> (N)`) before each category's first card,
+> `reference-group` / `-header` / `-name` / `-entry` / `-open`, title `… · קישורים (N)`. Build (future libraries): `indexLinks` keeps
+> every known type (`KEPT_LINK_TYPES`, families commentary / targum / quoting / reference, + untyped; unknown = skipped), a pair keeps
+> its most direct type (`linkTypeRank`), log line `links: by family:` (~+8% link rows). Sample: `raw_links/sample/תענית_links.json`
+> (real untyped rows). Self-tested (`link categories:`), `e2e:commentary` (בראשית א:יד -> `תלמוד (1)` תענית, reverse `תנ"ך (1)`).
 >
 > **Commentary drawer priority & accordion:** `shared/commentaryRank.js` orders linked commentaries
 > (⭐ pins from `src/state/commentaryStore.ts` -> base text -> per-corpus canonical core lists -> Otzaria era

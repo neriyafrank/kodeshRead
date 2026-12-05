@@ -15,6 +15,14 @@ export interface LinkedEntry {
   /** Quoting commentary: a note on ANOTHER passage that cites this one (link_type 'quoting'). */
   quoting?: boolean;
   quote?: QuoteInfo;
+  /** Cross-reference: the linked book is not a commentary (link_type 'reference'), grouped by its category. */
+  reference?: ReferenceInfo;
+}
+
+/** Category of a cross-referenced book (shared/linkCategories.js): `midrash` / `מדרש`, `halacha` / `הלכה` ... */
+export interface ReferenceInfo {
+  category: string;
+  label: string;
 }
 
 /** Where a quoting commentary really is. */
@@ -87,10 +95,14 @@ export interface CommentaryGroup {
   /** The book's quoting commentary (its own group, next to the book's direct one). */
   quoting?: boolean;
   quote?: QuoteInfo | null;
+  /** A cross-reference group (the linked book is not a commentary). */
+  reference?: ReferenceInfo;
 }
 
-/** Identity of a group: its book id, `q:`-prefixed for a quoting group. */
-export function groupKey(bookId: number, quoting: boolean): string;
+/** link_type of cross-reference entries / groups. */
+export const REFERENCE: 'reference';
+/** Identity of a group: its book id, `q:`-prefixed for a quoting group, `r:` for a cross-reference group. */
+export function groupKey(bookId: number, quoting: boolean, reference?: boolean): string;
 
 export const MAX_BLOCK_LINES: number;
 /** "ברמת הפרק" / "ברמת הסימן" / "ברמת העמוד" ... for a canonical unit kind; "ברמת היחידה" when unknown. */

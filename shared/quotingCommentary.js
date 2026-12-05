@@ -16,13 +16,19 @@
  *          the passage's (פרק לז vs פרק לט, פסוק ב vs פסוק ז, דף / עמוד / סימן / הלכה ...); otherwise direct;
  *        - units on a RELATED book (a commentary of the book being read, or its own base): quoting only on a label conflict;
  *        - units on an unrelated base book only (רש"י על שמות linked from בראשית): quoting;
- *   4. no unit at all (an unaligned commentary): its toc_path labels vs the passage's, quoting only on a conflict, and only
- *      for a book that is a commentary at all ("X על Y" or aligned elsewhere).
+ *   4. no unit at all:
+ *        - a book that is not a commentary (shared/linkCategories.js isCommentaryBook: מדרש, the Talmud quoting a verse,
+ *          a halacha / responsa / reference work, another Tanakh book ...): a cross-reference (`reference`), grouped by
+ *          its category in the drawer; a row typed `targum` stays a direct translation;
+ *        - a commentary on ANOTHER corpus (`sameCorpus` false, linkCategories.sameCorpus) that is not aligned with this
+ *          book: quoting (reason 'corpus', Sefaria's rule: a commentary that is not on this book);
+ *        - else its toc_path labels vs the passage's, quoting only on a conflict.
  * Positional labels (`שורה N`: the N-th paragraph of an amud, an alignment artifact) and untyped labels never decide.
  */
 'use strict';
 
 const { unitLabels, labelsFromRefKey } = require('./refAlign');
+const { linkTypeFamily } = require('./linkCategories');
 
 /** Link types that mark a quoting commentary (compared lower-case, trimmed). */
 const QUOTING_LINK_TYPES = Object.freeze(['quoting commentary']);
@@ -97,7 +103,14 @@ function formatLabels(labels) {
 function quoteLocation(refKey, tocPath) {
   const fromKey = formatLabels(refKeyLabels(refKey));
   if (fromKey) return fromKey;
-  return tocPath ? String(tocPath).split(' > ').join(' · ') : '';
+  // Empty headings of older builds leave empty breadcrumb segments (" > פרק ג"): never a leading " · ".
+  return tocPath
+    ? String(tocPath)
+        .split(' > ')
+        .map((seg) => seg.trim())
+        .filter(Boolean)
+        .join(' · ')
+    : '';
 }
 
 /** Base book named by a commentary title: "רש"י על שמות" -> "שמות" ('' without " על "). */
@@ -110,9 +123,9 @@ function baseTitleOf(title) {
 /**
  * Classifies one explicitly linked line (shared/commentary.js planLinkedEntries).
  * @param ref { bookId, linkType, ownUnits?: [{ baseBookId, baseStart, baseEnd, refKey }] (innermost per base book),
- *              tocPath?, isCommentary? }
+ *              tocPath?, isCommentary?, sameCorpus? (false = the linked book is in another corpus) }
  * @param ctx { bookId, line, labels (the passage's reference labels), isOwnBase(id), isRelated(id) }
- * @returns { quoting: boolean, reason: string, refKey?: string, otherBase?: boolean }
+ * @returns { quoting: boolean, reason: string, refKey?: string, otherBase?: boolean, reference?: true }
  */
 function classifyLinkedRef(ref, ctx) {
   const r = ref || {};
@@ -142,7 +155,11 @@ function classifyLinkedRef(ref, ctx) {
     }
     return { quoting: true, reason: 'book', refKey: firstKey, otherBase: true };
   }
-  if (!r.isCommentary) return direct('unknown');
+  if (!r.isCommentary) {
+    // A work of its own: a cross-reference, unless the row says it is a translation.
+    return linkTypeFamily(r.linkType) === 'targum' ? direct('targum') : { quoting: false, reason: 'work', reference: true };
+  }
+  if (r.sameCorpus === false && !(c.isRelated && c.isRelated(r.bookId))) return { quoting: true, reason: 'corpus', refKey: '', otherBase: true };
   return labelsConflict(tocLabels(r.tocPath), passage) ? { quoting: true, reason: 'toc', refKey: '', otherBase: false } : direct('toc');
 }
 

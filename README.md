@@ -171,12 +171,24 @@ Layout: `raw_library/<source>/<Category>/<SubCategory>/<Book>.txt`. Headings use
   `line_index_2`, `Conection Type`), or CSV/JSON with `source_book,source_line,target_book,target_line,link_type`.
   `--links=auto` (the default of `--scope` builds, i.e. the cloud library) uses the `links/` folder next to
   `אוצריא/` (Sivan22/otzaria-library); `--source=sample` uses `raw_links/sample/`; `--links=<dir>` / `--links=none`
-  override. `indexer.indexLinks` keeps only `commentary` / `targum` / `quoting commentary` rows (case-insensitive;
-  `reference`, `quotation`, `related` ... are dropped; `quoting commentary` keeps its own type, and a pair typed both
-  ways keeps its direct type), checks that both books exist (`path_2` by its path), that both lines lie
+  override. `indexer.indexLinks` keeps every connection type Otzaria uses (`shared/linkCategories.js`
+  `KEPT_LINK_TYPES`, case-insensitive): the commentary family (`commentary`, `super_commentary`, `footnotes`,
+  `parshanut`), `targum`, `quoting commentary`, the cross-references (`mesorat hashas`, `ein mishpat / ner mitsvah`,
+  `related passage`, `quotation_auto`, `midrash`, `reference` ...) and untyped rows; an unknown type is skipped and
+  logged. A pair typed both ways keeps its most direct type (commentary > targum > quoting > cross-reference >
+  untyped). It checks that both books exist (`path_2` by its path), that both lines lie
   in `1..total_lines` and are paragraphs, that `heRef_2` names the target book, and deduplicates pairs. The build
-  log prints `links:` summary lines (files, inserted per type, skipped by type, dropped per validation reason,
-  table size); the drawer shows exact links instead of a coarse block (Phase 1a).
+  log prints `links:` summary lines (files, inserted per type, per family, skipped by type, dropped per validation
+  reason, table size); the drawer shows exact links instead of a coarse block (Phase 1a).
+  * **Cross-references by category**: the drawer decides by the LINKED BOOK, not by the row's type (the published
+    library types most rows `commentary` or leaves them untyped, Midrash / Talmud / Chassidut books included). A
+    commentary (aligned with the passage, a commentator title like `X על Y` / `תרגום`, or a book on an Otzaria
+    commentary shelf: `תנך/ראשונים`, `הלכה/שולחן ערוך/מפרשים`, `תלמוד בבלי/אחרונים` ...) is a direct commentary when
+    it is on the same work (the nosei kelim of שולחן ערוך / משנה תורה included) and quoting commentary when it is on
+    another one; any other book is a cross-reference, shown after everything else in one folded section per
+    Sefaria-style category taken from its top folder (תנ"ך, משנה, תוספתא, תלמוד, מדרש, הלכה, שו"ת, קבלה, חסידות,
+    מחשבת ישראל, ספרי מוסר, סדר התפילה, מילונים וספרי יעץ, ספרים נוספים). The commentator dropdown lists
+    commentators only (no cross-references, no parallel works). Works on existing cloud libraries; no rebuild.
   * **Quoting commentary (`פרשנות מצטטת`)**: a commentary on ANOTHER passage that cites the one being read
     (reading בראשית לט:ז, רש"י on לז:ב). Libraries built before the type was kept store such links as plain
     `commentary` (the published cloud release), so `shared/quotingCommentary.js` also detects them app-side from the
@@ -199,7 +211,9 @@ The sample library includes small commentary books with links: רש"י and תו�
 שבת ב (JSON, Otzaria format) and רש"י and אונקלוס on בראשית א (JSON and CSV), plus six more
 heading-aligned commentaries on בראשית א in Otzaria's era folders (`תנך/מפרשים/ראשונים`: רמב"ן,
 אבן עזרא, ספורנו, דעת זקנים; `תנך/מפרשים/אחרונים`: מלבים, גור אריה) that exercise the drawer's
-priority ranking, accordion, filter and favorites.
+priority ranking, accordion, filter and favorites. `raw_links/sample/תענית_links.json` holds two real
+untyped Otzaria rows (תענית's maamadot Mishnah -> בראשית א:יד / א:כ): a cross-reference in the תלמוד /
+תנ"ך sections of the drawer.
 
 Every build writes `assets/db/library.db` + `assets/db/db-version.json`. They are used by
 `npm test` and the web preview only; the APK does not contain them. `--release` also writes

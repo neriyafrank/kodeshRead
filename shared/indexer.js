@@ -19,6 +19,7 @@
 const { normalizeHebrew, extractRefKey, generateBookAliases, aliasKey, decodeEntities, stripHtml } = require('./hebrew');
 const refAlign = require('./refAlign');
 const { createLineSplitter } = require('./bookStream');
+const linkCategories = require('./linkCategories');
 
 /**
  * Bump when the schema or the parsing rules change (stored in meta.script_version).
@@ -808,17 +809,19 @@ function parseLinkFile(fileName, raw) {
 }
 
 /**
- * Link types kept from link files (compared lower-case): the line-exact commentary and translation links the drawer
- * shows, and `quoting commentary` (a commentary on ANOTHER passage that cites the linked one), stored with its own type
- * so the drawer files it under "פרשנות מצטטת" (shared/quotingCommentary.js) instead of next to the direct commentators.
- * Otzaria's `reference` / `quotation` / `related` / `mesorat hashas` ... rows are cross-references that would only
- * bloat the library. A row without any type (legacy CSV) is kept. A pair present as both commentary and quoting
- * commentary is stored once as `commentary` (MIN of the types: a direct link wins).
+ * Link types kept from link files (shared/linkCategories.js, measured on Sivan22/otzaria-library links/): EVERY known
+ * Otzaria / Sefaria connection type - the commentary family (commentary, super_commentary = the nosei kelim of שולחן ערוך
+ * such as מחצית השקל / פרי מגדים, footnotes, parshanut), targum, `quoting commentary`, and the cross-references (עין משפט /
+ * נר מצוה, מסורת הש"ס, ספרי מצוות, midrash, quotation, related ...). The drawer files each linked book by what it is
+ * (a commentary on this book, a commentary elsewhere = פרשנות מצטטת, or a work grouped by its category), so the
+ * cross-references feed its categorized sections instead of being dropped. Untyped rows (`null` / `none`) are kept;
+ * a type the taxonomy does not know is skipped and reported. A pair typed several ways is stored once, with the most
+ * direct type (commentary > targum > quoting > reference > untyped: linkCategories.linkTypeRank).
  */
-const KEPT_LINK_TYPES = Object.freeze(['commentary', 'targum', 'quoting commentary']);
+const KEPT_LINK_TYPES = linkCategories.KEPT_LINK_TYPES;
 
-/** Normalized link type ('' when the row has none). */
-const linkTypeOf = (t) => (t == null ? '' : String(t).trim().toLowerCase());
+/** Normalized link type ('' when the row has none, including Otzaria's `none`). */
+const linkTypeOf = linkCategories.normalizeLinkType;
 
 /** A trailing reference token of a Hebrew ref: "א", "א׳:ב׳", "כ"ה", "ב.", "12", "3:4". */
 function isRefToken(t) {
@@ -1303,8 +1306,8 @@ async function loadBooksForMatching(db) {
 /**
  * Reads link files, matches their book names against every book in `db`, and stores each unordered pair of
  * (book, line) once. Every row is filtered and validated before it is staged:
- *   1. type: only `opts.linkTypes` (default KEPT_LINK_TYPES = commentary + targum + quoting commentary, case-insensitive; null = all);
- *      untyped rows are kept                                                             -> skippedType / skippedTypes
+ *   1. type: only `opts.linkTypes` (default KEPT_LINK_TYPES = every known Otzaria connection type, case-insensitive;
+ *      null = all); untyped rows (`null` / `none`) are kept                                -> skippedType / skippedTypes
  *   2. both books exist in the indexed library (path_2 by its path, then by name)        -> unmatched / missingBook
  *   3. both lines are integers inside 1..total_lines of their book                        -> invalid / outOfBounds
  *   4. `heRef_2` names the target book (heRefMatchesBook)                                 -> heRefMismatch
@@ -1350,7 +1353,7 @@ async function indexLinks(db, fsa, linkFiles, opts) {
   const before = (await db.all('SELECT COALESCE(MAX(id), 0) AS m, COUNT(*) AS n FROM links', []))[0];
 
   await db.exec('DROP TABLE IF EXISTS temp.links_stage');
-  await db.exec('CREATE TEMP TABLE links_stage (a INTEGER, la INTEGER, b INTEGER, lb INTEGER, t TEXT)');
+  await db.exec('CREATE TEMP TABLE links_stage (a INTEGER, la INTEGER, b INTEGER, lb INTEGER, t TEXT, r INTEGER)');
   try {
     await db.exec('BEGIN');
     for (let i = 0; i < linkFiles.length; i++) {
@@ -1399,29 +1402,31 @@ async function indexLinks(db, fsa, linkFiles, opts) {
           if (stats.heRefExamples.length < 5) stats.heRefExamples.push({ file: f.name, ref: String(ref), target: byId.get(b).title });
           continue;
         }
-        rows.push([a, la, b, lb, t || null]);
+        rows.push([a, la, b, lb, t || null, linkCategories.linkTypeRank(t)]);
       }
       stats.parsed += rows.length;
-      await insertMany(db, 'INSERT INTO links_stage (a, la, b, lb, t)', 5, rows);
+      await insertMany(db, 'INSERT INTO links_stage (a, la, b, lb, t, r)', 6, rows);
       if (o.onFile) o.onFile({ index: i + 1, total: linkFiles.length, name: f.name });
     }
-    // Canonical orientation for de-duplication: (a, la) <= (b, lb). A pair typed both ways keeps its direct type
-    // (commentary / targum) over `quoting commentary`.
+    // Canonical orientation for de-duplication: (a, la) <= (b, lb). A pair typed several ways keeps its most direct type
+    // (linkTypeRank: commentary > targum > quoting commentary > cross-reference > untyped; ties alphabetical).
     await db.exec(`
       INSERT INTO links (book_a_id, line_a, book_b_id, line_b, link_type)
-      SELECT a, la, b, lb, COALESCE(MIN(CASE WHEN t = 'quoting commentary' THEN NULL ELSE t END), MIN(t)) FROM (
-        SELECT CASE WHEN a < b OR (a = b AND la <= lb) THEN a ELSE b END AS a,
-               CASE WHEN a < b OR (a = b AND la <= lb) THEN la ELSE lb END AS la,
-               CASE WHEN a < b OR (a = b AND la <= lb) THEN b ELSE a END AS b,
-               CASE WHEN a < b OR (a = b AND la <= lb) THEN lb ELSE la END AS lb,
-               t
-        FROM links_stage
-      ) s
-      WHERE NOT (a = b AND la = lb)
-        AND EXISTS (SELECT 1 FROM paragraphs p WHERE p.book_id = s.a AND p.line_index = s.la)
-        AND EXISTS (SELECT 1 FROM paragraphs p WHERE p.book_id = s.b AND p.line_index = s.lb)
-        AND NOT EXISTS (SELECT 1 FROM links l WHERE l.book_a_id = s.a AND l.line_a = s.la AND l.book_b_id = s.b AND l.line_b = s.lb)
-      GROUP BY a, la, b, lb
+      SELECT a, la, b, lb, NULLIF(substr(rt, 3), '') FROM (
+        SELECT a, la, b, lb, MIN(printf('%d:%s', r, COALESCE(t, ''))) AS rt FROM (
+          SELECT CASE WHEN a < b OR (a = b AND la <= lb) THEN a ELSE b END AS a,
+                 CASE WHEN a < b OR (a = b AND la <= lb) THEN la ELSE lb END AS la,
+                 CASE WHEN a < b OR (a = b AND la <= lb) THEN b ELSE a END AS b,
+                 CASE WHEN a < b OR (a = b AND la <= lb) THEN lb ELSE la END AS lb,
+                 t, r
+          FROM links_stage
+        ) s
+        WHERE NOT (a = b AND la = lb)
+          AND EXISTS (SELECT 1 FROM paragraphs p WHERE p.book_id = s.a AND p.line_index = s.la)
+          AND EXISTS (SELECT 1 FROM paragraphs p WHERE p.book_id = s.b AND p.line_index = s.lb)
+          AND NOT EXISTS (SELECT 1 FROM links l WHERE l.book_a_id = s.a AND l.line_a = s.la AND l.book_b_id = s.b AND l.line_b = s.lb)
+        GROUP BY a, la, b, lb
+      )
       ORDER BY a, la, b, lb`);
     const distinct = (
       await db.all(
@@ -1473,6 +1478,18 @@ async function linksTableBytes(db) {
 const mbOf = (n) => (n < 1048576 ? Math.round(n / 1024) + ' KB' : (n / 1048576).toFixed(1) + ' MB');
 const fmtCounts = (obj) => Object.entries(obj || {}).sort((x, y) => y[1] - x[1]).map(([k, v]) => `${v} ${k}`).join(', ') || '0';
 
+/** Inserted rows per link family (shared/linkCategories.js): commentary / targum / quoting / cross-reference / untyped. */
+function familyCounts(byType) {
+  const names = { commentary: 'commentary', targum: 'targum', quoting: 'quoting commentary', reference: 'cross-reference', '': 'untyped' };
+  const out = {};
+  for (const [t, n] of Object.entries(byType || {})) {
+    const f = linkCategories.linkTypeFamily(t === '(untyped)' ? '' : t);
+    const k = names[f == null ? 'reference' : f];
+    out[k] = (out[k] || 0) + n;
+  }
+  return out;
+}
+
 /**
  * Build-log lines for an indexLinks() result (+ optional linksTableBytes()): files, inserted per type, rows skipped
  * by the type filter, rows dropped by validation (each reason), duplicates and the table's size.
@@ -1480,6 +1497,7 @@ const fmtCounts = (obj) => Object.entries(obj || {}).sort((x, y) => y[1] - x[1])
 function formatLinkStats(st, bytes) {
   const lines = [
     `links: ${st.files} file(s) (${st.badFiles || 0} unreadable), ${st.rows || 0} row(s) read, ${st.kept} inserted (${fmtCounts(st.byType)})`,
+    `links: by family: ${fmtCounts(familyCounts(st.byType))}`,
     `links: ${st.skippedType || 0} skipped by type (${fmtCounts(st.skippedTypes)})`,
     `links: dropped by validation: ${st.missingBook || 0} missing book (${st.unmatched ? st.unmatched.size : 0} name(s)), ` +
       `${(st.outOfBounds || 0)} out of bounds, ${Math.max(0, (st.outOfRange || 0) - (st.outOfBounds || 0))} not a paragraph / already stored, ` +
