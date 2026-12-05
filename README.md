@@ -157,6 +157,14 @@ Layout: `raw_library/<source>/<Category>/<SubCategory>/<Book>.txt`. Headings use
 * `raw_library/aliases.json`: extra shorthand per book, e.g. `{ "שולחן ערוך אורח חיים": ["שו\"ע או\"ח"] }`
 * `<folder>/order.json`: explicit display order of that folder's entries (well-known
   Tanach/Shas/Shulchan Aruch orders are built in)
+* **Extra books** (`--extra-books=auto|none|<dir>`, default `auto`): Otzaria's `extraBooks/אוצריא/<category>/...`
+  (next to `אוצריא/` in Sivan22/otzaria-library: Peninei Halacha, Steinsaltz, Mishnat Eretz Israel, Rav Kook, ...;
+  not in Otzaria's `files_manifest.json`) is walked as an OVERLAY of the books folder: its books land in the SAME
+  categories (no `extraBooks` level), appended after the main books (main book / category ids unchanged); a relative
+  path the main tree already holds is skipped (the main copy wins, logged); the scope filter applies to it too; its
+  line-exact links are in the main `links/` folder. Logged as `extra books:`, counted in meta `extra_books`
+  (`shared/libraryScope.js` `findExtraBooksRoots` / `mergeExtraTrees`). The sample ships one real extra book
+  (`raw_library/sample/extraBooks/אוצריא/מחשבת ישראל/מחברי זמננו/כתבי הרב קוק/אורות התשובה.txt`, public domain).
 * Commentary blocks need **no link files**: they come from each book's folder path + file name
   (`shared/pairing.js`) and its headings (`book_units` -> `ref_links`, see below). **Line-exact links**
   come from link files: Otzaria's `links/<Book>_links.json` (`line_index_1`, `heRef_2`, `path_2`,
@@ -513,7 +521,8 @@ Publishing a release built from another repository requires updating this screen
 No PC needed: the **Build cloud library** workflow (`.github/workflows/build-library.yml`, *Run workflow*) indexes
 the Otzaria library on a GitHub runner, splits it into **two disjoint databases** and publishes both to the release `library-latest`
 (`library-manifest.json` describes each package with its own multipart zip and SHA-256s). Input: `source_repo`
-(`Sivan22/otzaria-library` only: `Otzaria/otzaria-library` was removed because of its Personal Use License 1.0). `starter-latest` is exported from the same build.
+(`Sivan22/otzaria-library` only: `Otzaria/otzaria-library` was removed because of its Personal Use License 1.0) and
+`include_extra_books` (default on: the repository's `extraBooks/` folder is fetched and merged, see "Extra books" above). `starter-latest` is exported from the same build.
 
 | Stage | Database | Contents |
 | --- | --- | --- |
@@ -531,7 +540,9 @@ disk, see "Streaming download" below), elsewhere the resumable, pausable backgro
 
 Pipeline (each step deletes its input first, so the runner never holds two multi-GB copies; 35 GB free are enforced):
 `scripts/ci/fetch-otzaria-source.sh` (release zip(s) of the source repo, else the repository tarball streamed into `tar`:
-`אוצריא/` + `links/`; the fetch fails without `links/`) → `build-db.js --scope=… --links=auto --lean` (fails with 0 `links` rows) → source deleted → `cloud-release.js validate` (`PRAGMA integrity_check`, books /
+`אוצריא/` + `extraBooks/` + `links/`; the fetch fails without `links/`, `OTZARIA_EXTRA_BOOKS=0` leaves `extraBooks/` out,
+`OTZARIA_TARBALL=<file>` reads a local tarball) → `build-db.js --scope=… --links=auto --extra-books=auto --lean` (fails with 0 `links` rows;
+warns when no extra book was indexed) → source deleted → `cloud-release.js validate` (`PRAGMA integrity_check`, books /
 paragraphs / `paragraphs_fts` / `ref_links` non-empty) → `core_library.db.zip` (deflate) → DB deleted → 1.5 GB parts
 `core_library.db.zip.part-01…` (under GitHub's 2 GB per-file limit) → zip deleted → `library-manifest.json`
 (`sourceRepo, scope, version, builtAt, bookCount, paragraphCount, uncompressedDbBytes, totalZipBytes, fullZipSha256,

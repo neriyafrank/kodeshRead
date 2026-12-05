@@ -1338,6 +1338,7 @@ async function main() {
   await commentaryDrawerPerfTests();
   await commentaryProgressiveTests();
   await otzariaLinksIngestionTests();
+  await extraBooksTests();
   await quotingCommentaryTests();
   await otzariaSampleTests();
   await otzariaIndexTests();
@@ -6090,6 +6091,199 @@ async function otzariaLinksIngestionTests() {
 }
 
 /**
+ * Extra books (Otzaria's `extraBooks/אוצריא/...`, next to `אוצריא` in Sivan22/otzaria-library; shared/libraryScope.js
+ * findExtraBooksRoots / mergeExtraTrees, build-db.js --extra-books, scripts/ci/fetch-otzaria-source.sh): merged into the
+ * SAME categories as the main books, appended after them (main ids unchanged), duplicates skipped, its links/ rows (in the
+ * main links/ folder) ingested, paired as commentaries, catalogued, searchable, Quick-Jumpable; core/extended split puts
+ * them in the extension; missing folder = unchanged build.
+ */
+async function extraBooksTests() {
+  const scope = require('../shared/libraryScope');
+  const lc = require('../shared/libraryCatalog');
+  const coreLibrary = require('../shared/coreLibrary');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kodeshread-extra-'));
+  try {
+    await check('extra books: folder spellings, roots next to / below the books folder, overlay merge keeps the main copy', () => {
+      for (const n of ['extraBooks', 'extra books', 'Extra_Books', 'extra-books', 'EXTRABOOKS', 'ספרים נוספים']) assert.ok(scope.isExtraBooksDir(n), n);
+      for (const n of ['אוצריא', 'links', 'books', 'extra', 'extraBooksX', '', null]) assert.ok(!scope.isExtraBooksDir(n), String(n));
+      const t = path.join(tmp, 'roots');
+      const mk = (rel) => fs.mkdirSync(path.join(t, rel), { recursive: true });
+      mk('a/אוצריא/תנך');
+      mk('a/extraBooks/אוצריא/הלכה');
+      mk('a/links');
+      assert.deepStrictEqual(scope.findExtraBooksRoots(fs, path, path.join(t, 'a'), path.join(t, 'a/אוצריא')), [path.join(t, 'a/extraBooks/אוצריא')]);
+      assert.strictEqual(scope.findBooksRoot(fs, path, path.join(t, 'a')), path.join(t, 'a/אוצריא'), 'the main books folder, never extraBooks/אוצריא');
+      mk('b/wrap/extra books/הלכה'); // no inner אוצריא: the folder itself is the root
+      assert.deepStrictEqual(scope.findExtraBooksRoots(fs, path, path.join(t, 'b'), path.join(t, 'b')), [path.join(t, 'b/wrap/extra books')]);
+      mk('c/אוצריא/תנך');
+      assert.deepStrictEqual(scope.findExtraBooksRoots(fs, path, path.join(t, 'c'), path.join(t, 'c/אוצריא')), [], 'no extra-books folder: nothing added');
+      mk('d/extraBooks/הלכה');
+      assert.strictEqual(scope.findBooksRoot(fs, path, path.join(t, 'd')), path.join(t, 'd'), 'only extraBooks: the source itself is the books root');
+      const f = (rel) => ({ rel: rel.split('/'), dir: rel.split('/').slice(0, -1), name: rel.split('/').pop() });
+      const merged = scope.mergeExtraTrees({ dirs: [['הלכה']], files: [f('הלכה/א.txt')] }, [{ dirs: [['הלכה'], ['שות']], files: [f('הלכה/א.txt'), f('שות/ב.txt')] }]);
+      assert.deepStrictEqual(merged.files.map((x) => x.rel.join('/')), ['הלכה/א.txt', 'שות/ב.txt'], 'main first, extra appended, duplicate dropped');
+      assert.deepStrictEqual(merged.dirs.map((d) => d.join('/')), ['הלכה', 'שות']);
+      assert.deepStrictEqual(merged.extra, { books: 1, newDirs: 1, duplicates: ['הלכה/א.txt'] });
+    });
+
+    // An Otzaria-shaped checkout: אוצריא + extraBooks/אוצריא + links (the extra commentary's links live in the main links/ folder).
+    const src = path.join(tmp, 'src');
+    const w = (rel, lines) => { fs.mkdirSync(path.dirname(path.join(src, rel)), { recursive: true }); fs.writeFileSync(path.join(src, rel), lines.join('\n')); };
+    w('אוצריא/תלמוד בבלי/סדר מועד/ביצה.txt', ['<h1>ביצה</h1>', '<h2>דף ב.</h2>', 'ביצה שנולדה ביום טוב', 'בית שמאי אומרים', '<h2>דף ב:</h2>', 'ובית הלל אומרים']);
+    w('אוצריא/הלכה/שולחן ערוך/שולחן ערוך, אורח חיים.txt', ['<h1>שולחן ערוך, אורח חיים</h1>', '<h2>סימן א</h2>', 'יתגבר כארי']);
+    w('extraBooks/אוצריא/תלמוד בבלי/מחברי זמננו/ביאור שטיינזלץ/סדר מועד/ביאור שטיינזלץ על ביצה.txt', ['<h1>ביאור שטיינזלץ על ביצה</h1>', 'עדין שטיינזלץ', '<h2>דף ב.</h2>', 'ביאור ראשון על ביצה שנולדה', 'ביאור שני', '<h2>דף ב:</h2>', 'ביאור שלישי']);
+    w('extraBooks/אוצריא/הלכה/מחברי זמננו/פניני הלכה/פניני הלכה, סוכות.txt', ['<h1>פניני הלכה, סוכות</h1>', 'אליעזר מלמד', '<h2>פרק א</h2>', 'זרזיפון מצות הסוכה', '<h2>פרק ב</h2>', 'הלכות הסכך']);
+    w('extraBooks/אוצריא/שות/שות במראה הבזק/שות במראה הבזק חלק ראשון.txt', ['<h1>שו"ת במראה הבזק חלק ראשון</h1>', '<h2>סימן א</h2>', 'שאלה ותשובה']);
+    w('extraBooks/אוצריא/הלכה/שולחן ערוך/שולחן ערוך, אורח חיים.txt', ['<h1>שולחן ערוך, אורח חיים</h1>', '<h2>סימן א</h2>', 'עותק כפול שאסור לאנדקס']);
+    fs.mkdirSync(path.join(src, 'links'));
+    // Otzaria's real shape (links/ביאור שטיינזלץ על ביצה_links.json): path_2 under `אוצריא\תלמוד\בבלי\...`, float lines.
+    fs.writeFileSync(path.join(src, 'links', 'ביאור שטיינזלץ על ביצה_links.json'), JSON.stringify([
+      { line_index_1: 4.0, heRef_2: 'ביצה ב., א,', path_2: 'אוצריא\\תלמוד\\בבלי\\סדר מועד\\ביצה.txt', line_index_2: 3.0, 'Conection Type': 'commentary' },
+    ]));
+    const build = (name, extra, more) => {
+      const out = path.join(tmp, name + '.db');
+      const args = [path.join(__dirname, 'build-db.js'), `--source=${src}`, '--scope=all', '--lean', `--out=${out}`].concat(extra ? [`--extra-books=${extra}`] : [], more || []);
+      const p = spawnSync(process.execPath, args, { encoding: 'utf8' });
+      if (p.status !== 0) throw new Error(`extra books build (${name}) failed:\n` + p.stderr + p.stdout);
+      return { out, log: p.stdout + p.stderr };
+    };
+    const full = build('extra', null);
+    const none = build('none', 'none');
+    const db = openDb(full.out);
+    const dbNone = openDb(none.out);
+    const booksOf = async (d) => d.all("SELECT b.id, b.title, COALESCE(c.path, '') AS path, c.id AS cat FROM books b LEFT JOIN categories c ON c.id = b.category_id ORDER BY b.id", []);
+    const books = await booksOf(db);
+    const idOf = (title) => books.find((b) => b.title === title).id;
+    try {
+      await check('extra books: build --scope=all merges extraBooks/אוצריא into the same categories, after the main books (ids unchanged)', async () => {
+        assert.ok(/extra books: extraBooks\/אוצריא -> 3 book file\(s\) merged into the library tree/.test(full.log), full.log);
+        assert.ok(/WARNING: 1 extra book\(s\) already in the main tree, kept the main copy: הלכה\/שולחן ערוך\/שולחן ערוך, אורח חיים\.txt/.test(full.log), full.log);
+        assert.ok(/extra books: skipped \(--extra-books=none\)/.test(none.log), none.log);
+        const main = await booksOf(dbNone);
+        assert.deepStrictEqual(books.slice(0, main.length), main, 'main books keep their ids and categories');
+        assert.deepStrictEqual(books.slice(main.length).map((b) => [b.title, b.path]), [
+          ['ביאור שטיינזלץ על ביצה', 'תלמוד בבלי/מחברי זמננו/ביאור שטיינזלץ/סדר מועד'],
+          ['פניני הלכה, סוכות', 'הלכה/מחברי זמננו/פניני הלכה'],
+          ['שו"ת במראה הבזק חלק ראשון', 'שות/שות במראה הבזק'],
+        ]);
+        const cats = (await db.all('SELECT path FROM categories', [])).map((r) => r.path);
+        assert.ok(!cats.some((p) => /extra|אוצריא/i.test(p)), 'no extraBooks / אוצריא category: ' + cats.join(', '));
+        const sa = (await db.all("SELECT display_text FROM paragraphs WHERE book_id = ? AND is_heading = 0", [idOf('שולחן ערוך, אורח חיים')])).map((r) => r.display_text);
+        assert.deepStrictEqual(sa, ['יתגבר כארי'], 'the duplicate keeps the main copy');
+        const meta = async (d) => Object.fromEntries((await d.all("SELECT key, value FROM meta WHERE key IN ('extra_books', 'books')", [])).map((r) => [r.key, r.value]));
+        assert.deepStrictEqual(await meta(db), { books: '5', extra_books: '3' });
+        assert.deepStrictEqual(await meta(dbNone), { books: '2', extra_books: '0' });
+      });
+
+      await check('extra books: their Otzaria links/ rows are ingested (dropped as a missing book without them) and pair with the base book', async () => {
+        const BEITZA = idOf('ביצה');
+        const ST = idOf('ביאור שטיינזלץ על ביצה');
+        const rows = await db.all('SELECT book_a_id, line_a, book_b_id, line_b, link_type FROM links', []);
+        assert.deepStrictEqual(rows.map((r) => [r.book_a_id, r.line_a, r.book_b_id, r.line_b, r.link_type]), [[BEITZA, 3, ST, 4, 'commentary']]);
+        assert.deepStrictEqual(await dbNone.all('SELECT COUNT(*) AS n FROM links', []), [{ n: 0 }].map((x) => Object.assign(Object.create(null), x)));
+        assert.ok(/1 missing book \(1 name\(s\)\)/.test(none.log), none.log);
+        assert.ok((await db.all('SELECT COUNT(*) AS n FROM ref_links WHERE comm_book_id = ? AND base_book_id = ?', [ST, BEITZA]))[0].n > 0, 'heading-aligned ref_links');
+        const groups = commentary.groupLinkedEntries(await commentary.fetchLinkedEntries(db, BEITZA, 3));
+        const st = groups.find((g) => g.bookId === ST);
+        assert.ok(st && st.entries.some((e) => /ביאור ראשון/.test(e.display_text)), JSON.stringify(groups.map((g) => [g.bookTitle, g.entries.map((e) => e.display_text)])));
+      });
+
+      await check('extra books: catalog sections, commentary under its base book, search, Quick Jump, core/extended split', async () => {
+        const cat = lc.buildLibraryCatalog(await sources.loadCatalog(db));
+        const BEITZA = idOf('ביצה');
+        const ST = idOf('ביאור שטיינזלץ על ביצה');
+        assert.ok(cat.isCommentary(ST) && cat.commentariesOf(BEITZA).some((c) => c.bookId === ST), 'Steinsaltz is a commentary of ביצה');
+        const base = new Set(lc.treeBookIds(cat.sections));
+        assert.ok(!base.has(ST) && base.has(idOf('פניני הלכה, סוכות')) && base.has(idOf('שו"ת במראה הבזק חלק ראשון')), 'standalone extra books are listed');
+        const halacha = cat.sections.find((s) => s.name === 'הלכה');
+        assert.ok(halacha && lc.treeBookIds([halacha]).includes(idOf('פניני הלכה, סוכות')), 'פניני הלכה is under הלכה');
+        const hits = (await search.searchPlan(db, hs.buildQuery('זרזיפון'), { fts: true, limit: 10 })).rows;
+        assert.deepStrictEqual(hits.map((r) => r.book_id), [idOf('פניני הלכה, סוכות')]);
+        const index = await loadBookIndex(db);
+        const jump = await resolveReference(db, index, 'פניני הלכה סוכות ב');
+        assert.ok(jump.length && jump[0].bookTitle === 'פניני הלכה, סוכות' && jump[0].targetLine === 5, JSON.stringify(jump.slice(0, 2).map((j) => [j.bookTitle, j.targetLine])));
+        const sel = coreLibrary.selectCoreBooks(books.map((b) => ({ id: b.id, title: b.title, categoryPath: b.path })));
+        for (const t of ['ביאור שטיינזלץ על ביצה', 'פניני הלכה, סוכות', 'שו"ת במראה הבזק חלק ראשון']) assert.ok(!sel.ids.has(idOf(t)), `${t} belongs to the extended stage`);
+      });
+
+      await check('extra books: --scope=classical_full drops their מחברי זמננו folders too; --extra-books=<dir> takes an explicit folder', () => {
+        const classic = build('classic', null, ['--scope=classical_full']);
+        assert.ok(/extra books: extraBooks\/אוצריא -> 1 book file\(s\) merged/.test(classic.log), classic.log);
+        const explicit = build('explicit', path.join(src, 'extraBooks'));
+        assert.ok(/extra books: extraBooks\/אוצריא -> 3 book file\(s\) merged/.test(explicit.log), explicit.log);
+        assert.throws(() => build('missing', path.join(src, 'nope')), /--extra-books folder not found/);
+      });
+    } finally {
+      db.close();
+      dbNone.close();
+    }
+
+    await check('extra books: the sample library ships a real extra book (אורות התשובה) after the 17 main books', async () => {
+      const out = path.join(tmp, 'sample.db');
+      const p = spawnSync(process.execPath, [path.join(__dirname, 'build-db.js'), '--source=sample', `--out=${out}`], { encoding: 'utf8' });
+      assert.strictEqual(p.status, 0, p.stderr);
+      assert.ok(/extra books: extraBooks\/אוצריא -> 1 book file\(s\) merged/.test(p.stdout), p.stdout);
+      const s = openDb(out);
+      try {
+        const rows = await s.all("SELECT b.id, b.title, c.path FROM books b JOIN categories c ON c.id = b.category_id WHERE b.title = 'אורות התשובה'", []);
+        assert.deepStrictEqual(rows.map((r) => [r.id, r.path]), [[18, 'מחשבת ישראל/מחברי זמננו/כתבי הרב קוק']]);
+        assert.ok(!(await s.all('SELECT path FROM categories', [])).some((r) => /extra/i.test(r.path)));
+        // The real file has an empty `<h2></h2>` above its chapters: kept as a TOC row (line indexes unchanged), labelled by
+        // its sub-headings in the drawer (tocColumns.buildTocTree), and left out of the paragraphs' breadcrumbs (toc_path).
+        const nodes = await s.all('SELECT id, parent_id, level, title, ref_key, start_line FROM toc_nodes WHERE book_id = 18 ORDER BY start_line', []);
+        assert.deepStrictEqual(nodes.map((r) => r.title), ['הקדמה', 'פתיחה', '', 'פרק א', 'פרק ב', 'פרק ג']);
+        const tree = require('../shared/tocColumns').buildTocTree(nodes);
+        assert.deepStrictEqual(tree.roots.map((n) => n.title), ['הקדמה', 'פתיחה', 'פרק א – פרק ג']);
+        assert.deepStrictEqual(require('../shared/tocColumns').nodeTrail(tree, nodes[4].id), ['פרק א – פרק ג', 'פרק ב']);
+        assert.strictEqual(nodes[2].title, '', 'the rows themselves are not changed');
+        const crumbs = await s.all('SELECT line_index, toc_path FROM paragraphs WHERE book_id = 18 AND line_index IN (4, 16, 30) ORDER BY line_index', []);
+        assert.deepStrictEqual(crumbs.map((r) => [r.line_index, r.toc_path]), [[4, 'הקדמה'], [16, 'פרק א'], [30, 'פרק ג']]);
+        const one = require('../shared/tocColumns').buildTocTree([{ id: 1, parent_id: null, level: 2, title: '\u200f ', start_line: 1 }]);
+        assert.deepStrictEqual(one.roots.map((n) => n.title), ['ללא כותרת'], 'an empty heading without sub-headings');
+      } finally {
+        s.close();
+      }
+    });
+
+    await check('extra books: the fetch script unpacks extraBooks/ from the repository tarball (OTZARIA_EXTRA_BOOKS=0 leaves it out); the workflow wires it', () => {
+      const sh = path.join(ROOT, 'scripts/ci/fetch-otzaria-source.sh');
+      const code = fs.readFileSync(sh, 'utf8').replace(/^#.*$/gm, '');
+      assert.ok(code.includes("'*/extraBooks/*'") && code.includes("'*/אוצריא/*'") && code.includes("'*/links/*'"), 'tarball patterns');
+      const wf = fs.readFileSync(path.join(ROOT, '.github/workflows/build-library.yml'), 'utf8');
+      assert.ok(/include_extra_books:\s*\n(\s+#.*\n)*\s+description: [^\n]+\n\s+type: boolean\n\s+default: true/.test(wf), 'include_extra_books input, default true');
+      assert.ok(wf.includes('OTZARIA_EXTRA_BOOKS: ${{ inputs.include_extra_books') && wf.includes('--extra-books="$EXTRA_BOOKS"'), 'fetch + build follow the input');
+      const tar = spawnSync('tar', ['--version'], { encoding: 'utf8' });
+      if (process.platform === 'win32' || tar.status !== 0 || !/GNU tar/.test(tar.stdout)) return; // the CI runner has GNU tar + bash
+      const repo = path.join(tmp, 'tarball', 'Sivan22-otzaria-library-abc123');
+      const put = (rel, text) => { fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true }); fs.writeFileSync(path.join(repo, rel), text); };
+      put('אוצריא/הלכה/א.txt', '<h1>א</h1>');
+      put('extraBooks/אוצריא/הלכה/ב.txt', '<h1>ב</h1>');
+      put('links/א_links.json', '[]');
+      put('sefariaToOtzaria/script.py', 'print(1)');
+      const tgz = path.join(tmp, 'repo.tgz');
+      const mk = spawnSync('tar', ['-czf', tgz, '-C', path.dirname(repo), path.basename(repo)], { encoding: 'utf8' });
+      assert.strictEqual(mk.status, 0, mk.stderr);
+      const fetch = (dest, on) => {
+        const p = spawnSync('bash', [sh, 'Sivan22/otzaria-library', dest], { encoding: 'utf8', env: { ...process.env, OTZARIA_TARBALL: tgz, OTZARIA_EXTRA_BOOKS: on } });
+        assert.strictEqual(p.status, 0, p.stderr + p.stdout);
+        const files = [];
+        const walk = (d, rel) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) (e.isDirectory() ? walk(path.join(d, e.name), rel.concat(e.name)) : files.push(rel.concat(e.name).join('/'))); };
+        walk(dest, []);
+        return { files: files.sort(), log: p.stdout };
+      };
+      const on = fetch(path.join(tmp, 'fetched-on'), '1');
+      assert.deepStrictEqual(on.files, ['extraBooks/אוצריא/הלכה/ב.txt', 'links/א_links.json', 'אוצריא/הלכה/א.txt']);
+      assert.ok(/extra books ready: .*extraBooks, 1 \.txt files/.test(on.log), on.log);
+      const off = fetch(path.join(tmp, 'fetched-off'), '0');
+      assert.deepStrictEqual(off.files, ['links/א_links.json', 'אוצריא/הלכה/א.txt']);
+      assert.ok(/extra books: left out \(OTZARIA_EXTRA_BOOKS=0\)/.test(off.log), off.log);
+    });
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+/**
  * Quoting commentary ("פרשנות מצטטת", shared/quotingCommentary.js): a commentary on ANOTHER passage that cites the one being
  * read is classified (explicit `quoting commentary` type, or app-side on the published library where it is typed plain
  * `commentary`), kept in its own group, ranked after every direct commentary and before the parallel works, never replaces
@@ -7931,7 +8125,8 @@ async function cloudLibraryTests() {
       // core alone: the spec'd corpora and primary commentators; every other commentator in extended
       const coreTitles = core.map((b) => b.title);
       for (const t of ['בראשית', 'במדבר', 'אונקלוס על בראשית', 'רש"י על בראשית', 'רמב"ן על בראשית', 'אבן עזרא על בראשית', 'משנה שבת', 'שבת', 'רש"י על שבת', 'תוספות על שבת']) assert.ok(coreTitles.includes(t), `core has ${t}`);
-      assert.deepStrictEqual(ext.map((b) => b.title).sort(), ['גור אריה על בראשית', 'דעת זקנים על בראשית', 'מלבים על בראשית', 'ספורנו על בראשית'].sort());
+      // + the sample's extra book (extraBooks/אוצריא: אורות התשובה): extra books are never foundational, always the extension.
+      assert.deepStrictEqual(ext.map((b) => b.title).sort(), ['גור אריה על בראשית', 'דעת זקנים על בראשית', 'מלבים על בראשית', 'ספורנו על בראשית', 'אורות התשובה'].sort());
     });
 
     await check('two-stage: core alone works; with extended attached, books / search / commentaries merge seamlessly (== the full library)', async () => {

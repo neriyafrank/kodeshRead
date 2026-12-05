@@ -543,6 +543,20 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > Back leaves the Reader. `app.json` `blockedPermissions`: SYSTEM_ALERT_WINDOW, VIBRATE, READ/WRITE_EXTERNAL_STORAGE. Self-tested (section 26),
 > `e2e:reader` (colon form, fast Enter, לא נמצא, error screen), `e2e:commentary` (פתח בספר -> Back).
 
+> **Extra books (`extraBooks`, no schema change):** Sivan22/otzaria-library keeps a second books tree `extraBooks/אוצריא/<category>/...`
+> next to `אוצריא/` (175 books, ~222 MB: פניני הלכה, ביאור שטיינזלץ on Bavli / Yerushalmi, משנת ארץ ישראל, Rav Kook / Amiel / Shagar,
+> שו"ת במראה הבזק / בני בנים, ...; not in Otzaria's `files_manifest.json`; their line-exact links are already in the main `links/`).
+> The tarball filter always unpacked it, but `build-db` only walked the first `אוצריא` folder, so it was dropped. Now
+> `scripts/ci/fetch-otzaria-source.sh` unpacks `*/extraBooks/*` explicitly (`OTZARIA_EXTRA_BOOKS=0` = out, `OTZARIA_TARBALL` = local
+> tarball for self-tests) and `build-db.js --extra-books=auto` (default; `none` / `<dir>`) merges it as an OVERLAY: same category paths
+> (no `extraBooks` level), books appended after the main books (main ids unchanged), a path the main tree holds is skipped (main wins),
+> scope filter applied (`shared/libraryScope.js` `isExtraBooksDir` / `findExtraBooksRoots` / `mergeExtraTrees`; `scopedFs` never walks
+> an extra-books folder; `findBooksRoot` never picks `extraBooks/אוצריא`); `extra books:` log line + meta `extra_books`. Workflow input
+> `include_extra_books` (default true). Extra books are never core (`selectCoreBooks`): they ship in `extended_library.db`. Empty headings
+> (`<h2></h2>`, e.g. אורות התשובה) are left out of `toc_path` (`indexer.crumbOf`) and labelled in the TOC drawer by their sub-headings
+> (`tocColumns.buildTocTree` `labelUntitled`: `פרק א – פרק ג`, else `ללא כותרת`; display only). Sample fixture: the real
+> `raw_library/sample/extraBooks/.../אורות התשובה.txt` (id 18, section מחשבה ומוסר). Self-tested (`extra books:`), `e2e:library` / `e2e:search`.
+
 ### Key Architectural Decision: Pre-Built Bundled SQLite Database
 - The entire library is **bundled inside the APK** (zero runtime file importing needed on the device).
 - A build-time Node.js ingestion script (`scripts/build-db.js`) runs on the developer's PC before building the app. It parses Otzaria folders, `.txt` files (with HTML heading tags), and commentary links into a single pre-indexed SQLite database (`assets/db/library.db`) with **SQLite FTS5**, book acronyms/aliases, and clean TOC reference keys.

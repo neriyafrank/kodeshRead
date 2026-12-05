@@ -480,7 +480,7 @@ function createBookParser(fallbackTitle) {
         const labels = (parent ? parent.labels : []).concat(refAlign.unitLabels(headingTitle));
         toc.push({ parentIdx: parent ? parent.tocIdx : null, level, title: headingTitle, refKey: extractRefKey(headingTitle), refPath: refAlign.refKeyOf(labels), startLine: lineIndex });
         stack.push({ level, tocIdx: toc.length - 1, title: headingTitle, labels });
-        const p = { lineIndex, tocPath: stack.map((x) => x.title).join(' > '), display: sanitizeDisplay(h[2]), clean: normalizeHebrew(h[2]), isHeading: level };
+        const p = { lineIndex, tocPath: crumbOf(stack), display: sanitizeDisplay(h[2]), clean: normalizeHebrew(h[2]), isHeading: level };
         // Text after a closing heading tag on the same line ("<h2>סימן א</h2>(א) יתגבר ..." in the Shulchan
         // Aruch): shown, searchable, and read back as the unit's first content (seif 1) when aligning.
         if (h[3] && h[3].trim()) {
@@ -497,7 +497,7 @@ function createBookParser(fallbackTitle) {
       if (!display) return null;
       return emit({
         lineIndex,
-        tocPath: stack.length ? stack.map((x) => x.title).join(' > ') : null,
+        tocPath: stack.length ? crumbOf(stack) || null : null,
         display,
         clean: normalizeHebrew(content),
         isHeading: 0,
@@ -567,6 +567,9 @@ function sortEntries(entries, localOrder) {
     return a.name.localeCompare(b.name, 'he');
   });
 }
+
+/** A paragraph's `toc_path` (`פרק א > פסוק ב`): the open headings' titles, empty headings (`<h2></h2>`) left out. */
+const crumbOf = (stack) => stack.map((x) => x.title).filter((t) => t && t.trim()).join(' > ');
 
 const stripBom = (s) => String(s).replace(/^﻿/, '');
 

@@ -27,6 +27,13 @@
  *                       folder is found below --source; `links/` is never walked as books); classical_full
  *                       also drops every `מחברי זמננו` (contemporary authors) folder. Used by the
  *                       cloud build (.github/workflows/build-library.yml).
+ *   --extra-books=<auto|none|dir>  Otzaria's extra books (`extraBooks/אוצריא/...` next to `אוצריא` in
+ *                       Sivan22/otzaria-library; also `extra books` / `extra_books`). `auto` (default) finds every
+ *                       extra-books folder (shared/libraryScope.js findExtraBooksRoots) and walks it as an OVERLAY of
+ *                       the books folder: same category paths, books appended after the main ones (existing ids
+ *                       unchanged), a relative path the main tree already holds is skipped. The scope filter applies
+ *                       to it too. Missing folder = nothing added. `none` = main books only. Logged as `extra books:`,
+ *                       counted in meta `extra_books`.
  *   --lean              strip the ingestion-only tables (book_units, import_queue) before VACUUM, as
  *                       --release does, but without writing the .gz (the cloud build zips and splits
  *                       the DB itself: scripts/cloud-release.js).
@@ -57,7 +64,7 @@ const MANIFEST_FORMAT = 1;
 // CLI
 // ---------------------------------------------------------------------------
 function parseArgs(argv) {
-  const args = { source: 'sample', out: path.join(ROOT, 'assets/db/library.db'), links: undefined, ifMissing: false, release: null, releaseUrl: null, scope: null, lean: false };
+  const args = { source: 'sample', out: path.join(ROOT, 'assets/db/library.db'), links: undefined, ifMissing: false, release: null, releaseUrl: null, scope: null, lean: false, extraBooks: 'auto' };
   for (const a of argv) {
     const m = /^--([^=]+)(?:=(.*))?$/.exec(a);
     if (!m) continue;
@@ -70,6 +77,7 @@ function parseArgs(argv) {
     else if (k === 'release-url') args.releaseUrl = v;
     else if (k === 'scope') args.scope = libraryScope.assertScope(v);
     else if (k === 'lean') args.lean = true;
+    else if (k === 'extra-books') args.extraBooks = v === 'auto' || v === 'none' || v === undefined ? v || 'auto' : path.resolve(v);
     else if (k === 'help') args.help = true;
     else throw new Error(`Unknown option --${k}`);
   }
@@ -118,6 +126,27 @@ function findLinksDir(sourceDir, booksDir) {
     level = next;
   }
   return null;
+}
+
+/** The extra-books roots this build merges (--extra-books): [] for `none`, the given folder, or the ones found below the source. */
+function findExtraRoots(args, booksDir) {
+  if (args.extraBooks === 'none') return [];
+  if (args.extraBooks !== 'auto') {
+    if (!fs.existsSync(args.extraBooks)) throw new Error(`--extra-books folder not found: ${args.extraBooks}`);
+    const inner = path.join(args.extraBooks, 'אוצריא');
+    return [fs.existsSync(inner) ? inner : args.extraBooks];
+  }
+  return libraryScope.findExtraBooksRoots(fs, path, args.sourceDir, booksDir);
+}
+
+function reportExtraBooks(args, roots, extra) {
+  if (args.extraBooks === 'none') return console.log('[build-db] extra books: skipped (--extra-books=none)');
+  if (!roots.length) return console.log('[build-db] extra books: no extra-books folder (main books only)');
+  const where = roots.map((r) => path.relative(args.sourceDir, r) || r).join(', ');
+  console.log(`[build-db] extra books: ${where} -> ${extra.books} book file(s) merged into the library tree (${extra.newDirs} new folder(s))`);
+  if (extra.duplicates.length) {
+    console.warn(`[build-db] WARNING: ${extra.duplicates.length} extra book(s) already in the main tree, kept the main copy: ${extra.duplicates.slice(0, 5).join(', ')}${extra.duplicates.length > 5 ? ', ...' : ''}`);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -288,16 +317,22 @@ async function main() {
   hash.update(fs.readFileSync(__filename));
   hash.update(JSON.stringify(overrides));
 
-  // Cloud builds: walk only the books folder, minus the folders the scope leaves out.
-  let fsa = nodeFs;
+  // Cloud builds: walk only the books folder, minus the folders the scope leaves out. Extra-books folders are
+  // never walked as categories of the main tree (scopedFs): they are merged in below as an overlay.
+  const fsa = libraryScope.scopedFs(nodeFs, args.scope || null);
   let booksDir = args.sourceDir;
   if (args.scope) {
     booksDir = libraryScope.findBooksRoot(fs, path, args.sourceDir);
-    fsa = libraryScope.scopedFs(nodeFs, args.scope);
     console.log(`[build-db] scope ${args.scope}: books folder ${path.relative(args.sourceDir, booksDir) || '.'}`);
   }
-  const tree = await indexer.scanBooks(fsa, booksDir);
-  if (args.scope) console.log(`[build-db] scope ${args.scope}: ${fsa.stats.excluded} folder(s) left out (${[...fsa.stats.excludedNames].slice(0, 8).join(', ') || 'none'}), ${tree.files.length} book file(s) kept`);
+  const mainTree = await indexer.scanBooks(fsa, booksDir);
+  if (args.scope) console.log(`[build-db] scope ${args.scope}: ${fsa.stats.excluded} folder(s) left out (${[...fsa.stats.excludedNames].slice(0, 8).join(', ') || 'none'}), ${mainTree.files.length} book file(s) kept`);
+  const extraRoots = findExtraRoots(args, booksDir);
+  const extraTrees = [];
+  for (const r of extraRoots) extraTrees.push(await indexer.scanBooks(fsa, r));
+  const tree = libraryScope.mergeExtraTrees(mainTree, extraTrees);
+  hash.update(`extra:${extraRoots.length ? tree.extra.books : 'none'}|`);
+  reportExtraBooks(args, extraRoots, tree.extra);
   const bookStats = await indexer.indexBooks(db, fsa, {
     files: tree.files,
     dirs: tree.dirs,
@@ -342,6 +377,7 @@ async function main() {
     paragraphs: counts.paragraphs,
     links: counts.links,
     toc_nodes: counts.tocNodes,
+    extra_books: tree.extra.books,
   });
   // book_units / import_queue only serve ingestion: the downloadable release ships without them.
   if (args.release || args.lean) raw.exec('DELETE FROM book_units; DELETE FROM import_queue;');
@@ -376,6 +412,7 @@ module.exports = {
   sanitizeDisplay: indexer.sanitizeDisplay,
   makeBookMatcher: indexer.makeBookMatcher,
   findLinksDir,
+  findExtraRoots,
   linkBookKey: indexer.linkBookKey,
   aliasKey,
   writerAdapter,

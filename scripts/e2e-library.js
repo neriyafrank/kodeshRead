@@ -873,7 +873,8 @@ try {
     const root0 = await box('library-column-0');
     assert.ok(root0.x + root0.width > 380, 'root column hugs the right edge');
     const rootNames = (await secRows.allInnerTexts()).map((t) => t.split('\n').find((x) => /[א-ת]/.test(x)));
-    assert.deepStrictEqual(rootNames, ['תנ"ך', 'משנה', 'תלמוד בבלי', 'הלכה'], 'canonical section order; empty sections hidden');
+    // מחשבה ומוסר: the sample's extra book (extraBooks/אוצריא/מחשבת ישראל/..., merged by build-db --extra-books).
+    assert.deepStrictEqual(rootNames, ['תנ"ך', 'משנה', 'תלמוד בבלי', 'הלכה', 'מחשבה ומוסר'], 'canonical section order; empty sections hidden');
     await sec('תנ"ך').click();
     await tid('library-column-1').waitFor();
     assert.strictEqual(await sec('תנ"ך').getAttribute('aria-selected'), 'true', 'active section highlighted');
@@ -944,13 +945,55 @@ try {
     await tid('library-filter').fill('שבת');
     await tid('library-results').waitFor();
     const hit = await page.locator('[data-testid="library-results"] [data-testid^="tree-book-"]').allInnerTexts();
-    assert.deepStrictEqual(hit.map((t) => t.split('\n')[0]), ['משנה שבת', 'שבת'], 'canonical order: the Mishnah, then the Bavli');
+    assert.deepStrictEqual(hit.slice(0, 2).map((t) => t.split('\n')[0]), ['משנה שבת', 'שבת'], 'canonical order: the Mishnah, then the Bavli');
     assert.ok(hit[1].includes('תלמוד בבלי'), 'result shows its section');
+    // A section whose NAME contains the query keeps its subtree: מח*שבת* ישראל (the sample's extra book) follows, in section order.
+    assert.deepStrictEqual(hit.slice(2).map((t) => t.split('\n')), [['אורות התשובה', 'מחשבה ומוסר › מחשבת ישראל › מחברי זמננו › כתבי הרב קוק']]);
     await tid('library-filter').fill('zzzz');
     await tid('library-filter-empty').waitFor();
     await tid('library-filter-clear').click();
     await page.waitForFunction(() => !document.querySelector('[data-testid="library-results"]'));
     step('live filter');
+
+    // --- Extra books (Otzaria's extraBooks/אוצריא, merged into the same categories by build-db --extra-books) ---------
+    await sec('מחשבה ומוסר', '[data-testid="library-column-0"]').click();
+    await sec('מחשבת ישראל', '[data-testid="library-column-1"]').click();
+    await sec('מחברי זמננו', '[data-testid="library-column-2"]').click();
+    await sec('כתבי הרב קוק', '[data-testid="library-column-3"]').click();
+    await tid('library-column-4').waitFor();
+    const kook = await page.locator('[data-testid="library-column-4"] [data-testid^="tree-book-"]').allInnerTexts();
+    assert.deepStrictEqual(kook.map((t) => t.split('\n')[0]), ['אורות התשובה'], 'the extra book sits in its Otzaria folder, no "extraBooks" level');
+    assert.ok(!(await tid('library-breadcrumb').innerText()).includes('extra'), 'breadcrumb without extraBooks');
+    await tid('library-crumb-root').click();
+    await page.waitForFunction(() => !document.querySelector('[data-testid="library-column-1"]'));
+    await tid('library-filter').fill('אורות');
+    await tid('library-results').waitFor();
+    const extraHits = await page.locator('[data-testid="library-results"] [data-testid^="tree-book-"]').allInnerTexts();
+    assert.deepStrictEqual(extraHits.map((t) => t.split('\n')), [['אורות התשובה', 'מחשבה ומוסר › מחשבת ישראל › מחברי זמננו › כתבי הרב קוק']]);
+    await page.locator('[data-testid="library-results"] [data-testid^="tree-book-"]').first().click();
+    await page.waitForURL(/\/reader/);
+    await tid('para-4').waitFor({ timeout: 30000 });
+    assert.ok((await tid('para-4').innerText()).startsWith('התעוררת דרישת התשובה'), 'the extra book reads from the library database');
+    await tid('toc-button').click();
+    await tid('toc-col-0').waitFor();
+    await page.waitForTimeout(450);
+    const extraToc = await page.locator('[data-testid="toc-col-0"] [data-testid^="toc-node-"]').allInnerTexts();
+    // The file's empty `<h2></h2>` above the chapters is labelled by its sub-headings (never a blank row).
+    assert.deepStrictEqual(extraToc.map((t) => t.replace(/[\u200e\u200f‹›]/g, '').trim()), ['הקדמה', 'פתיחה', 'פרק א – פרק ג']);
+    await page.locator('[data-testid="toc-col-0"] [data-testid^="toc-node-"]', { hasText: 'פרק א – פרק ג' }).click();
+    await tid('toc-col-1').waitFor();
+    await page.waitForTimeout(450);
+    assert.deepStrictEqual((await page.locator('[data-testid="toc-col-1"] [data-testid^="toc-node-"]').allInnerTexts()).map((t) => t.trim()), ['פרק א', 'פרק ב', 'פרק ג']);
+    await shot('extra-book-toc');
+    await page.locator('[data-testid="toc-col-1"] [data-testid^="toc-node-"]', { hasText: 'פרק ב' }).click();
+    await page.waitForFunction(() => !document.querySelector('[data-testid="toc-drawer"]') || document.querySelector('[data-testid="toc-drawer"]').getBoundingClientRect().right <= 1, null, { timeout: 5000 }).catch(() => undefined);
+    await tid('para-24').waitFor({ timeout: 10000 });
+    assert.ok((await tid('para-24').innerText()).includes('תשובה'), 'פרק ב opened');
+    await page.goBack();
+    await tid('library-filter').waitFor();
+    await tid('library-filter-clear').click().catch(() => tid('library-filter').fill(''));
+    await page.waitForFunction(() => !document.querySelector('[data-testid="library-results"]'));
+    step('extra books: אורות התשובה (extraBooks) in מחשבה ומוסר › ... › כתבי הרב קוק; filter -> reader; labelled TOC -> פרק ב');
 
     // --- מפרשים לפי ספר ------------------------------------------------------------------------------
     await tid('library-mode-comm').click();

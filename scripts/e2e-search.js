@@ -334,7 +334,8 @@ try {
     assert.strictEqual(await summary(), 'כל הספרייה', 'empty selection = the whole library');
     assert.strictEqual(await tid('scope-open-book').count(), 0, 'no open book -> no shortcuts');
     const secs = await page.locator('[data-testid^="scope-toggle-sec:"]').allInnerTexts();
-    assert.ok(/תנ"ך/.test(secs[0]) && /משנה/.test(secs[1]) && /תלמוד בבלי/.test(secs[2]) && /הלכה/.test(secs[3]) && secs.length === 4, `canonical sections: ${JSON.stringify(secs)}`);
+    // מחשבה ומוסר = the sample's extra book (extraBooks/אוצריא, merged into the library tree by build-db --extra-books).
+    assert.ok(/תנ"ך/.test(secs[0]) && /משנה/.test(secs[1]) && /תלמוד בבלי/.test(secs[2]) && /הלכה/.test(secs[3]) && /מחשבה ומוסר/.test(secs[4]) && secs.length === 5, `canonical sections: ${JSON.stringify(secs)}`);
     const tabs = await page.locator('[data-testid="scope-sheet"]').innerText();
     assert.ok(tabs.includes('ספרי בסיס') && tabs.includes('פרשנים לפי ספר'), tabs);
     await shot('2-scope-sheet');

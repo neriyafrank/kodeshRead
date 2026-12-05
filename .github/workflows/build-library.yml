@@ -33,6 +33,12 @@ on:
         # a Personal Use License 1.0 and must not be redistributed as a release. Keep shared/about.js in sync.
         options:
           - Sivan22/otzaria-library
+      include_extra_books:
+        # The repository's `extraBooks/אוצריא/...` tree (Peninei Halacha, Steinsaltz, Mishnat Eretz Israel, Rav Kook ...):
+        # merged into the same categories as the main אוצריא books (build-db.js --extra-books, after the main books).
+        description: Include Otzaria's extraBooks folder
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -93,14 +99,22 @@ jobs:
           node-version: 22 # node:sqlite (FTS5) needs >= 22.13
 
       - name: Fetch source (${{ inputs.source_repo }})
+        env:
+          OTZARIA_EXTRA_BOOKS: ${{ inputs.include_extra_books && '1' || '0' }}
         run: bash scripts/ci/fetch-otzaria-source.sh "${{ inputs.source_repo }}" "$WORK/src"
 
       - name: Index the library (core_library.db)
+        env:
+          EXTRA_BOOKS: ${{ inputs.include_extra_books && 'auto' || 'none' }}
         run: |
           set -euo pipefail
           # --links=auto: the checkout's links/ folder (next to אוצריא) -> the `links` table (commentary + targum
           # + quoting commentary rows only, validated against the indexed books; see the "links:" summary lines in this log).
-          node scripts/build-db.js --source="$WORK/src" --scope="$LIBRARY_SCOPE" --links=auto --lean --out="$WORK/full_library.db"
+          # --extra-books=auto: extraBooks/אוצריא is merged into the same categories, after the main books ("extra books:" line).
+          node scripts/build-db.js --source="$WORK/src" --scope="$LIBRARY_SCOPE" --links=auto --extra-books="$EXTRA_BOOKS" --lean --out="$WORK/full_library.db"
+          extra=$(DB="$WORK/full_library.db" node -e "const {DatabaseSync}=require('node:sqlite');const r=new DatabaseSync(process.env.DB).prepare(\"SELECT value FROM meta WHERE key = 'extra_books'\").get();console.log(r?r.value:0)" 2>/dev/null || echo 0)
+          echo "extra books indexed: ${extra}"
+          if [ "$EXTRA_BOOKS" = auto ] && [ "${extra:-0}" -lt 1 ]; then echo "::warning::no extra books were indexed (extraBooks folder missing from the source?)"; fi
           links=$(DB="$WORK/full_library.db" node -e "const {DatabaseSync}=require('node:sqlite');console.log(new DatabaseSync(process.env.DB).prepare('SELECT COUNT(*) AS n FROM links').get().n)" 2>/dev/null)
           echo "links rows: ${links}"
           if [ "${links:-0}" -lt 1 ]; then echo "::error::no line-exact links were ingested from links/"; exit 1; fi
@@ -276,6 +290,7 @@ jobs:
         env:
           SOURCE_REPO: ${{ inputs.source_repo }}
           JOB_STATUS: ${{ job.status }}
+          INCLUDE_EXTRA_BOOKS: ${{ inputs.include_extra_books }}
         run: |
           set -uo pipefail
           manifest="$WORK/library-manifest.json"
@@ -290,7 +305,7 @@ jobs:
               echo "Starter packs: \`${STARTER_TAG}\` · $(CAT="$WORK/starter/starter-catalog.json" node -p "const c=require(process.env.CAT);c.books.length+' book(s), '+Math.round(c.books.reduce((a,b)=>a+b.sizeBytes,0)/1024)+' KB'" 2>/dev/null || echo unreadable)"
               echo
             fi
-            echo "Release: \`${RELEASE_TAG}\` · source \`${SOURCE_REPO}\` · scope \`${LIBRARY_SCOPE}\`"
+            echo "Release: \`${RELEASE_TAG}\` · source \`${SOURCE_REPO}\` · scope \`${LIBRARY_SCOPE}\` · extraBooks \`${INCLUDE_EXTRA_BOOKS}\`"
             if [ -f "$manifest" ]; then
               echo
               echo '```json'

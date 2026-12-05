@@ -38,7 +38,33 @@ function buildTocTree(nodes) {
     }
   };
   walk(null, 1);
+  labelUntitled(sorted, children, byId);
   return { roots: children.get(null) || [], children, byId, depth };
+}
+
+/** Bidi marks / whitespace only: an empty heading (Otzaria has `<h2></h2>` lines, e.g. extraBooks' אורות התשובה). */
+const isBlankTitle = (t) => !String(t == null ? '' : t).replace(/[\s\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g, '');
+const UNTITLED = 'ללא כותרת';
+
+/**
+ * Gives an empty heading a readable TOC label instead of a blank row: the span of its sub-headings
+ * (`פרק א – פרק ג`, one child: its title) or `ללא כותרת`. Display only: a COPY replaces the node in the
+ * tree (the rows, start lines, ref keys and every line index stay as indexed). Innermost first, so an
+ * empty parent of an empty child reads the child's label.
+ */
+function labelUntitled(sorted, children, byId) {
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    const n = byId.get(sorted[i].id);
+    if (!isBlankTitle(n.title)) continue;
+    const kids = (children.get(n.id) || []).filter((k) => !isBlankTitle(k.title));
+    const title = !kids.length ? UNTITLED : kids.length === 1 ? kids[0].title : `${kids[0].title} – ${kids[kids.length - 1].title}`;
+    const copy = Object.assign({}, n, { title, untitled: true });
+    byId.set(n.id, copy);
+    const p = n.parent_id != null && children.has(n.parent_id) && (children.get(n.parent_id) || []).includes(n) ? n.parent_id : null;
+    const list = children.get(p) || [];
+    const at = list.indexOf(n);
+    if (at >= 0) list[at] = copy;
+  }
 }
 
 /** Whether a node has child headings. */
