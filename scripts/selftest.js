@@ -2411,7 +2411,7 @@ async function finalizeSessionTests() {
     // manifest: the permissions the service needs are declared once by the existing plugins (no new permission)
     const perms = require('../plugins/withStreamingDownload').PERMISSIONS;
     assert.deepStrictEqual(perms, ['android.permission.FOREGROUND_SERVICE', 'android.permission.FOREGROUND_SERVICE_DATA_SYNC', 'android.permission.POST_NOTIFICATIONS', 'android.permission.WAKE_LOCK']);
-    assert.strictEqual(JSON.parse(src('app.json')).expo.android.versionCode, 2, 'versionCode unchanged');
+    assert.strictEqual(JSON.parse(src('app.json')).expo.android.versionCode, 3, 'versionCode = release 3');
   });
 }
 
@@ -9896,7 +9896,7 @@ async function navHistoryTests() {
     assert.strictEqual(nb[1].style, 'dark', 'windowLightNavigationBar = dark buttons before JS runs (Light default)');
     assert.ok(expo.plugins.includes('expo-status-bar'));
     assert.ok(JSON.parse(src('package.json')).dependencies['expo-navigation-bar'], 'dependency');
-    assert.strictEqual(expo.android.versionCode, 2, 'versionCode unchanged');
+    assert.strictEqual(expo.android.versionCode, 3, 'versionCode = release 3');
     const layout = src('src/app/_layout.tsx');
     assert.ok(layout.includes("from 'expo-navigation-bar'") && layout.includes('<NavigationBar style={theme.navigationBar} />'), 'navigation buttons follow the theme');
     assert.ok(layout.includes('<StatusBar style={theme.statusBar} />'), 'status bar follows the theme');
@@ -10297,7 +10297,7 @@ async function libraryHandoffTests() {
       const utils = fs.readFileSync(path.join(ROOT, 'src/db/dbUtils.ts'), 'utf8');
       assert.ok(utils.includes('releaseConnection(releasable(db)') && utils.includes('exec: (sql) => db.execAsync(sql), close: () => db.closeAsync()'));
       const appJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'app.json'), 'utf8'));
-      assert.strictEqual(appJson.expo.android.versionCode, 2, 'versionCode unchanged');
+      assert.strictEqual(appJson.expo.android.versionCode, 3, 'versionCode = release 3');
     });
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
