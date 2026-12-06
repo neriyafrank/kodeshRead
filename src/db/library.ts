@@ -21,6 +21,7 @@ import { Platform } from 'react-native';
 
 import { describeError, installFile, recoverInterruptedSwap, swapMarkerOf } from '../../shared/coreFinalize';
 import { READ_ONLY_PRAGMAS } from '../../shared/dbPragmas';
+import { ensureLocalSchema } from '../../shared/bookPack';
 import { ensureSchema, readMeta, SCHEMA_VERSION, type WriterDb } from '../../shared/indexer';
 import type { QueryAdapter } from '../../shared/quickJump';
 import { safeSleep } from '../lib/safeSleep';
@@ -38,11 +39,14 @@ export const EXTENDED_DB = 'extended_library.db';
 /** Staging name of a downloaded extended DB before its atomic swap. */
 export const EXTENDED_TMP_DB = 'extended_library.db.tmp';
 /**
- * Cloud starter books (src/services/starterLibrary.ts): a small writable library with the exact
- * schema of the core DB, filled one book at a time from GitHub Releases. Exists only until the full
- * core library is installed (it is deleted then; settings, tabs and personal books live elsewhere).
+ * Books downloaded on demand (src/services/bookLibrary.ts, shared/bookPack.js): ONE writable library with the exact
+ * schema of the core DB that holds any book of the cloud library under its published id (core ids as built, extended
+ * ids + EXTENDED_ID_BASE), whether it arrived by a tap, a multi-select or "download all" by slices. The router asks it
+ * first (its `ids`). A full package installed later removes the local copies it covers.
  */
-export const STARTER_DB = 'starter_library.db';
+export const LOCAL_DB = 'local_library.db';
+/** The cloud starter database of earlier versions (replaced by LOCAL_DB; deleted on the first launch that finds it). */
+export const LEGACY_STARTER_DB = 'starter_library.db';
 /** Staging name for a downloaded core DB before the atomic swap. */
 export const CORE_TMP_DB = 'core_library.db.tmp';
 /** Documents/<dir>/<file>: the cloud download's parts + its persisted state (src/services/cloudLibrary.ts). */
@@ -326,7 +330,7 @@ async function openWebSeed(): Promise<{ db: SQLiteDatabase; info: CoreInfo } | n
  * CORE_TMP_DB (a download) or CORE_BUILD_DB (an on-device build, already sealed by
  * localIndexer.ts). Every sub-step is named (shared/coreFinalize.js):
  *   finalize:check_staged     the staged file exists
- *   finalize:close_db         `closeCore()` releases every outgoing connection (core, expansion, starter: drained,
+ *   finalize:close_db         `closeCore()` releases every outgoing connection (core, expansion, local: drained,
  *                             `mmap_size = 0`, WAL checkpoint, closed; shared/dbPragmas.js releaseForSwap), then a
  *                             short pause lets the native handles go
  *   finalize:remove_sidecars  the OLD library's -wal / -shm / -journal are deleted
@@ -402,43 +406,49 @@ export function installStagedExtended<T>(o: { closeExtended: () => Promise<void>
   return installStagedCore({ from: EXTENDED_TMP_DB, to: EXTENDED_DB, closeCore: o.closeExtended, reopenCore: o.reopenExtended, warn: o.warn });
 }
 
-// --- starter -------------------------------------------------------------------
+// --- local (books downloaded on demand) -----------------------------------------
 
 /**
- * Opens (creating on first launch) the cloud starter database: the same schema as core_library.db
- * (paragraphs_fts, ref_links, ...), empty until the user opens a starter book. Returns null when
- * the storage hands back a database of another kind (web preview only, see LibraryContext).
+ * Opens (creating on first launch) the on-demand library: the same schema as core_library.db (paragraphs_fts, ref_links,
+ * ...) plus `ondemand_books`, empty until the first book is downloaded. Returns null when the storage hands back a
+ * database of another kind (web preview only, see LibraryContext).
  */
-export async function openStarterDatabase(): Promise<SQLiteDatabase | null> {
+export async function openLocalDatabase(): Promise<SQLiteDatabase | null> {
   if (!isWeb) {
     const dir = sqliteDir();
     if (!dir.exists) dir.create({ intermediates: true, idempotent: true });
   }
-  const db = await openDatabaseAsync(STARTER_DB);
+  const db = await openDatabaseAsync(LOCAL_DB);
   if (!isWeb) await db.execAsync('PRAGMA journal_mode = WAL;');
   await db.execAsync('PRAGMA temp_store = MEMORY; PRAGMA foreign_keys = OFF;');
-  await ensureSchema(toWriter(db), { kind: 'starter' });
+  await ensureSchema(toWriter(db), { kind: 'local' });
+  await ensureLocalSchema(toWriter(db));
   const kind = (await readMeta(toAdapter(db)).catch(() => null))?.kind;
-  if (kind !== 'starter') {
-    console.warn(`starter library storage returned a "${kind}" database; starter books unavailable`);
+  if (kind !== 'local') {
+    console.warn(`local library storage returned a "${kind}" database; downloaded books unavailable`);
     await closeQuietly(db);
     return null;
   }
   return db;
 }
 
-/** Deletes the starter database (after the full library replaced it). Close its connection first. */
-export async function deleteStarterDatabase(): Promise<void> {
+/** Deletes the local library (every downloaded book). Close its connection first. */
+export async function deleteLocalDatabase(): Promise<void> {
   if (isWeb) {
-    await deleteDatabaseAsync(STARTER_DB).catch(() => undefined);
+    await deleteDatabaseAsync(LOCAL_DB).catch(() => undefined);
     return;
   }
-  removeDbFiles(STARTER_DB);
+  removeDbFiles(LOCAL_DB);
 }
 
-/** Is there a starter database on disk? (native only: the browser preview checks nothing) */
-export function starterDbExists(): boolean {
-  return !isWeb && dbFile(STARTER_DB).exists;
+/** Removes the starter database of earlier versions (its books are downloaded again on demand). Native only. */
+export function removeLegacyStarterDatabase(): void {
+  if (isWeb) return;
+  try {
+    removeDbFiles(LEGACY_STARTER_DB);
+  } catch (e) {
+    console.warn('legacy starter database could not be removed', e);
+  }
 }
 
 // --- user ----------------------------------------------------------------------

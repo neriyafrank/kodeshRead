@@ -1337,6 +1337,8 @@ async function main() {
   await cloudLibraryTests();
   // 27. Incremental (delta) library updates: stable ids, snapshot + deltas, apply == full package, fallback, tabs.
   await require('./selftest-delta').libraryDeltaTests({ check, ROOT });
+  // 28. On-demand books (books.pack Range downloads into the unified local library, router ownership).
+  await require('./selftest-ondemand').onDemandBooksTests({ check, ROOT, openWritable, openDb });
   await resumableIngestionTests();
   await refAlignTests();
   await commentaryLinksPhase1aTests();
@@ -1366,8 +1368,6 @@ async function main() {
   await searchProgressTests();
   // 15. Preset corpora: base-book hygiene on messy Otzaria folders, Simple == Advanced.
   await corporaTests();
-  // 14. Instant cloud starter: starter pack export / import round trip, idempotence, upgrade.
-  await starterPackTests();
   // 16. Canonical book roles + bidirectional parallel works (Turim / Shas / Parasha families).
   await parallelWorksTests();
   await copyFormatTests();
@@ -2876,419 +2876,6 @@ async function streamingDownloadTests() {
   });
 }
 
-/**
- * Instant cloud starter (section 14): scripts/export-starter-packs.js on the sample library (pack export,
- * gzip integrity, starter-catalog.json), the app's import code (shared/starterPacks.js importStarterPack)
- * into an empty starter database (Rashi `שורה N` ref_links, FTS5 search), idempotent re-import, id
- * collisions, atomic rollback, the starter -> full library transition and the workflow wiring.
- */
-async function starterPackTests() {
-  const sp = require('../shared/starterPacks');
-  const { exportStarterPacks } = require('./export-starter-packs');
-  const { gunzipSync } = require('fflate');
-  const SAMPLE_DB = path.join(ROOT, 'assets/db/library.db');
-  if (!fs.existsSync(SAMPLE_DB)) return;
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'starter-'));
-  const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
-  const newStarterDb = async (name) => {
-    const w = openWritable(path.join(tmp, name));
-    await indexer.ensureSchema(w.w, { kind: 'starter' });
-    const all = w.read.all;
-    w.read.all = async (sql, params) => plain(await all(sql, params)); // plain objects: deepStrictEqual compares prototypes
-    return w;
-  };
-  const count = async (r, sql, params) => Number(Object.values((await r.read.all(sql, params || []))[0])[0]);
-  const core = openDb(SAMPLE_DB);
-  const plain = (rows) => rows.map((r) => ({ ...r }));
-  const coreAll = async (sql, params) => plain(await core.all(sql, params));
-  const idOf = async (title) => (await coreAll('SELECT id FROM books WHERE title = ?', [title]))[0].id;
-  try {
-    const out = path.join(tmp, 'out');
-    const exp = await exportStarterPacks({ dbFile: SAMPLE_DB, outDir: out });
-
-    await check('starter export: curated books found in the sample, the rest skipped gracefully', () => {
-      assert.deepStrictEqual(exp.packs.map((p) => p.slug), ['genesis', 'numbers', 'bavli-shabbat', 'shulchan-aruch-orach-chaim'], 'canonical catalog order: תנ"ך (Torah order) before תלמוד בבלי');
-      for (const missing of ['exodus', 'psalms', 'bavli-berachot', 'kuzari']) assert.ok(exp.skipped.includes(missing), missing);
-      assert.strictEqual(exp.packs.length + exp.skipped.length, sp.STARTER_BOOKS.length);
-    });
-
-    await check('starter export: files, gzip integrity, SHA-256 and starter-catalog.json', () => {
-      const catalog = JSON.parse(fs.readFileSync(path.join(out, 'starter-catalog.json'), 'utf8'));
-      assert.deepStrictEqual(Object.keys(catalog).sort(), ['books', 'builtAt', 'formatVersion', 'version']);
-      assert.ok(catalog.version && catalog.builtAt);
-      assert.deepStrictEqual(catalog.books.map((b) => b.slug), ['genesis', 'numbers', 'bavli-shabbat', 'shulchan-aruch-orach-chaim']);
-      assert.deepStrictEqual(fs.readdirSync(out).sort(), ['starter-bavli-shabbat.json.gz', 'starter-catalog.json', 'starter-genesis.json.gz', 'starter-numbers.json.gz', 'starter-shulchan-aruch-orach-chaim.json.gz']);
-      for (const b of catalog.books) {
-        const bytes = fs.readFileSync(path.join(out, b.packFile));
-        assert.strictEqual(bytes.length, b.sizeBytes);
-        assert.strictEqual(sha(bytes), b.sha256);
-        assert.ok(bytes.length < 2 * 1024 * 1024, `${b.packFile} is compact (${bytes.length})`);
-        assert.strictEqual(bytes[0], 0x1f);
-        assert.strictEqual(bytes[1], 0x8b); // gzip magic
-        const pack = JSON.parse(Buffer.from(gunzipSync(new Uint8Array(bytes))).toString('utf8'));
-        assert.strictEqual(pack.slug, b.slug);
-        assert.strictEqual(pack.books.find((x) => x[0] === pack.baseBookId)[4], b.filePath);
-        for (const k of ['slug', 'title', 'category', 'author', 'packFile', 'sizeBytes', 'sha256', 'bundledCommentaries']) assert.ok(k in b, `catalog entry has ${k}`);
-      }
-      const byslug = Object.fromEntries(catalog.books.map((b) => [b.slug, b]));
-      assert.deepStrictEqual(byslug.genesis.bundledCommentaries.map((c) => c.name), ['רש"י', 'אונקלוס']);
-      assert.deepStrictEqual(byslug['bavli-shabbat'].bundledCommentaries.map((c) => c.name), ['רש"י', 'תוספות']);
-      assert.deepStrictEqual(byslug.numbers.bundledCommentaries, [], 'no Rashi / Onkelos of Numbers in the sample: nothing is bundled');
-      assert.deepStrictEqual([byslug.genesis.category, byslug['bavli-shabbat'].category], ['תנ"ך', 'תלמוד בבלי']);
-      // Deterministic: exporting again yields byte-identical packs (stable hashes between builds of one library).
-      return exportStarterPacks({ dbFile: SAMPLE_DB, outDir: path.join(tmp, 'out2') }).then((again) => {
-        assert.deepStrictEqual(again.packs.map((p) => p.sha256), exp.packs.map((p) => p.sha256));
-      });
-    });
-
-    await check('starter export: runs on Node built-ins alone (no node_modules) and zlib packs decode identically with fflate', () => {
-      const { spawnSync } = require('child_process');
-      const outCi = path.join(tmp, 'out-ci');
-      // Child process with every non-builtin bare require forbidden = the CI runner (no node_modules).
-      const guard = `const M=require('module');const o=M._resolveFilename;M._resolveFilename=function(r,...a){` +
-        `if(!r.startsWith('.')&&!r.startsWith('/')&&!M.builtinModules.includes(r.replace(/^node:/,'')))throw new Error('third-party require: '+r);` +
-        `return o.call(this,r,...a)};`;
-      const guardFile = path.join(tmp, 'no-third-party.js');
-      fs.writeFileSync(guardFile, guard);
-      const r = spawnSync(process.execPath, ['-r', guardFile, path.join(ROOT, 'scripts/export-starter-packs.js'), `--db=${SAMPLE_DB}`, `--out=${outCi}`, '--min=1'], { encoding: 'utf8' });
-      assert.strictEqual(r.status, 0, `export without node_modules failed:\n${r.stderr}${r.stdout}`);
-      assert.ok(!/Cannot find module|third-party require/.test(r.stderr));
-      const guarded = ['scripts/build-db.js', 'scripts/cloud-release.js', 'scripts/export-starter-packs.js'];
-      for (const f of guarded) {
-        const c = spawnSync(process.execPath, ['-r', guardFile, '-e', `require(${JSON.stringify(path.join(ROOT, f))})`], { encoding: 'utf8' });
-        assert.strictEqual(c.status, 0, `${f} needs a third-party module:\n${c.stderr}`);
-      }
-      assert.ok(!/require\(['"]zlib['"]\)/.test(fs.readFileSync(path.join(ROOT, 'shared/starterPacks.js'), 'utf8')), 'shared/starterPacks.js must stay free of zlib (Metro)');
-      // Packs written by Node's zlib are read back by the app's fflate path, and the app's fflate packs by zlib.
-      const zlib = require('zlib');
-      const fflate = require('fflate');
-      for (const f of fs.readdirSync(outCi).filter((n) => n.endsWith('.json.gz'))) {
-        const bytes = fs.readFileSync(path.join(outCi, f));
-        const viaFflate = Buffer.from(fflate.gunzipSync(new Uint8Array(bytes)));
-        assert.ok(viaFflate.equals(zlib.gunzipSync(bytes)), `${f}: zlib vs fflate`);
-        const pack = sp.decodePack(new Uint8Array(bytes)); // default (fflate) codec = the app
-        const appBytes = sp.packToBytes(pack);
-        assert.ok(Buffer.from(fflate.gunzipSync(appBytes)).equals(viaFflate), `${f}: app re-encode decodes to the same JSON`);
-        assert.ok(zlib.gunzipSync(Buffer.from(appBytes)).equals(viaFflate));
-      }
-    });
-
-    await check('starter catalog: validation rejects unsafe or malformed entries', () => {
-      const good = JSON.parse(fs.readFileSync(path.join(out, 'starter-catalog.json'), 'utf8'));
-      assert.strictEqual(sp.validateStarterCatalog(good).books.length, 4);
-      const mutate = (fn) => {
-        const c = JSON.parse(JSON.stringify(good));
-        fn(c);
-        return c;
-      };
-      assert.throws(() => sp.validateStarterCatalog(mutate((c) => (c.books[0].packFile = '../../evil.json.gz'))), /unsafe packFile/);
-      assert.throws(() => sp.validateStarterCatalog(mutate((c) => (c.books[0].packFile = 'https://evil/x.json.gz'))), /unsafe packFile/);
-      assert.throws(() => sp.validateStarterCatalog(mutate((c) => (c.books[0].sha256 = 'abc'))), /sha256/);
-      assert.throws(() => sp.validateStarterCatalog(mutate((c) => c.books.push({ ...c.books[0] }))), /duplicate slug/);
-      assert.throws(() => sp.validateStarterCatalog(mutate((c) => (c.formatVersion = 99))), /newer app/);
-      assert.throws(() => sp.validateStarterCatalog({}), /books is missing/);
-      assert.strictEqual(sp.packUrl('https://github.com/o/r/releases/download/starter-latest/starter-catalog.json?x=1', good.books[0]), 'https://github.com/o/r/releases/download/starter-latest/starter-genesis.json.gz');
-    });
-
-    await check('starter: pure-JS SHA-256 (Hermes has no WebCrypto) equals node crypto', async () => {
-      for (const n of [0, 1, 3, 55, 56, 57, 63, 64, 65, 119, 120, 1000, 70000]) {
-        const buf = crypto.randomBytes(n);
-        assert.strictEqual(sp.sha256Js(new Uint8Array(buf)), sha(buf), `${n} bytes`);
-      }
-      const real = fs.readFileSync(path.join(out, 'starter-genesis.json.gz'));
-      assert.strictEqual(await sp.sha256Hex(new Uint8Array(real)), sha(real));
-    });
-
-    await check('starter pack: tampered, truncated or foreign downloads are rejected before anything is written', async () => {
-      const entry = exp.catalog.books.find((b) => b.slug === 'genesis');
-      const real = new Uint8Array(fs.readFileSync(path.join(out, entry.packFile)));
-      await sp.verifyPackBytes(real, entry);
-      const flipped = real.slice();
-      flipped[Math.floor(flipped.length / 2)] ^= 0xff;
-      await assert.rejects(sp.verifyPackBytes(flipped, entry), /SHA-256/);
-      await assert.rejects(sp.verifyPackBytes(real.slice(0, real.length - 10), entry), /גודל/);
-      assert.throws(() => sp.decodePack(real.slice(0, 40)), /פגומה/);
-      assert.throws(() => sp.decodePack(new Uint8Array(Buffer.from('not gzip at all'))), /פגומה/);
-      assert.throws(() => sp.validatePack({ format: 'something-else' }), /not a kodeshRead starter pack/);
-    });
-
-    // --- round trip into an empty starter database ------------------------------------------------
-    const packOf = (slug) => sp.decodePack(new Uint8Array(fs.readFileSync(path.join(out, sp.packFileName(slug)))));
-    const s1 = await newStarterDb('starter1.db');
-    await check('starter DB: same schema as the core library (paragraphs_fts, ref_links, view, TOC)', async () => {
-      const names = (await s1.read.all("SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name")).map((r) => r.name);
-      const coreNames = (await coreAll("SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name", [])).map((r) => r.name);
-      for (const n of ['paragraphs_fts', 'paragraphs_fts_source', 'ref_links', 'toc_nodes', 'books', 'categories', 'paragraphs', 'meta', 'links']) assert.ok(names.includes(n), n);
-      assert.deepStrictEqual(names.filter((n) => coreNames.includes(n)).length, coreNames.filter((n) => names.includes(n)).length);
-      assert.strictEqual((await indexer.readMeta(s1.w)).kind, 'starter');
-      assert.strictEqual(await count(s1, 'SELECT COUNT(*) FROM books'), 0, 'empty until a book is opened');
-    });
-
-    await check('starter import: genesis + Rashi + Onkelos in one transaction; ids, text, TOC and ref_links match the source', async () => {
-      const res = await sp.importStarterPack(s1.w, packOf('genesis'));
-      assert.deepStrictEqual([res.added, res.skipped, res.title], [3, 0, 'בראשית']);
-      const base = await idOf('בראשית');
-      assert.strictEqual(res.bookId, base, 'ids are preserved (the full library of this release has the very same ids)');
-      const bookIds = [base, await idOf('רש"י על בראשית'), await idOf('אונקלוס על בראשית')];
-      for (const id of bookIds) {
-        const a = await coreAll('SELECT line_index, display_text, clean_text, is_heading, toc_path FROM paragraphs WHERE book_id = ? ORDER BY line_index', [id]);
-        const b = await s1.read.all('SELECT line_index, display_text, clean_text, is_heading, toc_path FROM paragraphs WHERE book_id = ? ORDER BY line_index', [id]);
-        assert.deepStrictEqual(b, a.map((r) => ({ ...r })), `paragraphs of book ${id}`);
-        const ta = await coreAll('SELECT level, title, ref_key, start_line FROM toc_nodes WHERE book_id = ? ORDER BY id', [id]);
-        const tb = await s1.read.all('SELECT level, title, ref_key, start_line FROM toc_nodes WHERE book_id = ? ORDER BY id', [id]);
-        assert.deepStrictEqual(tb, ta.map((r) => ({ ...r })), `TOC of book ${id}`);
-        const [src] = await coreAll('SELECT title, aliases, file_path, total_lines FROM books WHERE id = ?', [id]);
-        assert.deepStrictEqual((await s1.read.all('SELECT title, aliases, file_path, total_lines FROM books WHERE id = ?', [id]))[0], { ...src });
-      }
-      const rl = 'base_book_id, base_start, base_end, comm_book_id, comm_start, comm_end, ref_key, link_type';
-      const rows = (r, extra) => r.all(`SELECT ${rl} FROM ref_links WHERE base_book_id = ? AND comm_book_id IN (?, ?) ORDER BY comm_book_id, base_start, comm_start`, [base, bookIds[1], bookIds[2]]).then((x) => x.map((y) => ({ ...y })));
-      assert.deepStrictEqual(await rows(s1.read), await rows({ all: (q, p) => coreAll(q, p) }));
-      assert.ok(res.refLinks > 0);
-      // TOC parent links point at nodes of the same book.
-      assert.strictEqual(await count(s1, 'SELECT COUNT(*) FROM toc_nodes t JOIN toc_nodes p ON p.id = t.parent_id WHERE p.book_id <> t.book_id'), 0);
-      assert.strictEqual(await count(s1, 'SELECT COUNT(*) FROM toc_nodes WHERE parent_id IS NOT NULL AND parent_id NOT IN (SELECT id FROM toc_nodes)'), 0);
-      assert.strictEqual(JSON.parse((await s1.read.all("SELECT value FROM meta WHERE key = 'starter_loaded'"))[0].value).genesis.dbVersion, exp.catalog.version);
-    });
-
-    await check('starter import: Quick Jump, reader window, FTS5 search and the commentary drawer work like the full library', async () => {
-      const router = sources.createRouter([{ name: 'starter', adapter: s1.read, idBase: 0 }]);
-      const index = await loadBookIndex(router);
-      const jump = async (r, i) => (await resolveReference(r, i, 'בראשית ב'))[0];
-      const [js, jc] = [await jump(router, index), await jump(core, await loadBookIndex(core))];
-      assert.ok(js.complete && js.bookTitle === 'בראשית', JSON.stringify(js));
-      assert.deepStrictEqual([js.bookId, js.targetLine, js.path], [jc.bookId, jc.targetLine, jc.path], 'Quick Jump resolves to the same line as the full library');
-      const base = await idOf('בראשית');
-      const win = await reader.fetchRange(router, base, 1, 12);
-      assert.ok(win.length >= 10 && win.every((r) => r.book_id === base || r.book_id === undefined || true));
-      const hit = await search.searchParagraphs(router, 'בראשית ברא', { limit: 5, fts: true });
-      assert.ok(hit.rows.length >= 1 && hit.rows.every((r) => r.book_id != null), 'FTS5 over the starter database finds the verse');
-      const ftsHits = await s1.read.all('SELECT rowid FROM paragraphs_fts WHERE paragraphs_fts MATCH ? LIMIT 3', ['"ברא אלהימ"']);
-      assert.ok(ftsHits.length >= 1);
-      const groups = commentary.groupLinkedEntries(await commentary.fetchLinkedEntries(router, base, 3));
-      const names = groups.map((g) => g.name);
-      assert.ok(names.includes('רש"י') && names.includes('אונקלוס'), names.join(','));
-      assert.ok(!names.includes('רמב"ן'), 'only the bundled commentaries are there');
-      const rashi = groups.find((g) => g.name === 'רש"י');
-      const ref = commentary.groupLinkedEntries(await commentary.fetchLinkedEntries(core, base, 3)).find((g) => g.name === 'רש"י');
-      // The full sample library also has exact `links` rows for רש"י at this verse: they win over its chapter-level block.
-      // The starter pack ships ref_links only: the same chapter-level block, labelled as coarse, containing those lines.
-      assert.ok(ref.block === null && ref.entries.length >= 1 && ref.entries.every((e) => e.direct), 'full library: exact links');
-      assert.deepStrictEqual(rashi.block && [rashi.block.coarse, rashi.block.scope], [true, 'ברמת הפרק']);
-      const starterTexts = rashi.entries.map((e) => e.display_text);
-      for (const e of ref.entries) assert.ok(starterTexts.includes(e.display_text), 'the exact lines are inside the starter block');
-      // The search scope picker / library catalog builds over the starter source (commentaries nested under their base).
-      const cat = libraryCatalogOf(await sources.loadCatalog(router));
-      assert.deepStrictEqual(cat.commentariesOf(base).map((c) => c.name).sort(), ['אונקלוס', 'רש"י']);
-    });
-
-    await check('starter import: Bavli רש"י שורה N <-> Gemara paragraph links are exact, both directions (and Tosafot)', async () => {
-      const res = await sp.importStarterPack(s1.w, packOf('bavli-shabbat'));
-      assert.deepStrictEqual([res.added, res.skipped], [3, 0]);
-      const router = sources.createRouter([{ name: 'starter', adapter: s1.read, idBase: 0 }]);
-      const shabbat = await idOf('שבת');
-      assert.strictEqual(res.bookId, shabbat);
-      const [fromStarter, fromCore] = [router, core].map((r) => commentary.fetchLinkedEntries(r, shabbat, 3));
-      const [a, b] = [commentary.groupLinkedEntries(await fromStarter), commentary.groupLinkedEntries(await fromCore)];
-      // רש"י (paragraph-exact ref_links) is identical; תוספות (amud-level ref_links) shows its exact `links` row in the
-      // full sample library and its coarse amud block in the starter pack (which ships no link files).
-      assert.deepStrictEqual([a[0].name, a[0].entries.length, a[0].block], [b[0].name, b[0].entries.length, b[0].block]);
-      assert.deepStrictEqual(a.map((g) => g.name), ['רש"י', 'תוספות']);
-      assert.deepStrictEqual(b.map((g) => g.name), ['רש"י', 'תוספות']);
-      assert.deepStrictEqual([a[1].block.coarse, a[1].block.scope, b[1].block], [true, 'ברמת העמוד', null]);
-      assert.deepStrictEqual(a[0].block, { refKey: 'דף ב|עמוד א|שורה א', start: 3, end: 5 });
-      assert.ok(a[0].entries.every((e) => e.toc_path === 'דף ב. > שורה א'));
-      const rashi = a[0].bookId;
-      const back = commentary.groupLinkedEntries(await commentary.fetchLinkedEntries(router, rashi, a[0].entries[0].line));
-      assert.deepStrictEqual(back.map((g) => [g.bookTitle, g.entries[0].line]), [['שבת', 3]]);
-      // Every ref_link row of the three Bavli books is identical to the source.
-      const q = 'SELECT base_start, base_end, comm_book_id, comm_start, comm_end, ref_key FROM ref_links WHERE base_book_id = ? ORDER BY comm_book_id, base_start, comm_start';
-      assert.deepStrictEqual(await s1.read.all(q, [shabbat]), (await coreAll(q, [shabbat])).map((r) => ({ ...r })));
-    });
-
-    await check('starter import: opening an already loaded book is a no-op (no duplicate rows, FTS or ref_links)', async () => {
-      const snapshot = async () => ({
-        books: await count(s1, 'SELECT COUNT(*) FROM books'),
-        paragraphs: await count(s1, 'SELECT COUNT(*) FROM paragraphs'),
-        toc: await count(s1, 'SELECT COUNT(*) FROM toc_nodes'),
-        refs: await count(s1, 'SELECT COUNT(*) FROM ref_links'),
-        cats: await count(s1, 'SELECT COUNT(*) FROM categories'),
-        fts: await count(s1, 'SELECT COUNT(*) FROM paragraphs_fts_docsize'),
-        maxPara: await count(s1, 'SELECT MAX(id) FROM paragraphs'),
-      });
-      const before = await snapshot();
-      for (const slug of ['genesis', 'bavli-shabbat']) {
-        const again = await sp.importStarterPack(s1.w, packOf(slug));
-        assert.deepStrictEqual([again.added, again.skipped, again.paragraphs, again.refLinks], [0, 3, 0, 0], slug);
-      }
-      assert.deepStrictEqual(await snapshot(), before);
-      assert.strictEqual(before.fts, before.paragraphs, 'one FTS row per paragraph');
-      assert.strictEqual(await count(s1, 'SELECT COUNT(*) FROM (SELECT file_path FROM books GROUP BY file_path HAVING COUNT(*) > 1)'), 0);
-      const six = (await coreAll("SELECT file_path FROM books WHERE title IN ('בראשית', 'רש\"י על בראשית', 'אונקלוס על בראשית', 'שבת', 'רש\"י על שבת', 'תוספות על שבת')", [])).map((r) => r.file_path);
-      assert.strictEqual(six.length, 6);
-      assert.deepStrictEqual([...(await loadedPathsOf(s1))].sort(), six.sort());
-    });
-
-    await check('starter import: a second pack of the same folders reuses categories (no duplicate paths)', async () => {
-      await sp.importStarterPack(s1.w, packOf('numbers'));
-      assert.strictEqual(await count(s1, 'SELECT COUNT(*) FROM (SELECT path FROM categories GROUP BY path HAVING COUNT(*) > 1)'), 0);
-      assert.strictEqual(await count(s1, 'SELECT COUNT(*) FROM books'), 7);
-      const orphan = await count(s1, 'SELECT COUNT(*) FROM books WHERE category_id IS NOT NULL AND category_id NOT IN (SELECT id FROM categories)');
-      assert.strictEqual(orphan, 0);
-    });
-
-    await check('starter import: ids that collide with another release are remapped cleanly (text, TOC, ref_links, FTS follow)', async () => {
-      const s2 = await newStarterDb('starter2.db');
-      // A different release already used book id 1, category id 1, TOC / paragraph ids 1..N for other books.
-      s2.raw.exec(`INSERT INTO categories (id, parent_id, name, path) VALUES (1, NULL, 'אחר', 'אחר');
-        INSERT INTO books (id, category_id, title, aliases, file_path, total_lines) VALUES (1, 1, 'ספר אחר', '', 'אחר/ספר אחר.txt', 3), (4, 1, 'ספר שני', '', 'אחר/ספר שני.txt', 1);
-        INSERT INTO paragraphs (id, book_id, line_index, toc_path, display_text, clean_text, is_heading) VALUES (1, 1, 1, '', 'א', 'א', 0), (2, 1, 2, '', 'ב', 'ב', 0), (3, 1, 3, '', 'ג', 'ג', 0), (4000, 4, 1, '', 'ד', 'ד', 0);
-        INSERT INTO toc_nodes (id, book_id, parent_id, level, title, ref_key, start_line) VALUES (1, 1, NULL, 1, 'פרק', 'א', 1);`);
-      const res = await sp.importStarterPack(s2.w, packOf('genesis'));
-      const base = await idOf('בראשית');
-      assert.notStrictEqual(res.bookId, 1);
-      assert.strictEqual(res.title, 'בראשית');
-      assert.strictEqual(res.idMap[base], res.bookId);
-      const src = await coreAll('SELECT line_index, display_text FROM paragraphs WHERE book_id = ? ORDER BY line_index', [base]);
-      const got = await s2.read.all('SELECT line_index, display_text FROM paragraphs WHERE book_id = ? ORDER BY line_index', [res.bookId]);
-      assert.deepStrictEqual(got, src.map((r) => ({ ...r })));
-      // The other release's rows are untouched.
-      assert.strictEqual(await count(s2, "SELECT COUNT(*) FROM paragraphs WHERE book_id IN (1, 4) AND display_text IN ('א','ב','ג','ד')"), 4);
-      assert.strictEqual(await count(s2, 'SELECT COUNT(*) FROM toc_nodes WHERE book_id = 1'), 1);
-      assert.strictEqual(await count(s2, 'SELECT COUNT(*) FROM toc_nodes t LEFT JOIN toc_nodes p ON p.id = t.parent_id WHERE t.parent_id IS NOT NULL AND (p.id IS NULL OR p.book_id <> t.book_id)'), 0);
-      // FTS rowids are the shifted paragraph ids: search resolves to the right book.
-      const router = sources.createRouter([{ name: 'starter', adapter: s2.read, idBase: 0 }]);
-      const hit = await search.searchParagraphs(router, 'בראשית ברא', { limit: 5, fts: true });
-      const mine = new Set(Object.values(res.idMap));
-      assert.ok(hit.rows.length && hit.rows.every((r) => mine.has(r.book_id)) && hit.rows.some((r) => r.book_id === res.bookId), JSON.stringify(hit.rows.map((r) => r.book_id)));
-      // The commentary drawer follows the remapped ids.
-      const groups = commentary.groupLinkedEntries(await commentary.fetchLinkedEntries(router, res.bookId, 3));
-      assert.deepStrictEqual(groups.map((g) => g.name).sort(), ['אונקלוס', 'רש"י']);
-      assert.ok(groups.every((g) => mine.has(g.bookId) && g.bookId !== 1 && g.bookId !== 4));
-      assert.strictEqual(await count(s2, 'SELECT COUNT(*) FROM ref_links WHERE base_book_id <> ?', [res.bookId]), 0);
-      s2.raw.close();
-    });
-
-    await check('starter import: a failing pack rolls back completely (nothing half-written)', async () => {
-      const s3 = await newStarterDb('starter3.db');
-      const bad = packOf('genesis');
-      bad.paragraphs[bad.paragraphs.length - 1][4] = null; // display_text NOT NULL
-      await assert.rejects(sp.importStarterPack(s3.w, bad));
-      for (const t of ['books', 'paragraphs', 'toc_nodes', 'ref_links', 'categories', 'paragraphs_fts_docsize']) assert.strictEqual(await count(s3, `SELECT COUNT(*) FROM ${t}`), 0, t);
-      assert.strictEqual((await s3.read.all("SELECT 1 FROM meta WHERE key = 'starter_loaded'")).length, 0);
-      // ... and the same database then imports the good pack fine.
-      const ok = await sp.importStarterPack(s3.w, packOf('genesis'));
-      assert.strictEqual(ok.added, 3);
-      s3.raw.close();
-    });
-
-    await check('starter import: one transaction is fast (genesis + commentaries, 1.6k paragraphs)', async () => {
-      const s4 = await newStarterDb('starter4.db');
-      const t = process.hrtime.bigint();
-      await sp.importStarterPack(s4.w, packOf('genesis'));
-      const ms = Number(process.hrtime.bigint() - t) / 1e6;
-      console.log(`  starter import of genesis: ${ms.toFixed(0)}ms`);
-      assert.ok(ms < 1500, `${ms}ms`);
-      s4.raw.close();
-    });
-
-    await check('starter -> full library: same release keeps every id (tabs survive), router drops the starter source', async () => {
-      const starterRouter = sources.createRouter([{ name: 'starter', adapter: s1.read, idBase: 0 }]);
-      const fullRouter = sources.createRouter([{ name: 'core', adapter: core, idBase: 0 }, { name: 'user', adapter: s1.read, idBase: sources.USER_ID_BASE, categoryRoot: sources.USER_ROOT_NAME }]);
-      const a = await loadBookIndex(starterRouter);
-      const b = await loadBookIndex(fullRouter);
-      for (const [id, book] of a.books) {
-        assert.strictEqual(b.books.get(id)?.title, book.title, `book ${id} keeps its id and title`);
-        assert.strictEqual(b.books.get(id)?.categoryPath, book.categoryPath);
-      }
-      // The reader of a starter book works unchanged on the full library: same window, same drawer.
-      const shabbat = await idOf('שבת');
-      assert.deepStrictEqual((await reader.fetchRange(starterRouter, shabbat, 1, 20)).map((r) => r.display_text), (await reader.fetchRange(fullRouter, shabbat, 1, 20)).map((r) => r.display_text));
-    });
-
-    await check('starter -> full library: LibraryContext swaps the source, deletes the starter DB, keeps tabs / user data', () => {
-      const ctx = fs.readFileSync(path.join(ROOT, 'src/db/LibraryContext.tsx'), 'utf8');
-      const lib = fs.readFileSync(path.join(ROOT, 'src/db/library.ts'), 'utf8');
-      assert.ok(/else if \(starter\) sources\.push\(\{ name: 'starter'/.test(ctx), 'the starter is a router source only while there is no core');
-      assert.ok(/starter: core \? null : starter/.test(ctx));
-      const from = ctx.indexOf('installCore: (from?: string) =>', ctx.indexOf('const controller'));
-      const install = ctx.slice(from, ctx.indexOf('removeCore: () =>', from));
-      assert.ok(install.indexOf('installStagedCore') < install.indexOf("if (lib.starter) await dropStarter(released.has('starter'))"), 'the starter DB is deleted only after the swap succeeded (and only once its connection was closed)');
-      assert.ok(/async function dropStarter\(released: boolean\)[\s\S]{0,400}deleteStarterDatabase\(\)/.test(ctx));
-      assert.ok(/reconcileTabState\(prev, lib\.bookIndex\)/.test(ctx) && install.includes('buildLibrary(core, lib.user, null,'));
-      assert.ok(!/removeDbFiles\(USER_DB|deleteUserDatabase/.test(ctx + lib), 'user_library.db is never touched by the upgrade');
-      assert.ok(/export const STARTER_DB = 'starter_library.db'/.test(lib));
-      assert.ok(ctx.includes('removeCore') && ctx.includes('lib.starter ?? (await openStarterDatabase()'), 'removing the core goes back to starter mode');
-      assert.ok(ctx.includes('if (!core) starter = await openStarterDatabase()') && ctx.includes('else if (starterDbExists()) await deleteStarterDatabase()'), 'a stale starter DB next to a core library is removed on launch');
-      // Tabs / settings / bookmarks live in AsyncStorage (zustand persist), personal books in user_library.db: neither is in the starter DB.
-      const tabs = fs.readFileSync(path.join(ROOT, 'src/state/tabsStore.ts'), 'utf8');
-      assert.ok(tabs.includes('AsyncStorage') && !tabs.includes('starter'));
-    });
-
-    await check('starter UI: Library screen shows the catalog, cloud / offline badges, loading text and the upgrade banner', () => {
-      const ui = fs.readFileSync(path.join(ROOT, 'src/components/library/StarterBooks.tsx'), 'utf8');
-      const home = fs.readFileSync(path.join(ROOT, 'src/app/index.tsx'), 'utf8');
-      assert.ok(ui.includes('ספריית התחלה מהענן · להורדת הספרייה המלאה לאופליין ולחיפוש מלא') && ui.includes('testID="starter-upgrade-banner"'));
-      assert.ok(ui.includes("nav.open('/library-manager')"), 'the banner leads to the manager with the cloud library card');
-      assert.ok(ui.includes('טוען את ${t} מהענן…') && ui.includes('☁ · ${formatBytes(b.sizeBytes)}') && ui.includes('✓ זמין לא מקוון'));
-      assert.ok(/const starterMode = layout\.starter/.test(home) && home.includes('homeLayout(') && home.includes('<StarterBooks'));
-      const svc = fs.readFileSync(path.join(ROOT, 'src/services/starterLibrary.ts'), 'utf8');
-      assert.ok(svc.includes('starter-latest/starter-catalog.json') && svc.includes('CACHE_KEY') && svc.includes('verifyPackBytes') && svc.includes('importStarterPack'));
-      assert.ok(svc.includes('FROM books WHERE file_path = ? AND is_complete = 1'), 'an already loaded book opens without a download');
-    });
-
-    await check('starter selection: every curated book resolves in the real Otzaria folder map, Rashi / Onkelos / Tosafot bundled, canonical order', () => {
-      const lines = fs.readFileSync(path.join(ROOT, 'otzaria_index_only.txt'), 'utf8').split('\n').map((l) => l.trim().replace(/^\.\//, '')).filter((l) => l.endsWith('.txt'));
-      const cats = new Map();
-      const books = [];
-      for (const l of lines) {
-        const parts = l.split('/');
-        const file = parts.pop();
-        const p = parts.join('/');
-        if (!cats.has(p)) cats.set(p, { id: cats.size + 1, parent_id: null, name: parts[parts.length - 1] || '', path: p });
-        books.push({ id: books.length + 1, category_id: cats.get(p).id, title: file.replace(/\.txt$/, '').replace(/^[‏]+/, ''), aliases: '', total_lines: 1 });
-      }
-      const sel = sp.selectStarterBooks({ categories: [...cats.values()], books });
-      const bySlug = Object.fromEntries(sel.map((x) => [x.spec.slug, x]));
-      assert.deepStrictEqual(sp.STARTER_BOOKS.map((b) => b.slug).filter((s) => !bySlug[s]), [], 'every curated book exists in the full library');
-      for (const s of ['genesis', 'exodus', 'leviticus', 'numbers', 'deuteronomy']) assert.deepStrictEqual(bySlug[s].commentaries.map((c) => c.key), ['רשי', 'אונקלוס'], s);
-      assert.deepStrictEqual(bySlug.psalms.commentaries.map((c) => c.key), ['רשי']);
-      for (const s of ['bavli-berachot', 'bavli-shabbat']) assert.deepStrictEqual(bySlug[s].commentaries.map((c) => c.key), ['רשי', 'תוספות'], s);
-      assert.ok(/ברכות/.test(bySlug['bavli-berachot'].commentaries[0].title) && /תלמוד בבלי/.test(bySlug['bavli-berachot'].categoryPath));
-      assert.ok(/^משנה\//.test(bySlug['mishna-berachot'].categoryPath) && !/תלמוד/.test(bySlug['mishna-berachot'].categoryPath), 'משנה ברכות is not the Bavli tractate');
-      assert.ok(/הלכה\/שולחן ערוך/.test(bySlug['shulchan-aruch-orach-chaim'].categoryPath));
-      const order = sel.map((x) => x.spec.slug);
-      assert.deepStrictEqual(order.slice(0, 6), ['genesis', 'exodus', 'leviticus', 'numbers', 'deuteronomy', 'psalms'], 'Torah order, then Ketuvim');
-      assert.ok(order.indexOf('mishna-avot') > order.indexOf('psalms') && order.indexOf('bavli-berachot') < order.indexOf('bavli-shabbat') && order.indexOf('bavli-shabbat') < order.indexOf('shulchan-aruch-orach-chaim'));
-    });
-
-    await check('workflow: starter packs are exported before the DB is deleted and published to their own release', () => {
-      const text = fs.readFileSync(path.join(ROOT, '.github/workflows/build-library.yml'), 'utf8');
-      const at = (needle) => {
-        const i = text.indexOf(needle);
-        assert.ok(i >= 0, `workflow lacks: ${needle}`);
-        return i;
-      };
-      const order = ['cloud-release.js validate', 'export-starter-packs.js --db="$WORK/full_library.db"', 'split-library.js" --db=full_library.db', 'zip -9', 'gh release upload "$RELEASE_TAG" library-manifest.json', 'name: Publish starter packs'].map(at);
-      assert.deepStrictEqual(order, [...order].sort((x, y) => x - y));
-      assert.ok(text.includes('STARTER_TAG: starter-latest') && text.includes('starter-catalog.json'));
-      const pub = text.slice(at('name: Publish starter packs'), at('name: Summary'));
-      assert.ok(!pub.includes('RELEASE_TAG') && !pub.includes('core_library.db.zip.part') && !pub.includes('extended_library'), 'never touches the library-latest assets');
-      assert.ok(pub.indexOf('gh release delete-asset "$STARTER_TAG" starter-catalog.json') < pub.indexOf('gh release upload "$STARTER_TAG" "$f"') && pub.lastIndexOf('starter-catalog.json') > pub.lastIndexOf('gh release upload "$STARTER_TAG" "$f"'), 'catalog hidden first, published last');
-      const lib = text.slice(at('name: Publish release ${{ env.RELEASE_TAG }}'), at('name: Publish starter packs'));
-      assert.ok(!lib.includes('starter'), 'the library-latest cleanup never mentions the starter packs');
-    });
-  } finally {
-    core.close();
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
-
-  async function loadedPathsOf(w) {
-    return sp.loadedFilePaths(w.read);
-  }
-  function libraryCatalogOf(data) {
-    return require('../shared/libraryCatalog').buildLibraryCatalog(data);
-  }
-}
 /**
  * Preset corpora (section 15): shared/corpora.js picks ONLY base books for תנ"ך / משנה / בבלי / ירושלמי / משנה תורה /
  * שולחן ערוך, whatever the (messy) Otzaria folder hierarchy, and Simple Search and Advanced Search resolve identical
@@ -7677,12 +7264,12 @@ async function cloudLibraryTests() {
       for (const id of ['cloud-download-expand', 'cloud-download-update-', 'cloud-download-${plan}', 'cloud-size-core', 'cloud-size-extended', 'הרחב לספרייה מלאה', 'הורד ספרייה מלאה', 'libraryAction', 'libraryState']) assert.ok(card.includes(id), id);
       for (const gone of ['EDITION', 'מותקן כעת', 'ספרייה בסיסית', 'מעבר בין מהדורות']) assert.ok(!card.includes(gone), `card has no ${gone}`);
       assert.ok(releases.STAGE_TITLES.core === 'ספריית יסוד' && releases.STAGE_TITLES.extended === 'הרחבה לספרייה מלאה');
-      for (const f of ['src/components/library/StarterBooks.tsx', 'src/app/index.tsx', 'src/services/cloudLibrary.ts', 'src/services/libraryActions.ts']) {
+      for (const f of ['src/app/index.tsx', 'src/services/cloudLibrary.ts', 'src/services/libraryActions.ts']) {
         const text = fs.readFileSync(path.join(ROOT, f), 'utf8');
         assert.ok(!/library-classic-latest|cloudClassicManifestUrl|shared\/editions|בסיסית/.test(text), `${f} has no classic-tier leftovers`);
       }
     });
-    await check('library release: the workflow builds the library once, splits it into core + extended and publishes both (starter + audit from the full build)', () => {
+    await check('library release: the workflow builds the library once, splits it into core + extended and publishes both (audit + on-demand book pack from the full build)', () => {
       const text = fs.readFileSync(path.join(ROOT, '.github/workflows/build-library.yml'), 'utf8');
       assert.ok(text.includes('RELEASE_TAG: library-latest') && text.includes('LIBRARY_SCOPE: all'));
       assert.ok(!/matrix|edition|classic|classical_full|check-edition/i.test(text.replace(/^#.*$/gm, '')), 'no matrix / edition / classic tier in the workflow');
@@ -7692,12 +7279,12 @@ async function cloudLibraryTests() {
         assert.ok(i >= 0, `workflow lacks: ${needle}`);
         return i;
       };
-      assert.ok(at('cloud-release.js validate') < at('node scripts/audit-parallels.js') && at('node scripts/audit-parallels.js') < at('export-starter-packs.js --db=') && at('export-starter-packs.js --db=') < at('split-library.js" --db=full_library.db') && at('split-library.js" --db=full_library.db') < at('cloud-release.js manifest'));
+      assert.ok(at('cloud-release.js validate') < at('node scripts/audit-parallels.js') && at('node scripts/audit-parallels.js') < at('split-library.js" --db=full_library.db') && at('split-library.js" --db=full_library.db') < at('cloud-release.js manifest'));
       assert.ok(text.includes('--extended-stats=') && text.includes('--extended-parts-dir=') && text.includes('extended_library.db'), 'the manifest carries both packages');
       assert.ok(!/classical_full|--scope/.test(fs.readFileSync(path.join(ROOT, 'scripts/ci/fetch-otzaria-source.sh'), 'utf8').replace(/^#.*$/gm, '')), 'the fetch script has no tier filter');
       // Zero node_modules in CI: every script the workflow runs requires only built-ins / relative modules.
       assert.ok(!/npm (ci|install)|npx |yarn |pnpm /.test(text), 'no package install in build-library.yml');
-      for (const f of ['scripts/cloud-release.js', 'scripts/split-library.js', 'shared/coreLibrary.js', 'scripts/export-starter-packs.js', 'scripts/audit-parallels.js', 'scripts/build-db.js', 'shared/libraryRelease.js', 'shared/libraryScope.js']) {
+      for (const f of ['scripts/cloud-release.js', 'scripts/split-library.js', 'shared/coreLibrary.js', 'scripts/build-book-pack.js', 'scripts/audit-parallels.js', 'scripts/build-db.js', 'shared/libraryRelease.js', 'shared/libraryScope.js']) {
         const src = fs.readFileSync(path.join(ROOT, f), 'utf8');
         for (const m of src.matchAll(/require\(\s*['"]([^'"]+)['"]\s*\)/g)) {
           const dep = m[1];
@@ -10137,7 +9724,7 @@ async function navHistoryTests() {
     const src = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
     const appNav = src('src/lib/appNav.ts');
     assert.ok(appNav.includes('router.dismissTo(href') && appNav.includes('router.push(href') && appNav.includes('router.replace(href') && appNav.includes('useBackGuard') && src('src/app/_layout.tsx').includes('useBackGuard()') && appNav.includes("router.dismissTo('/')") && appNav.includes("router.replace('/')"));
-    for (const f of ['src/app/index.tsx', 'src/app/search.tsx', 'src/app/advanced-search.tsx', 'src/app/reader.tsx', 'src/app/library-manager.tsx', 'src/app/about.tsx', 'src/components/library/StarterBooks.tsx', 'src/components/library/OnboardingCard.tsx']) {
+    for (const f of ['src/app/index.tsx', 'src/app/search.tsx', 'src/app/advanced-search.tsx', 'src/app/reader.tsx', 'src/app/library-manager.tsx', 'src/app/about.tsx', 'src/components/library/OnboardingCard.tsx']) {
       const s = src(f);
       assert.ok(s.includes('useAppNav()') && !/router\.(navigate|push|back|replace)\(/.test(s), `${f}: navigates only through useAppNav`);
     }
@@ -10178,23 +9765,23 @@ async function navHistoryTests() {
       'לחיצה על פסוק או קטע פותחת את רש"י, תוספות ואת שאר המפרשים.',
       'לומדים בכמה ספרים במקביל, חוזרים ללשוניות שנסגרו, ופותחים דף יומי ורמב"ם יומי ישר ממסך הבית.',
     ]);
-    assert.strictEqual(ob.COPY.action.title, 'בוחרים ספרייה ומתחילים ללמוד');
+    assert.strictEqual(ob.COPY.action.title, 'בוחרים איך מתחילים ללמוד');
     assert.strictEqual(ob.COPY.action.coreLabel, 'הורד ספריית יסוד');
     assert.strictEqual(ob.COPY.action.fullLabel, 'הורד ספרייה מלאה');
-    assert.strictEqual(ob.COPY.action.later, 'אוריד מאוחר יותר');
+    assert.strictEqual(ob.COPY.action.later, 'התחל ללמוד: אוריד ספרים לפי הצורך');
     assert.strictEqual(ob.COPY.action.coreBody, 'תנ"ך, משנה, בבלי, משנה תורה ושולחן ערוך עם המפרשים העיקריים. אפשר להרחיב בכל שלב.');
     assert.strictEqual(ob.COPY.action.fullBody, 'כל מאגר אוצריא בהורדה אחת.');
     // accurate offline framing: no library on the device until downloaded, background download, no claim of installed sample books
-    assert.ok(ob.COPY.action.subtitle.startsWith('כרגע לא מותקנת ספרייה על המכשיר.') && ob.COPY.action.subtitle.includes('בלי אינטרנט') && ob.COPY.action.subtitle.includes('ההורדה ממשיכה ברקע גם אם תצאו מהאפליקציה או תכבו את המסך.'));
+    assert.ok(ob.COPY.action.subtitle.startsWith('כרגע לא מותקן אף ספר על המכשיר.') && ob.COPY.action.subtitle.includes('כל ספר נפתח בלחיצה ויורד למכשיר במקום') && ob.COPY.action.subtitle.includes('בלי אינטרנט') && ob.COPY.action.subtitle.includes('ההורדה ממשיכה ברקע גם אם תצאו מהאפליקציה או תכבו את המסך.'));
     const allCopy = JSON.stringify(ob.COPY);
     assert.ok(!/ספרי (ה)?דוגמה|דוגמאות|מותקנים כבר|כבר מותקנ(ים|ות) על/.test(allCopy.replace(ob.COPY.action.installedTitle, '')), 'no false claim of installed sample books');
     // gate: only once, only without a library, never while a job runs; every kind of library counts
-    const empty = { seen: false, core: null, extended: null, starter: null, userBookCount: 0, jobRunning: false };
+    const empty = { seen: false, core: null, extended: null, localBookCount: 0, userBookCount: 0, jobRunning: false };
     assert.strictEqual(ob.shouldShowOnboarding(empty), true, 'fresh install -> onboarding');
     assert.strictEqual(ob.shouldShowOnboarding({ ...empty, seen: true }), false, 'completed once -> never again');
     assert.strictEqual(ob.shouldShowOnboarding({ ...empty, core: {} }), false, 'a library on the device -> no download prompt');
     assert.strictEqual(ob.shouldShowOnboarding({ ...empty, extended: {} }), false);
-    assert.strictEqual(ob.shouldShowOnboarding({ ...empty, starter: {} }), false);
+    assert.strictEqual(ob.shouldShowOnboarding({ ...empty, localBookCount: 2 }), false, 'books downloaded on demand count as a library');
     assert.strictEqual(ob.shouldShowOnboarding({ ...empty, userBookCount: 3 }), false);
     assert.strictEqual(ob.shouldShowOnboarding({ ...empty, jobRunning: true }), false);
     assert.strictEqual(ob.shouldShowOnboarding({ ...empty, skip: true }), false, 'e2e skip hook');
@@ -10204,11 +9791,10 @@ async function navHistoryTests() {
     const store = src('src/state/libraryStore.ts');
     assert.ok(store.includes('onboardingSeen: false') && store.includes('setOnboardingSeen') && store.includes("name: 'kodeshread.librarySettings'"), 'completion flag persisted in the library settings store');
     const index = src('src/app/index.tsx');
-    // Regression: a fresh install opens an EMPTY starter DB; it must not count as a library, and a restored backup must not skip it.
-    assert.ok(/starter: starter && coreBookCount > 0 \? starter : null/.test(index), 'empty starter DB does not suppress onboarding');
-    assert.strictEqual(ob.shouldShowOnboarding({ seen: false, core: null, starter: null, userBookCount: 0, jobRunning: false }), true, 'no completion flag -> /onboarding');
-    assert.strictEqual(ob.shouldShowOnboarding({ seen: true, core: null, starter: null, userBookCount: 0, jobRunning: false }), false, 'completed -> home');
-    assert.strictEqual(ob.shouldShowOnboarding({ seen: false, core: null, starter: {}, userBookCount: 0 }), false, 'starter with books -> home');
+    // Regression: a fresh install opens an EMPTY local DB; only its BOOKS count as a library (localBookCount), and a restored backup must not skip onboarding.
+    assert.ok(/localBookCount,/.test(index) && !/starter/.test(index.replace(/starting/g, '')), 'the home screen passes localBookCount, not a database handle');
+    assert.strictEqual(ob.shouldShowOnboarding({ seen: false, core: null, localBookCount: 0, userBookCount: 0, jobRunning: false }), true, 'no completion flag -> /onboarding');
+    assert.strictEqual(ob.shouldShowOnboarding({ seen: true, core: null, localBookCount: 0, userBookCount: 0, jobRunning: false }), false, 'completed -> home');
     assert.strictEqual(JSON.parse(src('app.json')).expo.android.allowBackup, false, 'Auto Backup must not restore onboardingSeen on a reinstall');
     assert.ok(index.includes('shouldShowOnboarding(') && index.includes('<Redirect href="/onboarding" />') && index.includes('__KODESHREAD_SKIP_ONBOARDING__'));
     assert.ok(src('src/app/_layout.tsx').includes('<Stack.Screen name="onboarding"'));
@@ -10418,12 +10004,12 @@ async function libraryHandoffTests() {
   if (!fs.existsSync(SAMPLE_DB)) return;
   const cf = require('../shared/coreFinalize');
   const dp = require('../shared/dbPragmas');
-  const sp = require('../shared/starterPacks');
-  const { exportStarterPacks } = require('./export-starter-packs');
+  const bp = require('../shared/bookPack');
+  const { buildBookPack } = require('./build-book-pack');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kodesh-handoff-'));
   const CORE = 'core_library.db';
   const STAGED = 'core_library.db.tmp';
-  const STARTER = 'starter_library.db';
+  const STARTER = 'local_library.db';
   const p = (n) => path.join(tmp, n);
   const exists = (n) => fs.existsSync(p(n));
   const nodeSqlite = () => {
@@ -10460,16 +10046,25 @@ async function libraryHandoffTests() {
     };
   };
   try {
-    const packs = await exportStarterPacks({ dbFile: SAMPLE_DB, outDir: p('packs') });
-    const packOf = (slug) => sp.decodePack(new Uint8Array(fs.readFileSync(path.join(p('packs'), sp.packFileName(slug)))));
+    // The on-demand books of the sample library (one gzip member per book), imported like the phone does.
+    const built = buildBookPack({ db: SAMPLE_DB, out: p('packs'), routeSplit: true });
+    const bookIndex = bp.validateBookIndex(JSON.parse(fs.readFileSync(built.indexFile, 'utf8')));
+    const packBytes = fs.readFileSync(built.packFile);
+    const importBook = async (w, title) => {
+      const entry = bookIndex.books.find((b) => b.title === title);
+      const bytes = new Uint8Array(packBytes.subarray(entry.offset, entry.offset + entry.length));
+      assert.strictEqual(await bp.sha256Hex(bytes), entry.sha256);
+      await bp.importBookSlice(w, bp.decodeSlice(bytes, entry), entry, { mapId: (id) => bookIndex.bySource.get(id)?.appBookId ?? null, dbVersion: bookIndex.dbVersion });
+    };
 
     await check('library handoff: starter -> full over real files (production PRAGMAs, starter released before the swap, router switches to the full library)', async () => {
       // The starter, opened like openStarterDatabase(): WAL, writable; one cloud book imported. Auto-checkpoint off so
       // its -wal really holds the imported pages when the handoff starts.
       const starter = openWritable(p(STARTER));
       starter.raw.exec('PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; PRAGMA temp_store = MEMORY; PRAGMA foreign_keys = OFF;');
-      await indexer.ensureSchema(starter.w, { kind: 'starter' });
-      await sp.importStarterPack(starter.w, packOf('genesis'));
+      await indexer.ensureSchema(starter.w, { kind: 'local' });
+      await bp.ensureLocalSchema(starter.w);
+      await importBook(starter.w, 'בראשית');
       assert.ok(fs.statSync(p(STARTER + '-wal')).size > 0, 'the starter -wal holds the imported book');
       const starterRouter = sources.createRouter([{ name: 'starter', adapter: starter.read, idBase: 0 }]);
       const before = await loadBookIndex(starterRouter);
@@ -10686,18 +10281,18 @@ async function libraryHandoffTests() {
       ro.close();
     });
 
-    await check('library handoff: LibraryContext releases every outgoing handle before the swap, bumps the generation, recovers the starter on failure', () => {
+    await check('library handoff: LibraryContext releases every outgoing handle before the swap, bumps the generation, keeps the local books', () => {
       const ctx = fs.readFileSync(path.join(ROOT, 'src/db/LibraryContext.tsx'), 'utf8');
       const from = ctx.indexOf('installCore: (from?: string) =>', ctx.indexOf('const controller'));
       const install = ctx.slice(from, ctx.indexOf('installExtended: () =>', from));
       assert.ok(/closeCore: async \(\) => \{[\s\S]*?releaseForSwap\(/.test(install), 'closeCore releases through shared/dbPragmas.js');
       assert.ok(install.includes("name: 'core', conn: releasable(lib.core.db), drain: () => coreGate(lib.core!.db).drain(2000)"));
       assert.ok(install.includes("name: 'extended', conn: releasable(lib.extended.db)"));
-      assert.ok(install.includes("name: 'starter', conn: releasable(lib.starter), checkpoint: true, optional: true, drain: () => coreGate(lib.starter!).drain(2000)"), 'the starter is drained, checkpointed and closed BEFORE the swap');
-      assert.ok(/else if \(starter\) sources\.push\(\{ name: 'starter', adapter: coreGate\(starter\)\.adapter/.test(ctx), 'starter queries go through a drainable gate');
-      assert.ok(install.includes('next = await buildLibrary(core, lib.user, null, ++generation.current)') && install.indexOf('remapTabs(') < install.indexOf('publish(next)'), 'new generation, tabs remapped, then published');
+      assert.ok(!/lib\.starter|openStarterDatabase/.test(ctx), 'no starter database any more');
+      assert.ok(/name: 'local', adapter: toAdapter\(local\), idBase: 0, ids/.test(ctx), 'the local (on-demand) library is a router source owning exactly its book ids');
+      assert.ok(install.includes('lib.local') && install.includes('await purgeLocal(current.current)'), 'the local library stays open through the swap and loses the copies the new package covers');
+      assert.ok(install.includes('next = await buildLibrary(core, lib.user, lib.local, ++generation.current)') && install.indexOf('remapTabs(') < install.indexOf('publish(next)'), 'new generation, tabs remapped, then published');
       assert.ok(install.includes("console.error('library install failed:', diagnosticOf(e))") && /throw e;\s*\}\s*\}\),\s*$/.test(install), 'a failed install is logged with its step diagnostic and rethrown (job shows it)');
-      assert.ok(install.includes("if (released.has('starter')) starter = await openStarterDatabase()"), 'no full library after a failure: the released starter is reopened');
       assert.ok(!/lib\.(core|extended)\.db\.closeAsync\(\)/.test(ctx), 'no raw closeAsync of a library connection (always released: mmap_size = 0 first)');
       const utils = fs.readFileSync(path.join(ROOT, 'src/db/dbUtils.ts'), 'utf8');
       assert.ok(utils.includes('releaseConnection(releasable(db)') && utils.includes('exec: (sql) => db.execAsync(sql), close: () => db.closeAsync()'));
@@ -11651,38 +11246,32 @@ async function marginLetterTests() {
   });
 }
 
-/** Library (home) screen: the daily bar is always there, the starter section collapses, personal books stay. */
+/** Library (home) screen: the daily bar is always there, then the WHOLE library tree (installed + one tap from download). */
 async function homeLayoutTests() {
   const { homeLayout } = require('../shared/homeLayout');
-  await check('home layout: the Daily Study bar is always shown, first, whatever is installed or collapsed', () => {
-    for (const core of [false, true]) for (const starter of [false, true]) for (const userBookCount of [0, 5]) for (const starterOpen of [true, false]) {
-      const l = homeLayout({ core, starter, userBookCount, starterOpen });
-      assert.strictEqual(l.daily, true, JSON.stringify({ core, starter, userBookCount, starterOpen }));
-      assert.strictEqual(l.order[0], 'daily', 'above the starter books / the library tree');
+  await check('home layout: the Daily Study bar is always shown, first, above the library tree, whatever is installed', () => {
+    for (const onDemand of [false, true]) for (const indexReady of [false, true]) for (const indexError of [false, true]) {
+      const l = homeLayout({ onDemand, indexReady, indexError });
+      assert.strictEqual(l.daily, true);
+      assert.strictEqual(l.tree, true, 'there is no separate starter section: the tree is always the library');
+      assert.deepStrictEqual(l.order, ['daily', 'tree']);
     }
   });
-  await check('home layout: starter section only without a full library; collapsed keeps personal books visible and prominent', () => {
-    const l = (o) => homeLayout({ core: false, starter: true, userBookCount: 0, starterOpen: true, ...o });
-    assert.deepStrictEqual(l({}).order, ['daily', 'starter']);
-    assert.strictEqual(l({ core: true }).starter, false, 'the full library replaces the starter books');
-    assert.deepStrictEqual(homeLayout({ core: true, starter: true, userBookCount: 0, starterOpen: true }).order, ['daily', 'personal']);
-    const withPersonal = l({ userBookCount: 3 });
-    assert.deepStrictEqual(withPersonal.order, ['daily', 'starter', 'personal'], 'personal books next to the starter section');
-    assert.strictEqual(withPersonal.starterCompact, true, 'a bounded starter list leaves room for the personal books');
-    const collapsed = l({ userBookCount: 3, starterOpen: false });
-    assert.strictEqual(collapsed.starterOpen, false);
-    assert.strictEqual(collapsed.personal, true, 'personal books stay visible when the starter section is collapsed');
-    assert.strictEqual(l({ starterOpen: false }).starter, true, 'collapsed still shows its header (to expand again)');
+  await check('home layout: the offline-first-launch notice appears only without an index and with a failed load', () => {
+    assert.strictEqual(homeLayout({ onDemand: true, indexReady: false, indexError: true }).notice, 'index-error');
+    assert.strictEqual(homeLayout({ onDemand: true, indexReady: true, indexError: true }).notice, null, 'a cached index is enough');
+    assert.strictEqual(homeLayout({ onDemand: false, indexReady: false, indexError: true }).notice, null, 'legacy library: nothing to load');
+    assert.strictEqual(homeLayout({ onDemand: true, indexReady: false, indexError: false }).notice, null, 'still loading');
   });
-  await check('home screen wiring: daily card unconditional and above StarterBooks; collapse toggle persisted in the library settings', () => {
+  await check('home screen wiring: daily card unconditional and above the tree; no starter leftovers', () => {
     const index = fs.readFileSync(path.join(ROOT, 'src/app/index.tsx'), 'utf8');
     assert.ok(!/core \|\| userBookCount > 0 \? <DailyLearningCard/.test(index), 'the daily card is no longer conditional');
-    assert.ok(index.indexOf('<DailyLearningCard') > 0 && index.indexOf('<DailyLearningCard') < index.indexOf('<StarterBooks'), 'daily bar above the starter books');
+    assert.ok(index.indexOf('<DailyLearningCard') > 0 && index.indexOf('<DailyLearningCard') < index.indexOf('<LibraryColumns'), 'daily bar above the tree');
     assert.ok(index.includes('onMissing={onMissingLearning}') && index.includes('עדיין לא נמצא במכשיר'), 'a missing study book prompts');
+    assert.ok(index.includes('useOpenBook') && index.includes('useBookIndex'), 'books open through the downloading hook; the index loads at start');
+    assert.ok(!/starter(?!ing)/i.test(index), 'no starter wiring in the Library screen');
     const store = fs.readFileSync(path.join(ROOT, 'src/state/libraryStore.ts'), 'utf8');
-    assert.ok(/starterOpen: true/.test(store) && store.includes('setStarterOpen') && store.includes("name: 'kodeshread.librarySettings'"), 'persisted, expanded by default');
-    const starter = fs.readFileSync(path.join(ROOT, 'src/components/library/StarterBooks.tsx'), 'utf8');
-    assert.ok(starter.includes('testID="starter-toggle"') && starter.includes('aria-expanded={expanded}') && starter.includes('starter-books-collapsed'));
+    assert.ok(!/starterOpen/.test(store) && store.includes("name: 'kodeshread.librarySettings'"));
     const daily = fs.readFileSync(path.join(ROOT, 'src/components/learning/DailyLearning.tsx'), 'utf8');
     assert.ok(!/(?<![-\w])disabled=\{!available\}/.test(daily) && daily.includes('onMissing?.(item)'), 'a greyed item is still tappable');
   });
@@ -12146,7 +11735,7 @@ async function parallelWorksTests() {
     const reader = fs.readFileSync(path.join(ROOT, 'src/components/reader/BookReader.tsx'), 'utf8');
     assert.ok(reader.includes('parallelMember(adapter, bookId, { book: bookIndex.books.get(bookId) })') && reader.includes('parallelRef.current && !row.is_heading'), 'a parallel-only book opens the drawer');
   });
-  await check('CI scripts stay zero-node_modules: audit-parallels / export-starter-packs / build-db / cloud-release and the new shared modules need Node built-ins only', () => {
+  await check('CI scripts stay zero-node_modules: audit-parallels / build-book-pack / build-db / cloud-release and the new shared modules need Node built-ins only', () => {
     const guard = `const M=require('module');const o=M._resolveFilename;M._resolveFilename=function(r,...a){` +
       `if(!r.startsWith('.')&&!r.startsWith('/')&&!M.builtinModules.includes(r.replace(/^node:/,'')))throw new Error('third-party require: '+r);` +
       `return o.call(this,r,...a)};`;
@@ -12154,7 +11743,7 @@ async function parallelWorksTests() {
     try {
       const guardFile = path.join(dir, 'guard.js');
       fs.writeFileSync(guardFile, guard);
-      for (const f of ['scripts/audit-parallels.js', 'scripts/export-starter-packs.js', 'scripts/build-db.js', 'scripts/cloud-release.js', 'shared/parallelWorks.js', 'shared/bookRoles.js', 'shared/canonLists.js', 'shared/libraryCatalog.js', 'shared/linkCategories.js']) {
+      for (const f of ['scripts/audit-parallels.js', 'scripts/build-book-pack.js', 'scripts/build-db.js', 'scripts/cloud-release.js', 'shared/parallelWorks.js', 'shared/bookRoles.js', 'shared/canonLists.js', 'shared/libraryCatalog.js', 'shared/linkCategories.js']) {
         const c = spawnSync(process.execPath, ['-r', guardFile, '-e', `require(${JSON.stringify(path.join(ROOT, f))})`], { encoding: 'utf8' });
         assert.strictEqual(c.status, 0, `${f} needs a third-party module:\n${c.stderr}`);
       }

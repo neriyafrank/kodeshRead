@@ -4,9 +4,9 @@
  *
  *   1  welcome            ברוכים הבאים לקרן זוית
  *   2  how to study fast  quick jump / commentaries beside the text / tabs + daily study
- *   3  action             download ספריית יסוד / ספרייה מלאה (sizes + book counts from the cloud manifest) or later.
- *                         Honest framing: no library is on the device until it is downloaded (the starter books of the
- *                         Library screen are loaded from the cloud on tap, never claimed as installed).
+ *   3  action             download ספריית יסוד / ספרייה מלאה (sizes + book counts from the cloud manifest), or start with
+ *                         nothing: every book opens with one tap and is downloaded on the spot (on-demand books).
+ *                         Honest framing: no library is on the device until a book / library is downloaded.
  *
  * The completion flag (`onboardingSeen`, persisted in `kodeshread.librarySettings`) is set by every way out: דלג, אוריד
  * מאוחר יותר, a download button, כניסה לספרייה.
@@ -32,14 +32,14 @@ const COPY = {
     ],
   },
   action: {
-    title: 'בוחרים ספרייה ומתחילים ללמוד',
+    title: 'בוחרים איך מתחילים ללמוד',
     subtitle:
-      'כרגע לא מותקנת ספרייה על המכשיר. הורדת ספרייה שומרת את הספרים והחיפוש המהיר ישירות במכשיר — לעבודה מלאה גם בלי אינטרנט. ההורדה ממשיכה ברקע גם אם תצאו מהאפליקציה או תכבו את המסך.',
+      'כרגע לא מותקן אף ספר על המכשיר. אפשר להתחיל מיד: כל ספר נפתח בלחיצה ויורד למכשיר במקום, ונשאר לעבודה בלי אינטרנט. אפשר גם להוריד ספרייה שלמה מראש, כדי ללמוד בלי חיבור לאינטרנט. ההורדה ממשיכה ברקע גם אם תצאו מהאפליקציה או תכבו את המסך.',
     coreLabel: 'הורד ספריית יסוד',
     coreBody: 'תנ"ך, משנה, בבלי, משנה תורה ושולחן ערוך עם המפרשים העיקריים. אפשר להרחיב בכל שלב.',
     fullLabel: 'הורד ספרייה מלאה',
     fullBody: 'כל מאגר אוצריא בהורדה אחת.',
-    later: 'אוריד מאוחר יותר',
+    later: 'התחל ללמוד: אוריד ספרים לפי הצורך',
     // A library is already on the device (re-opened from About, or installed before this version).
     installedTitle: 'הספרייה כבר מותקנת',
     installedSubtitle: 'הספרים והחיפוש המהיר נמצאים במכשיר ועובדים גם בלי אינטרנט.',
@@ -50,15 +50,15 @@ const COPY = {
   },
 };
 
-/** A library (core / extended / the cloud starter / personal books) is actually on the device. */
+/** A library (core / extended / books downloaded on demand / personal books) is actually on the device. */
 function hasAnyLibrary(s) {
-  return !!(s.core || s.extended || s.starter || (s.userBookCount ?? 0) > 0);
+  return !!(s.core || s.extended || (s.localBookCount ?? 0) > 0 || (s.userBookCount ?? 0) > 0);
 }
 
 /**
  * Should the Library (home) screen send the user to the onboarding? Only on the very first launch: not once it was
  * completed, and never for a device that already has a library (an update of an older install) or a running job.
- * @param {{ seen: boolean, core?: unknown, extended?: unknown, starter?: unknown, userBookCount?: number, jobRunning?: boolean, skip?: boolean }} s
+ * @param {{ seen: boolean, core?: unknown, extended?: unknown, localBookCount?: number, userBookCount?: number, jobRunning?: boolean, skip?: boolean }} s
  */
 function shouldShowOnboarding(s) {
   if (s.skip || s.seen) return false;

@@ -21,7 +21,8 @@ import { cleanupOrphanedStreamTempsOnStartup } from '../services/streamingDownlo
 import { readMeta } from '../../shared/indexer';
 import { diagnosticOf } from '../../shared/coreFinalize';
 import { releaseForSwap, type ReleaseWarning } from '../../shared/dbPragmas';
-import { deleteExtendedDatabase, deleteStarterDatabase, installStagedCore, installStagedExtended, isWeb, openCoreDatabase, openExtendedDatabase, openStarterDatabase, openUserDatabase, deleteCoreDatabase, starterDbExists, toAdapter, type CoreInfo } from './library';
+import { deleteExtendedDatabase, deleteLocalDatabase, installStagedCore, installStagedExtended, isWeb, openCoreDatabase, openExtendedDatabase, openLocalDatabase, openUserDatabase, deleteCoreDatabase, removeLegacyStarterDatabase, toAdapter, toWriter, type CoreInfo } from './library';
+import { purgeCovered } from '../../shared/bookPack';
 
 export interface Library {
   /** Routes per-book queries to the owning DB and merges library-wide ones. */
@@ -40,12 +41,19 @@ export interface Library {
   /** user_library.db (always open, read-write for the local indexer). */
   user: SQLiteDatabase;
   /**
-   * starter_library.db: cloud starter books loaded on demand. Open (and queried as a source, ids as in
-   * the core library) only while there is no core library; null once the full library is installed.
+   * local_library.db: the books downloaded on demand (shared/bookPack.js), under the ids of the full packages. Queried
+   * as a source that is asked first for the ids it holds; null in legacy mode (see `onDemand`) or when it cannot be opened.
    */
-  starter: SQLiteDatabase | null;
+  local: SQLiteDatabase | null;
+  /**
+   * On-demand downloads work: no installed library, or an installed one built by the two-stage cloud release (its ids are
+   * the published ids). An older monolithic / on-device library keeps its own ids, so books are not downloaded next to it.
+   */
+  onDemand: boolean;
   coreBookCount: number;
   userBookCount: number;
+  /** Books of the local library (downloaded on demand). */
+  localBookCount: number;
   /** Bumped on every refresh, so screens re-fetch the tree etc. */
   generation: number;
 }
@@ -67,6 +75,17 @@ export interface LibraryController {
   installExtended: () => Promise<void>;
   /** Removes the core library AND the expansion pack (the expansion only works next to its core). */
   removeCore: () => Promise<void>;
+  /** Drops the local copies of every book an installed full package (core / expansion) now holds (same ids). */
+  purgeLocalCovered: () => Promise<void>;
+  /** Deletes every book downloaded on demand (the local library). */
+  removeLocalLibrary: () => Promise<void>;
+}
+
+/** App ids the INSTALLED full packages hold: core = below the extended range, extended = up to the personal range. */
+export function coveredByPackages(lib: Pick<Library, 'core' | 'extended'>): (id: number) => boolean {
+  const core = !!lib.core;
+  const ext = !!lib.core && !!lib.extended;
+  return (id) => (id < EXTENDED_ID_BASE ? core : id < USER_ID_BASE ? ext : false);
 }
 
 type State = { status: 'loading' } | { status: 'ready'; library: Library } | { status: 'error'; message: string };
@@ -136,13 +155,21 @@ function coreGate(db: SQLiteDatabase): CoreGate {
   return gate;
 }
 
-async function buildLibrary(core: Library['core'], user: SQLiteDatabase, starter: SQLiteDatabase | null, generation: number, extended: Library['extended'] = null): Promise<Library> {
+async function buildLibrary(core: Library['core'], user: SQLiteDatabase, local: SQLiteDatabase | null, generation: number, extended: Library['extended'] = null): Promise<Library> {
   const sources: LibrarySource[] = [];
   if (core) sources.push({ name: 'core', adapter: coreGate(core.db).adapter, idBase: 0 });
   if (core && extended) sources.push({ name: 'extended', adapter: coreGate(extended.db).adapter, idBase: EXTENDED_ID_BASE });
-  // Starter mode: the books opened from the cloud stand in for the core library (same ids as in it). Gated like the
-  // core, so the starter -> full handoff can drain its readers before the connection is released.
-  else if (starter) sources.push({ name: 'starter', adapter: coreGate(starter).adapter, idBase: 0 });
+  // On-demand books (any published id): asked FIRST for the ids it holds, so a book downloaded by itself next to an
+  // installed stage (or with no stage at all) is read from here. Not used next to a library whose ids are not the
+  // published ones (older monolithic / on-device builds).
+  const onDemand = !core || core.info.part != null;
+  let localBookCount = 0;
+  if (local && onDemand) {
+    const ids = new Set<number>();
+    for (const r of await local.getAllAsync<{ id: number }>('SELECT id FROM books WHERE is_complete = 1')) ids.add(Number(r.id));
+    localBookCount = ids.size;
+    sources.push({ name: 'local', adapter: toAdapter(local), idBase: 0, ids });
+  }
   // Web preview only: after a page reload expo-sqlite's web storage can hand back the seeded
   // core database under the user database's name; querying it as "user" would list every
   // core book twice. A personal library always says kind = user.
@@ -166,20 +193,7 @@ async function buildLibrary(core: Library['core'], user: SQLiteDatabase, starter
     if (id >= USER_ID_BASE) userBookCount++;
     else coreBookCount++;
   }
-  return { adapter, bookIndex, fts, core, extended: core ? extended : null, user, starter: core ? null : starter, coreBookCount, userBookCount, generation };
-}
-
-/**
- * Deletes starter_library.db after the full library replaced it, only when its connection was really closed
- * (`released`): the files of an open WAL database are never deleted under it. Otherwise it stays on disk and the next
- * launch removes it (a core library is installed then). A delete failure is logged, never fatal.
- */
-async function dropStarter(released: boolean): Promise<void> {
-  if (!released) {
-    console.warn('starter library kept on disk (its connection could not be closed): removed on the next launch');
-    return;
-  }
-  await deleteStarterDatabase().catch((err) => console.warn('starter library could not be removed', err));
+  return { adapter, bookIndex, fts, core, extended: core ? extended : null, user, local: onDemand ? local : null, onDemand, coreBookCount, userBookCount, localBookCount, generation };
 }
 
 /**
@@ -209,6 +223,17 @@ function pruneStaleReferences(index: BookIndex) {
   if (scope.kind === 'books') {
     const picks = (scope.picks ?? []).filter((p) => valid(p.id, p.title));
     if (picks.length !== (scope.picks ?? []).length) useSearch.getState().setScope(booksScope(picks));
+  }
+}
+
+/** Removes the local copies of the books the installed packages hold (and the link rows those packages are home of). */
+async function purgeLocal(lib: Library | null): Promise<number> {
+  if (!lib?.local || !lib.core) return 0;
+  try {
+    return (await purgeCovered(toWriter(lib.local), coveredByPackages(lib))).removed;
+  } catch (e) {
+    console.warn('local copies of the installed packages could not be removed (kept: harmless duplicates are never shown)', e);
+    return 0;
   }
 }
 
@@ -280,13 +305,11 @@ export function LibraryProvider({ fallback, children }: ProviderProps) {
           await closeQuietly(extended.db);
           extended = null;
         }
-        // No full library yet: the cloud starter database is the instant first-launch library.
-        // (A starter DB left behind next to an installed core library is stale: removed.)
-        let starter: SQLiteDatabase | null = null;
-        if (!core) starter = await openStarterDatabase().catch((e) => (console.warn('starter library unavailable', e), null));
-        else if (starterDbExists()) await deleteStarterDatabase().catch(() => undefined);
+        // The on-demand library (books downloaded one by one) is always open; the starter database of earlier versions is gone.
+        removeLegacyStarterDatabase();
+        const local = await openLocalDatabase().catch((e) => (console.warn('local library unavailable', e), null));
         openTimings.dbOpen = Date.now() - tOpen;
-        const lib = await buildLibrary(core, user, starter, ++generation.current, extended);
+        const lib = await buildLibrary(core, user, local, ++generation.current, extended);
         openTimings.total = Date.now() - tOpen;
         perfLog('library-open', { dbOpen: openTimings.dbOpen, bookIndex: openTimings.bookIndex, fts: openTimings.fts, total: openTimings.total, books: String(lib.bookIndex.books.size) });
         if (alive) publish(lib);
@@ -306,7 +329,7 @@ export function LibraryProvider({ fallback, children }: ProviderProps) {
         serial(async () => {
           const lib = current.current;
           if (!lib) return;
-          publish(await buildLibrary(lib.core, lib.user, lib.starter, ++generation.current, lib.extended));
+          publish(await buildLibrary(lib.core, lib.user, lib.local, ++generation.current, lib.extended));
         }),
       installCore: (from?: string) =>
         serial(async () => {
@@ -318,17 +341,15 @@ export function LibraryProvider({ fallback, children }: ProviderProps) {
             await installStagedCore({
               from,
               closeCore: async () => {
-                // EVERY connection of the outgoing library (core + expansion on an update; the starter on the first
-                // install) is drained (no query runs on or starts against it), unmapped (mmap_size = 0), checkpointed
-                // when it is WAL (the starter), and explicitly closed BEFORE any file is renamed or deleted
-                // (shared/dbPragmas.js releaseForSwap). Core / expansion must close (else the swap stops here, nothing
-                // touched); the starter is another file: if it cannot be closed it is kept and removed on next launch.
+                // EVERY connection of the outgoing library (core + expansion on an update) is drained (no query runs on
+                // or starts against it), unmapped (mmap_size = 0) and explicitly closed BEFORE any file is renamed or
+                // deleted (shared/dbPragmas.js releaseForSwap). They must close (else the swap stops here, nothing
+                // touched). The local library is another file and stays open: it is not part of the swap.
                 try {
                   const r = await releaseForSwap(
                     [
                       lib.core && { name: 'core', conn: releasable(lib.core.db), drain: () => coreGate(lib.core!.db).drain(2000) },
                       lib.extended && { name: 'extended', conn: releasable(lib.extended.db), drain: () => coreGate(lib.extended!.db).drain(2000) },
-                      lib.starter && { name: 'starter', conn: releasable(lib.starter), checkpoint: true, optional: true, drain: () => coreGate(lib.starter!).drain(2000) },
                     ],
                     { warn: logHandoff },
                   );
@@ -346,7 +367,7 @@ export function LibraryProvider({ fallback, children }: ProviderProps) {
                 let next: Library;
                 try {
                   // A new generation: every per-library cache (catalog, TOC, commentary, daily study, prefetch) misses.
-                  next = await buildLibrary(core, lib.user, null, ++generation.current);
+                  next = await buildLibrary(core, lib.user, lib.local, ++generation.current);
                 } catch (e) {
                   await closeQuietly(core.db);
                   throw e;
@@ -357,10 +378,8 @@ export function LibraryProvider({ fallback, children }: ProviderProps) {
               },
               warn: (w) => console.warn(`library install: ${w.step} failed (ignored)`, w.message),
             });
-            // The full library replaced the cloud starter books: drop that database (its connection was released
-            // before the swap). Nothing else lives in it (tabs / settings are in AsyncStorage, personal books in
-            // user_library.db).
-            if (lib.starter) await dropStarter(released.has('starter'));
+            // The new package holds every book of its range: the local copies of those books are redundant now.
+            await purgeLocal(current.current);
           } catch (e) {
             // Surfaced, never silent: the job shows this diagnostic ("finalize:<step> · message [code]").
             console.error('library install failed:', diagnosticOf(e));
@@ -380,20 +399,8 @@ export function LibraryProvider({ fallback, children }: ProviderProps) {
                 extended = lib.extended;
               }
             }
-            let starter: SQLiteDatabase | null = null;
-            if (lib.starter && !core) {
-              // Still no full library: back to the starter books (reopened if it was released for the swap).
-              if (released.has('starter')) starter = await openStarterDatabase().catch(() => null);
-              else {
-                coreGates.delete(lib.starter);
-                starter = lib.starter;
-              }
-            } else if (lib.starter) {
-              // The new file is in place (only the reopen failed and a second open worked): the starter is obsolete.
-              await dropStarter(released.has('starter') || (await releaseQuietly(lib.starter, { name: 'starter', checkpoint: true })));
-            }
             try {
-              publish(await buildLibrary(core, lib.user, starter, ++generation.current, extended));
+              publish(await buildLibrary(core, lib.user, lib.local, ++generation.current, extended));
             } catch (again) {
               console.warn('library could not be republished after a failed install', again);
             }
@@ -418,7 +425,7 @@ export function LibraryProvider({ fallback, children }: ProviderProps) {
                 if (!extended) throw new Error('extended_library.db is not a valid expansion library after the swap');
                 if (extended.info.version !== lib.core?.info.version) throw new Error(`הרחבה (${extended.info.version}) אינה מתאימה לספריית היסוד (${lib.core?.info.version})`);
                 // The core connection stays open: only the extended source is (re)attached to the router.
-                publish(await buildLibrary(lib.core, lib.user, null, ++generation.current, extended));
+                publish(await buildLibrary(lib.core, lib.user, lib.local, ++generation.current, extended));
               },
               warn: (w) => console.warn(`expansion install: ${w.step} failed (ignored)`, w.message),
             });
@@ -427,7 +434,7 @@ export function LibraryProvider({ fallback, children }: ProviderProps) {
             if (closed) extended = await openExtendedDatabase().catch(() => null);
             else if (extended) coreGates.delete(extended.db);
             try {
-              publish(await buildLibrary(lib.core, lib.user, null, ++generation.current, extended));
+              publish(await buildLibrary(lib.core, lib.user, lib.local, ++generation.current, extended));
             } catch (again) {
               console.warn('library could not be republished after a failed expansion install', again);
             }
@@ -448,9 +455,24 @@ export function LibraryProvider({ fallback, children }: ProviderProps) {
             await releaseQuietly(lib.core.db, { name: 'core' });
           }
           await deleteCoreDatabase();
-          // Back to the instant cloud starter (a fresh, empty starter database).
-          const starter = lib.starter ?? (await openStarterDatabase().catch(() => null));
-          publish(await buildLibrary(null, lib.user, starter, ++generation.current));
+          // No stage left: the books downloaded on demand are the library (they stay).
+          publish(await buildLibrary(null, lib.user, lib.local, ++generation.current));
+        }),
+      purgeLocalCovered: () =>
+        serial(async () => {
+          const lib = current.current;
+          if (!lib) return;
+          const removed = await purgeLocal(lib);
+          if (removed) publish(await buildLibrary(lib.core, lib.user, lib.local, ++generation.current, lib.extended));
+        }),
+      removeLocalLibrary: () =>
+        serial(async () => {
+          const lib = current.current;
+          if (!lib) return;
+          if (lib.local) await releaseQuietly(lib.local, { name: 'local', checkpoint: true });
+          await deleteLocalDatabase();
+          const local = await openLocalDatabase().catch(() => null);
+          publish(await buildLibrary(lib.core, lib.user, local, ++generation.current, lib.extended));
         }),
     }),
     [publish, serial],

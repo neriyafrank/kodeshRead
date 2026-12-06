@@ -400,7 +400,8 @@ async function libraryDeltaTests({ check, ROOT }) {
     };
     assert.ok(at("--pattern 'library-snapshot-*.json.gz'") < at('scripts/build-db.js --source'));
     assert.ok(at('scripts/build-db.js --source') < at('library-delta.js stabilize') && at('library-delta.js stabilize') < at('cloud-release.js validate --db="$WORK/full_library.db"'));
-    assert.ok(at('library-delta.js stabilize') < at('export-starter-packs.js --db=') && at('library-delta.js stabilize') < at('build-book-pack.js --db='), 'starter packs + book pack ship the stable ids');
+    assert.ok(at('library-delta.js stabilize') < at('build-book-pack.js --db='), 'the book pack ships the stable ids');
+    assert.ok(!/starter/i.test(wf), 'the starter packs are gone from the workflow');
     assert.ok(at('cloud-release.js validate --db="$WORK/extended_library.db"') < at('library-delta.js release') && at('library-delta.js release') < at('zip -9 -q "${name}_library.db.zip"'));
     assert.ok(/id: deltas\n\s+continue-on-error: true/.test(wf), 'a delta failure never blocks the full release');
     assert.ok(at('--deltas="$WORK/deltas.json"') > at('library-delta.js release'));

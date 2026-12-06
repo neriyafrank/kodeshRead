@@ -1,7 +1,7 @@
 /**
  * Incremental (delta) library updates: shared by the CI pipeline (scripts/library-delta.js, scripts/cloud-release.js),
  * the app (src/services/cloudLibrary.ts) and scripts/selftest.js. Pure JS, no dependencies (SHA-256 is injected, or the
- * pure-JS one of shared/starterPacks.js).
+ * pure-JS one of shared/bookPack.js).
  *
  * Why a LOGICAL (row-level) delta and not a binary diff of the database file: every cloud build re-indexes the whole
  * Otzaria tree into a fresh, VACUUMed file, so one inserted book moves every page after it. A delta is therefore a small
@@ -302,7 +302,7 @@ const AGG_QUERIES = [
 const rowValues = (r, cols) => cols.map((c) => (r[c] == null ? null : typeof r[c] === 'bigint' ? String(r[c]) : r[c]));
 
 async function defaultHash(text) {
-  const { sha256Hex } = require('./starterPacks');
+  const { sha256Hex } = require('./bookPack');
   return sha256Hex(new TextEncoder().encode(text));
 }
 

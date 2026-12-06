@@ -1,13 +1,15 @@
 import type { QueryAdapter } from './quickJump';
 
 export interface LibrarySource {
-  /** 'core' | 'extended' | 'starter' | 'user' in the app ('main' for a plain adapter). */
+  /** 'core' | 'extended' | 'local' | 'user' in the app ('main' for a plain adapter). */
   name: string;
   adapter: QueryAdapter;
   /** Lowest id of this database's namespace (0 for core, EXTENDED_ID_BASE for extended, USER_ID_BASE for user). */
   idBase: number;
   /** Top-level folder that holds all of this source's categories (user: "הספרים שלי"). */
   categoryRoot?: string;
+  /** Book ids this source owns regardless of ranges (the on-demand local database); asked before the range sources. */
+  ids?: { has(id: number): boolean };
 }
 
 export interface LibraryRouter {

@@ -61,9 +61,6 @@ interface LibrarySettingsState {
   /** The 3-screen first-launch onboarding (src/app/onboarding.tsx) was completed or skipped. */
   onboardingSeen: boolean;
   setOnboardingSeen: (seen?: boolean) => void;
-  /** Library screen: the ספרי התחלה section is expanded (persisted; collapsed = just its header). */
-  starterOpen: boolean;
-  setStarterOpen: (open: boolean) => void;
   /** Cloud version + stage the app last installed (older builds also stored an `edition`: ignored). */
   installedCloud: { version: string; stage?: 'core' | 'full' } | null;
   setInstalledCloud: (version: string, stage?: 'core' | 'full') => void;
@@ -79,8 +76,6 @@ export const useLibrarySettings = create<LibrarySettingsState>()(
       onboardingDismissed: false,
       onboardingSeen: false,
       setOnboardingSeen: (seen = true) => set({ onboardingSeen: seen }),
-      starterOpen: true,
-      setStarterOpen: (starterOpen) => set({ starterOpen }),
       installedCloud: null,
       setInstalledCloud: (version, stage) => set({ installedCloud: stage ? { version, stage } : { version } }),
       setManifestUrl: (url) => set({ manifestUrl: url && url.trim() ? url.trim() : null }),

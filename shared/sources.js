@@ -6,8 +6,11 @@
  *   extended  (extended_library.db)  the optional expansion pack (shared/coreLibrary.js): ids >= EXTENDED_ID_BASE;
  *                                    installed next to core, queried through the router, never merged on the device
  *   user      (user_library.db)      personal books imported on the device; ids >= USER_ID_BASE
+ *   local     (local_library.db)     books downloaded on demand (shared/bookPack.js): ANY app id of core / extended, kept under
+ *                                    the id the full packages use. It owns exactly the ids in its `ids` set and is asked FIRST;
+ *                                    a book is in one database only (an installed package purges the local copies it covers).
  *
- * A "router" is { sources: [{ name, adapter, idBase, categoryRoot? }], forBook(bookId) }.
+ * A "router" is { sources: [{ name, adapter, idBase, categoryRoot?, ids? }], forBook(bookId) }.
  * Every per-book query (reader window, TOC, Quick Jump traversal, commentaries) goes to
  * the one database that owns the book id; library-wide queries (book index, tree, search)
  * run on each database and are merged here. Because the id ranges never overlap, merged
@@ -33,10 +36,14 @@ function sourcesOf(db) {
   return isRouter(db) ? db.sources : [{ name: 'main', adapter: db, idBase: 0 }];
 }
 
-/** The source owning `bookId`: the one with the largest idBase <= bookId. */
+/**
+ * The source owning `bookId`: a source that lists the id in its `ids` set (the on-demand local database) wins, else the
+ * range source with the largest idBase <= bookId. A source with `ids` never owns by range.
+ */
 function sourceForId(sources, id) {
+  for (const s of sources) if (s.ids && s.ids.has(id)) return s;
   let best = null;
-  for (const s of sources) if ((s.idBase || 0) <= id && (!best || (s.idBase || 0) > (best.idBase || 0))) best = s;
+  for (const s of sources) if (!s.ids && (s.idBase || 0) <= id && (!best || (s.idBase || 0) > (best.idBase || 0))) best = s;
   return best;
 }
 

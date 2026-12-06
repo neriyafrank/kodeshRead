@@ -1,9 +1,7 @@
 export interface HomeLayout {
   daily: true;
-  starter: boolean;
-  starterOpen: boolean;
-  starterCompact: boolean;
-  personal: boolean;
-  order: ('daily' | 'starter' | 'personal')[];
+  tree: true;
+  order: ('daily' | 'tree')[];
+  notice: 'index-error' | null;
 }
-export function homeLayout(s: { core: boolean; starter: boolean; userBookCount: number; starterOpen: boolean }): HomeLayout;
+export function homeLayout(s: { onDemand?: boolean; indexReady?: boolean; indexError?: boolean }): HomeLayout;

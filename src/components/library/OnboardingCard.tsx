@@ -1,5 +1,6 @@
 /**
- * First launch (no core_library.db yet): welcome card with the two ways to get books.
+ * No library on the device yet: welcome card with the ways to get books (a tap on any book downloads it; a whole library
+ * from the cloud; personal files).
  */
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
@@ -9,7 +10,7 @@ import { useLibrarySettings } from '../../state/libraryStore';
 import { radius, spacing, useThemedStyles, type Palette } from '../../theme';
 import { useAppNav } from '../../lib/appNav';
 
-export function OnboardingCard({ hasUserBooks, starter }: { hasUserBooks: boolean; starter?: boolean }) {
+export function OnboardingCard({ hasUserBooks }: { hasUserBooks: boolean }) {
   const s = useThemedStyles(createStyles);
   const nav = useAppNav();
   const busy = useLibraryJobs((x) => !!x.job);
@@ -20,9 +21,9 @@ export function OnboardingCard({ hasUserBooks, starter }: { hasUserBooks: boolea
   const download = () => nav.open('/library-manager');
 
   return (
-    <View style={[s.card, starter && s.cardInList]} testID="onboarding-card">
+    <View style={s.card} testID="onboarding-card">
       <View style={s.headRow}>
-        <Text style={s.title}>{starter ? 'רוצים את כל הספרייה?' : 'ברוכים הבאים!'}</Text>
+        <Text style={s.title}>ברוכים הבאים!</Text>
         {hasUserBooks ? (
           <Pressable onPress={() => dismiss()} hitSlop={10} accessibilityRole="button" accessibilityLabel="הסתר">
             <Text style={s.close}>✕</Text>
@@ -30,9 +31,7 @@ export function OnboardingCard({ hasUserBooks, starter }: { hasUserBooks: boolea
         ) : null}
       </View>
       <Text style={s.body}>
-        {starter
-          ? 'ספרי ההתחלה למעלה נטענים מהענן בלחיצה. לספרייה המלאה (חיפוש בכל הספרים, כל המפרשים, בלי חיבור) בחרו אחת מהדרכים — אפשר תמיד לשנות בהמשך ממסך ״ניהול ספרייה ועדכונים״.'
-          : 'הספרייה אינה כלולה בהתקנה כדי שהאפליקציה תישאר קלה. בחרו איך להביא ספרים — אפשר תמיד לשנות בהמשך ממסך ״ניהול ספרייה ועדכונים״.'}
+        הספרייה כולה מופיעה למטה: לחיצה על ספר מורידה אותו ופותחת אותו, ואפשר לסמן כמה ספרים או להוריד ספרייה שלמה כדי לעבוד בלי חיבור. אפשר לשנות בכל עת ממסך ״ניהול ספרייה ועדכונים״.
       </Text>
       <Pressable onPress={download} disabled={busy} style={({ pressed }) => [s.primary, busy && s.disabled, pressed && s.pressed]} accessibilityRole="button" testID="onboarding-download">
         <Text style={s.primaryText}>☁︎  הורד ספרייה מוכנה מהענן</Text>
@@ -50,7 +49,6 @@ export function OnboardingCard({ hasUserBooks, starter }: { hasUserBooks: boolea
 const createStyles = (c: Palette) =>
   StyleSheet.create({
     card: { margin: spacing.lg, padding: spacing.lg, borderRadius: radius.lg, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, gap: spacing.md },
-    cardInList: { marginHorizontal: 0, marginTop: spacing.md, marginBottom: 0 },
     headRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
     title: { fontSize: 20, fontWeight: '800', color: c.text, writingDirection: 'rtl' },
     close: { color: c.textMuted, fontSize: 16 },

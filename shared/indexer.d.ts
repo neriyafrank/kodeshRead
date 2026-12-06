@@ -271,7 +271,7 @@ export const SCHEMA_VERSION: number;
 export const USER_ID_BASE: number;
 export const USER_ROOT_NAME: string;
 export const CANONICAL_ORDER: string[];
-export function ensureSchema(db: WriterDb, opts?: { kind?: 'core' | 'user' | 'starter' }): Promise<boolean>;
+export function ensureSchema(db: WriterDb, opts?: { kind?: 'core' | 'user' | 'local' | 'starter' }): Promise<boolean>;
 /** Adds the TOC read indexes to a SMALL writable library (never a large one: see READ_INDEX_MAX_TOC_NODES). */
 export function ensureReadIndexes(db: WriterDb): Promise<'current' | 'added' | 'skipped-large'>;
 export const READ_INDEX_MAX_TOC_NODES: number;

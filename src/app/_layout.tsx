@@ -7,6 +7,7 @@ import { ActivityIndicator, Platform, StyleSheet, Text, View } from 'react-nativ
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 
 import { LibraryProvider } from '../db/LibraryContext';
+import { BookDownloadBanner } from '../components/library/BookDownloadBanner';
 import { CloudDownloadLifecycle, IngestionLifecycle } from '../services/ingestionLifecycle';
 import { useBackGuard } from '../lib/appNav';
 import { ensureRTL } from '../lib/rtl';
@@ -88,6 +89,7 @@ export default function RootLayout() {
               <Stack.Screen name="onboarding" options={{ headerShown: false, gestureEnabled: false }} />
               <Stack.Screen name="about" options={{ title: 'אודות' }} />
             </Stack>
+            <BookDownloadBanner />
           </LibraryProvider>
         ) : (
           <BootScreen error={null} />

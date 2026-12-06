@@ -26,6 +26,14 @@ import { ActivityIndicator, FlatList, Pressable, ScrollView, StyleSheet, Text, T
 import { filterTree, titleMatches, type CatalogNode, type LibraryCatalog } from '../../shared/libraryCatalog';
 import { useLibraryCatalog } from '../db/useLibraryCatalog';
 import { LEFT_CHEVRON, alignRight, inputAlignRight, nativeDir, setWebDir } from '../lib/direction';
+import { planDownloadAll, useBookDownloads } from '../services/bookLibrary';
+import { useBookAvailability } from '../services/bookAvailability';
+import { useBookLibrary } from '../state/bookLibraryStore';
+import { useLibrary } from '../db/LibraryContext';
+import { notify } from '../lib/notify';
+import { useAppNav } from '../lib/appNav';
+import { usePick } from '../state/pickStore';
+import { PickBar } from './library/PickBar';
 import { useLibraryUi } from '../state/libraryStore';
 import { BookIcon, FolderIcon } from './Icons';
 import { radius, spacing, useAppTheme, useThemedStyles, type Palette } from '../theme';
@@ -48,6 +56,15 @@ interface Column {
 
 const rowOf = (n: CatalogNode): Row => (n.kind === 'section' ? { kind: 'section', key: n.id, node: n } : n.kind === 'commentary' ? leafRow(n) : { kind: 'book', key: n.id, node: n });
 const leafRow = (n: CatalogNode): Row => ({ kind: 'commentary', key: n.id, bookId: n.bookId ?? 0, title: n.title ?? n.name, name: n.title ?? n.name, tier: '', leaf: true });
+
+/** Every book id below a node (a book = itself). */
+function bookIdsOf(n: CatalogNode, out: number[] = []): number[] {
+  if (n.kind === 'section') for (const c of n.children ?? []) bookIdsOf(c, out);
+  else if (n.bookId != null) out.push(n.bookId);
+  return out;
+}
+
+const sizeLabel = (n: number | null) => (n == null ? '' : `${(n / 1048576).toFixed(n < 10485760 ? 1 : 0)} MB`);
 
 /** Columns that fit side by side: 2 on phones, 3 on small tablets, 4 on large screens. */
 export function visibleColumnCount(width: number): number {
@@ -110,6 +127,15 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
   const setMode = useLibraryUi((x) => x.setCatalogMode);
   const setPath = useLibraryUi((x) => x.setCatalogPath);
   const showCatalog = useLibraryUi((x) => x.showCatalog);
+  const lib = useLibrary();
+  const nav = useAppNav();
+  const avail = useBookAvailability();
+  const downloads = useBookDownloads();
+  const index = useBookLibrary((x) => x.index);
+  const selecting = usePick((x) => x.selecting);
+  const picked = usePick((x) => x.picked);
+  const setSelecting = usePick((x) => x.setSelecting);
+  const toggle = usePick((x) => x.toggle);
   const [filter, setFilter] = useState('');
   const [width, setWidth] = useState(0);
   const scrollRef = useRef<ScrollViewInstance>(null);
@@ -159,6 +185,29 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
     return col ? col.title.replace(/^מפרשים על /, '') : id;
   };
 
+  /** Right-hand marker of a book: busy spinner, failure, or the cloud mark + size of a book that is not installed yet. */
+  const marker = (bookId: number) => {
+    if (!avail.enabled) return null;
+    if (avail.busy(bookId)) return <ActivityIndicator size="small" color={colors.accent} testID={`book-busy-${bookId}`} />;
+    if (avail.installed(bookId)) return null;
+    const failure = avail.failure(bookId);
+    return (
+      <Text style={[s.cloud, failure ? s.cloudFail : null]} numberOfLines={1} testID={`book-cloud-${bookId}`} accessibilityLabel={failure ? 'ההורדה נכשלה' : 'לא מותקן, ניתן להוריד'}>
+        {failure ? '⚠' : '☁'} {sizeLabel(avail.size(bookId))}
+      </Text>
+    );
+  };
+  const check = (ids: number[], testID: string) => {
+    if (!selecting || !ids.length) return null;
+    const on = ids.every((id) => picked[id]);
+    const some = !on && ids.some((id) => picked[id]);
+    return (
+      <Pressable onPress={() => toggle(ids)} hitSlop={6} style={s.check} accessibilityRole="checkbox" aria-checked={on} testID={testID}>
+        <Text style={[s.checkText, (on || some) && s.checkTextOn]}>{on ? '☑' : some ? '▣' : '☐'}</Text>
+      </Pressable>
+    );
+  };
+
   const renderRow = (row: Row, depth: number, where?: string) => {
     if (row.kind === 'section') {
       const active = path[depth] === row.node.id;
@@ -172,6 +221,7 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
           testID={`tree-sec-${row.node.id}`}
         >
           {active ? <View style={s.activeBar} /> : null}
+          {mode === 'base' ? check(bookIdsOf(row.node), `pick-sec-${row.node.id}`) : null}
           <FolderIcon open={active} />
           <Text style={[s.catName, active && s.catNameActive, depth === 0 && s.catRoot]} numberOfLines={2}>
             {row.node.name}
@@ -215,14 +265,21 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
       }
       return (
         <View style={s.row}>
-          <Pressable onPress={() => onOpenBook(bookId, n.title ?? n.name)} style={({ pressed }) => [s.rowMain, pressed && s.pressed]} accessibilityRole="link" testID={`tree-book-${bookId}`}>
+          {check([bookId], `pick-book-${bookId}`)}
+          <Pressable
+            onPress={() => (selecting ? toggle([bookId]) : onOpenBook(bookId, n.title ?? n.name))}
+            style={({ pressed }) => [s.rowMain, pressed && s.pressed]}
+            accessibilityRole="link"
+            testID={`tree-book-${bookId}`}
+          >
             <BookIcon />
             <View style={s.flex}>
-              <Text style={s.bookTitle} numberOfLines={2}>
+              <Text style={[s.bookTitle, avail.enabled && !avail.installed(bookId) && s.bookRemote]} numberOfLines={2}>
                 {n.title}
               </Text>
               {where ? <Text style={s.where} numberOfLines={1}>{where}</Text> : null}
             </View>
+            {marker(bookId)}
           </Pressable>
         </View>
       );
@@ -246,6 +303,7 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
           </Text>
           {!row.leaf && row.title !== row.name ? <Text style={s.where} numberOfLines={1}>{row.title}</Text> : null}
         </View>
+        {marker(row.bookId)}
         {row.tier ? (
           <Text style={[s.tier, row.tier === 'עיקריים' && s.tierCore]} numberOfLines={1}>
             {row.tier}
@@ -271,6 +329,16 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
       />
     </View>
   );
+
+  /** `הורד הכל`: few missing books come as slices here; a big gap goes to the library manager's all-in-one archive. */
+  const downloadAll = async () => {
+    if (!index) return;
+    const p = planDownloadAll(index, lib.bookIndex.books, true);
+    if (p.mode === 'none') return notify('הספרייה כבר מותקנת', 'כל הספרים נמצאים במכשיר.');
+    if (p.mode === 'archive') return nav.open('/library-manager');
+    const r = await downloads.download(index.books.map((b) => b.appBookId), { bulk: true, label: `מוריד ${p.plan.entries.length} ספרים` });
+    if (r.failed.length) notify('חלק מהספרים לא ירדו', `${r.failed.length} ספרים נכשלו: ${r.failed[0].message}`);
+  };
 
   const libraryEmpty = !!catalog && !catalog.sections.length && !catalog.commentarySections.length;
 
@@ -300,6 +368,16 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
             </Pressable>
           ))}
         </View>
+        {avail.enabled ? (
+          <View style={s.actions}>
+            <Pressable onPress={() => setSelecting(!selecting)} style={[s.actBtn, selecting && s.actBtnOn]} accessibilityRole="button" aria-pressed={selecting} testID="pick-toggle">
+              <Text style={[s.actText, selecting && s.actTextOn]}>{selecting ? 'סיום בחירה' : 'בחירת ספרים'}</Text>
+            </Pressable>
+            <Pressable onPress={downloadAll} style={s.actBtn} accessibilityRole="button" testID="download-all">
+              <Text style={s.actText}>הורד הכל</Text>
+            </Pressable>
+          </View>
+        ) : null}
         <View style={s.filterRow}>
           <TextInput
             value={filter}
@@ -367,6 +445,7 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
           </ScrollView>
         ) : null}
       </View>
+      {selecting ? <PickBar catalog={catalog} /> : null}
     </View>
   );
 }
@@ -418,6 +497,17 @@ const createStyles = (c: Palette) =>
     catNameActive: { color: c.accent },
     count: { fontSize: 12, color: c.textMuted },
     chevron: { fontSize: 18, color: c.textMuted, width: 12, textAlign: 'center' },
+    bookRemote: { color: c.textMuted },
+    cloud: { fontSize: 11, color: c.accent },
+    cloudFail: { color: '#c0392b' },
+    check: { paddingHorizontal: 2 },
+    checkText: { fontSize: 22, color: c.textMuted },
+    checkTextOn: { color: c.accent },
+    actions: { flexDirection: 'row', gap: spacing.sm },
+    actBtn: { flex: 1, minHeight: 36, alignItems: 'center', justifyContent: 'center', borderRadius: radius.md, borderWidth: 1, borderColor: c.accent },
+    actBtnOn: { backgroundColor: c.accent },
+    actText: { color: c.accent, fontWeight: '700', fontSize: 14 },
+    actTextOn: { color: c.surface },
     bookTitle: { fontSize: 16, color: c.text, ...alignRight },
     where: { fontSize: 11, color: c.textMuted, ...alignRight },
     tier: { fontSize: 10, color: c.textMuted, borderRadius: 999, borderWidth: StyleSheet.hairlineWidth, borderColor: c.border, paddingHorizontal: 6, paddingVertical: 1 },

@@ -23,7 +23,7 @@ export const COPY: {
 export interface OnboardingState {
   core?: unknown;
   extended?: unknown;
-  starter?: unknown;
+  localBookCount?: number;
   userBookCount?: number;
 }
 export function hasAnyLibrary(s: OnboardingState): boolean;

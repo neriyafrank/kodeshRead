@@ -25,6 +25,9 @@
  * library BEFORE it is split into core + extended) each index entry also carries `part` and `appBookId`, the id the
  * app routes by (core: as built; extended: + extendedIdBase); map a partner id through its own index entry.
  *
+ * Index entry: { bookId, [part, appBookId], title, category, [filePath, totalLines], role, isCommentary, segmentCount, offset,
+ * length, uncompressedBytes, sha256 } (`filePath` / `totalLines` are optional: shared/bookPack.js validateBookIndex).
+ *
  * Fails when books.pack would exceed 1.9 GiB (GitHub Releases rejects assets of 2 GiB). Node built-ins only.
  */
 'use strict';
@@ -147,6 +150,10 @@ function buildBookPack(o) {
         ...(o.routeSplit ? { part: part[b.id], appBookId: part[b.id] === 'extended' ? b.id + coreLibrary.EXTENDED_ID_BASE : b.id } : {}),
         title: b.title,
         category: catPath(b.category_id),
+        // Optional (an index built before they existed lacks them): the real file_path and the line count, so the app can
+        // match a book it lists against one it already has without downloading it.
+        filePath: b.file_path,
+        totalLines: b.total_lines,
         role,
         isCommentary: !!catalog.isCommentary(b.id),
         segmentCount: paragraphs.length,
