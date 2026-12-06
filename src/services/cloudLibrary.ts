@@ -46,7 +46,7 @@ import { runStagedFlow, STAGE_TITLES, type InstalledState, type Plan } from '../
 import { applyDelta, chooseDelta, DeltaError, deltaKey, deltaPackageOf, deltaStagingName, stageWithFallback, type InstalledDbInfo, type LibraryDelta } from '../../shared/libraryDelta';
 import { clearDownloadState, createHttpEngine, DownloadPausedError, patchDownloadState, readDownloadState, type Connectivity, type DownloadState, type PersistedDownload } from '../../shared/cloudDownload';
 import { checkFreeSpace, cloudManifestUrl, createMemoryIO, existingBytes, formatBytes, packageOf, planPackages, requiredFreeBytesForPlan, stageCloudLibrary, validateCloudManifest, type CloudManifest, type CloudPackageView, type PartsIO } from '../../shared/multipart';
-import { chooseCloudStrategy, createProgressMapper, isCancelledResult, isNotificationCancel, requiredFreeBytesStreaming, specForCloudPackage, specForLocalParts, streamErrorFrom } from '../../shared/streamingDownload';
+import { chooseCloudStrategy, createProgressMapper, isCancelledResult, isStreamIntegrityError, isNotificationCancel, requiredFreeBytesStreaming, specForCloudPackage, specForLocalParts, streamErrorFrom } from '../../shared/streamingDownload';
 import { closeQuietly } from '../db/dbUtils';
 import { CLOUD_PARTS_DIR, coreInfoFromMeta, CORE_DB, CORE_TMP_DB, dbFile, EXTENDED_DB, EXTENDED_TMP_DB, isWeb, removeDbFiles, toAdapter } from '../db/library';
 import { CancelledError, useLibraryJobs } from '../state/libraryJobs';
@@ -395,10 +395,26 @@ async function stageFullPackage(io: PartsIO, pkg: CloudPackageView, manifest: Cl
  * finalize). `dest` is removed on any failure.
  */
 async function downloadPackageTo(io: PartsIO, pkg: CloudPackageView, manifestUrl: string, win: Win, dest: string, finish: (nativeValidated: boolean) => Promise<void>): Promise<void> {
-  const strategy = chooseCloudStrategy({ platform: 'android', streaming: hasStreamingDownloads(), resumableBytes: hasStreamingDownloads() ? await resumableBytesOf(io, pkg) : 0 });
+  const streaming = hasStreamingDownloads();
+  const strategy = chooseCloudStrategy({
+    platform: 'android',
+    streaming,
+    resumableBytes: streaming ? await resumableBytesOf(io, pkg) : 0,
+    streamFailed: streaming && (await streamFailedOf(io)).includes(pkg.fullZipSha256),
+  });
   if (strategy === 'streaming') {
     clearCloudParts([pkg]); // stale bytes of another release / an older engine: free the space the stream needs
-    return streamPackage(io, pkg, manifestUrl, win, dest, finish);
+    try {
+      return await streamPackage(io, pkg, manifestUrl, win, dest, finish);
+    } catch (e) {
+      // Damaged bytes (the decoded DB overran its exact size, a bad archive, a SHA-256 mismatch): streaming again would
+      // repeat the whole transfer unchecked. Stage this package through the verified parts pipeline instead, now and on
+      // every later attempt of this release; anything else (network, server, disk, cancel, pause) is thrown as before.
+      if (!isStreamIntegrityError(e) || cancelled() || !hasRoomForParts(pkg)) throw e;
+      await patchDownloadState(io, { status: 'downloading', error: null, mode: null, streamFailed: [...new Set([...(await streamFailedOf(io)), pkg.fullZipSha256])] });
+      useLibraryJobs.getState().update({ pausable: true, streaming: false });
+      report({ stage: RETRY_VERIFIED_LABEL, fraction: win.total ? win.offset / win.total : 0, detail: win.label, download: 'downloading' });
+    }
   }
   // WorkManager runs the transfer in its own foreground service. The steps after it run under the library session's
   // service when there is one (Android with modules/streaming-download: native finalize, see finalizeNative), else
@@ -497,6 +513,21 @@ async function finalizeNative(pkg: CloudPackageView, tmp: string, win: { offset:
   if (isNotificationCancel(r)) useLibraryJobs.getState().requestCancel();
   if (isCancelledResult(r) || cancelled()) throw new CancelledError();
   throw streamErrorFrom(r);
+}
+
+/** Job stage while a package whose stream failed on its data is downloaded again as verified parts. */
+const RETRY_VERIFIED_LABEL = 'הנתונים נפגמו בדרך — מוריד שוב בחלקים מאומתים…';
+
+/** Packages (fullZipSha256) whose stream failed on its data: staged through the verified parts pipeline from then on. */
+async function streamFailedOf(io: PartsIO): Promise<string[]> {
+  const saved = await readDownloadState(io);
+  return Array.isArray(saved?.streamFailed) ? (saved!.streamFailed as string[]) : [];
+}
+
+/** The parts pipeline keeps the archive next to the database: zip + database + the margin must fit (unknown free space never blocks). */
+function hasRoomForParts(pkg: CloudPackageView): boolean {
+  const free = freeDiskBytes();
+  return free == null || free >= pkg.totalZipBytes + pkg.uncompressedDbBytes + FREE_SPACE_MARGIN_BYTES;
 }
 
 /** Bytes of a resumable parts download of THIS release already on disk (0: none, or bytes of another release). */
@@ -773,7 +804,9 @@ export async function runCloudFlow(
   // A delta that failed earlier in this flow (recorded in the download state, kept across pause / kill) is not tried again.
   const saved = await readDownloadState(io);
   const failed = saved?.manifest && (saved.manifest as { version?: string }).version === manifest.version && Array.isArray(saved.deltaFailed) ? (saved.deltaFailed as string[]) : [];
-  await patchDownloadState(io, { manifest, manifestUrl, plan, status: 'downloading', error: null, mode: null, deltaFailed: failed }); // streamPackage sets mode: 'streaming'
+  // Same for a package whose stream failed on its data (keyed by its fullZipSha256: a new release streams again).
+  const streamFailed = Array.isArray(saved?.streamFailed) ? (saved!.streamFailed as string[]) : [];
+  await patchDownloadState(io, { manifest, manifestUrl, plan, status: 'downloading', error: null, mode: null, deltaFailed: failed, streamFailed }); // streamPackage sets mode: 'streaming'
   const deltaOf = (kind: 'core' | 'extended') => (preview ? null : pickDelta(manifest, kind, installed, failed).delta);
   try {
     const r = await runStagedFlow({
