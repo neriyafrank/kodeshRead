@@ -114,19 +114,27 @@ function flowOf({ state, manifest, plan }) {
  *   install(pkg)        swaps a staged package in
  * A fresh install installs core as soon as it is staged: a cancellation (the next `stage` throws) keeps it installed and
  * usable, and running the same plan again downloads only what is missing. An update stages every package first.
- * @returns {Promise<{ kinds: string[], installed: string[], total: number, books: number }>}
+ * `stage` may return `{ bytes, via }` (bytes actually downloaded, 'delta' | 'full'); `bytesOf(pkg)` = the planned bytes.
+ * @returns {Promise<{ kinds: string[], installed: string[], total: number, books: number, via: Record<string, string> }>}
  */
-async function runStagedFlow({ state, manifest, plan, stage, install }) {
+async function runStagedFlow({ state, manifest, plan, stage, install, bytesOf }) {
   const { packageOf } = require('./multipart');
   const flow = flowOf({ state, manifest, plan });
   const pkgs = flow.packages.map((k) => packageOf(manifest, k));
-  const total = pkgs.reduce((a, p) => a + p.totalZipBytes, 0);
+  // Incremental updates: `bytesOf(pkg)` = what this package will download (its delta's zip when one applies). A stage that
+  // ends up downloading something else (a delta that failed -> the full package) returns `{ bytes }`: the bar is re-scaled.
+  const planned = (p) => (bytesOf ? bytesOf(p) : p.totalZipBytes);
+  let total = pkgs.reduce((a, p) => a + planned(p), 0);
   const installed = [];
   const staged = [];
+  const via = {};
   let offset = 0;
   for (const p of pkgs) {
-    await stage(p, { offset, total, label: STAGE_TITLES[p.kind] });
-    offset += p.totalZipBytes;
+    const r = await stage(p, { offset, total, label: STAGE_TITLES[p.kind] });
+    const used = r && typeof r.bytes === 'number' && r.bytes >= 0 ? r.bytes : planned(p);
+    total += used - planned(p);
+    offset += used;
+    if (r && r.via) via[p.kind] = r.via;
     if (flow.installAsYouGo) {
       await install(p);
       installed.push(p.kind);
@@ -136,7 +144,7 @@ async function runStagedFlow({ state, manifest, plan, stage, install }) {
     await install(p);
     installed.push(p.kind);
   }
-  return { kinds: flow.packages, installed, total, books: pkgs.reduce((a, p) => a + p.bookCount, 0) };
+  return { kinds: flow.packages, installed, total, books: pkgs.reduce((a, p) => a + p.bookCount, 0), via };
 }
 
 module.exports = {

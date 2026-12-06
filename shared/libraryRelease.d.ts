@@ -34,6 +34,8 @@ export function runStagedFlow(a: {
   state: InstalledState;
   manifest: { version: string; extended?: unknown | null };
   plan: Plan;
-  stage: (pkg: CloudPackageView, window: { offset: number; total: number; label: string }) => Promise<void>;
+  stage: (pkg: CloudPackageView, window: { offset: number; total: number; label: string }) => Promise<void | { bytes?: number; via?: 'delta' | 'full' }>;
   install: (pkg: CloudPackageView) => Promise<void>;
-}): Promise<{ kinds: ('core' | 'extended')[]; installed: ('core' | 'extended')[]; total: number; books: number }>;
+  /** Planned download bytes of a package (its delta's zip when one applies); default totalZipBytes. */
+  bytesOf?: (pkg: CloudPackageView) => number;
+}): Promise<{ kinds: ('core' | 'extended')[]; installed: ('core' | 'extended')[]; total: number; books: number; via: Partial<Record<'core' | 'extended', 'delta' | 'full'>> }>;

@@ -1,4 +1,5 @@
 import type { Connectivity, DownloadEngine, DownloadSnapshot, DownloadState, HttpRequest } from './cloudDownload';
+import type { LibraryDelta } from './libraryDelta';
 
 export interface CloudPart {
   name: string;
@@ -22,6 +23,9 @@ export interface CloudPackageView extends CloudPackage {
   kind: 'core' | 'extended';
   zipName: string;
   dbName: string;
+  /** A delta package (shared/libraryDelta.js deltaPackageOf), not a full database. */
+  delta?: boolean;
+  fromVersion?: string;
 }
 
 export type CloudPlan = 'core' | 'extended' | 'full';
@@ -39,6 +43,8 @@ export interface CloudManifest {
   parts: CloudPart[];
   /** The optional expansion pack (extended_library.db); null for releases that ship one database. */
   extended: CloudPackage | null;
+  /** Incremental updates to this version (shared/libraryDelta.js); empty when none apply / older manifests. */
+  deltas: LibraryDelta[];
 }
 
 export interface PartReader {

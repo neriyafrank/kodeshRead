@@ -20,7 +20,7 @@ import { formatBytes, packageOf, planPackages, type CloudManifest } from '../../
 import { useLibrary } from '../../db/LibraryContext';
 import { isWeb } from '../../db/library';
 import { alignRight, isolateLtr } from '../../lib/direction';
-import { countPartsOnDisk, defaultCloudManifestUrl, fetchCloudManifest, isPreviewCloudDownload, pendingCloudDownload, storageVerdict, type PendingCloudDownload } from '../../services/cloudLibrary';
+import { countPartsOnDisk, defaultCloudManifestUrl, deltaPlanBytes, fetchCloudManifest, isPreviewCloudDownload, pendingCloudDownload, storageVerdict, type PendingCloudDownload } from '../../services/cloudLibrary';
 import { useLibraryActions } from '../../services/libraryActions';
 import { useLibraryJobs } from '../../state/libraryJobs';
 import { useLibrarySettings } from '../../state/libraryStore';
@@ -199,6 +199,8 @@ export function CloudLibraryCard({ cloud }: { cloud: CloudManifestState }) {
                       ? `☁︎  הורד ${STAGE_TITLES.core}`
                       : `☁︎  הורד ספרייה מלאה`;
               const testID = action.mode === 'expand' ? 'cloud-download-expand' : action.mode === 'update' ? `cloud-download-update-${plan}` : `cloud-download-${plan}`;
+              // Incremental update (shared/libraryDelta.js): only the changed books are downloaded; the full package is the fallback.
+              const delta = action.mode === 'update' && !isWeb ? deltaPlanBytes(manifest, plan, { core: lib.core?.info ?? null, extended: lib.extended?.info ?? null }) : null;
               return (
                 <View key={plan} style={s.gap}>
                   <Text style={s.body}>{DESCRIPTIONS[plan]}</Text>
@@ -222,7 +224,7 @@ export function CloudLibraryCard({ cloud }: { cloud: CloudManifestState }) {
                   >
                     <Text style={s.primaryText}>{label}</Text>
                     <Text style={s.hintOnAccent} testID={`${testID}-size`}>
-                      {isolateLtr(`${formatBytes(p.totalZipBytes)} · ${p.bookCount.toLocaleString('he-IL')} ספרים`)}
+                      {isolateLtr(delta ? `עדכון חלקי: ${formatBytes(delta.bytes)} במקום ${formatBytes(delta.fullBytes)}` : `${formatBytes(p.totalZipBytes)} · ${p.bookCount.toLocaleString('he-IL')} ספרים`)}
                     </Text>
                   </Pressable>
                 </View>

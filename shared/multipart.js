@@ -26,6 +26,7 @@
 
 const releases = require('./libraryRelease');
 const dl = require('./cloudDownload');
+const libraryDelta = require('./libraryDelta');
 
 /** Release tag of the (single, complete) cloud library. */
 const CLOUD_RELEASE_TAG = releases.LIBRARY_TAG;
@@ -78,6 +79,8 @@ function validateCloudManifest(m) {
     builtAt: m.builtAt ? String(m.builtAt) : null,
     ...core,
     extended,
+    // Incremental updates (shared/libraryDelta.js): optional; a broken entry is dropped, never fatal (the full packages stay).
+    deltas: libraryDelta.validateDeltas(m.deltas, m.version).deltas,
   };
 }
 

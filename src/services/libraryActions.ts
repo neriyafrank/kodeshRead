@@ -299,7 +299,10 @@ export function useLibraryActions() {
                 // A core installed while the expansion is still to come (or not wanted) is the "core" stage.
                 useLibrarySettings.getState().setInstalledCloud(version, kind === 'core' && manifest.extended ? 'core' : 'full');
               },
-            });
+            },
+            // The installed databases: a delta of the manifest (shared/libraryDelta.js) upgrades them in place of the
+            // full download, with an automatic fall back to it.
+            { core: lib.core?.info ?? null, extended: lib.extended?.info ?? null });
             // Installed and reopened: only now does the session end with "success" (heads-up), so a tap opens a ready library.
             const title = STAGE_TITLES[plan === 'extended' ? 'extended' : plan === 'core' ? 'core' : 'full'];
             return `ספריית הליבה הותקנה מהענן — ${title} (גרסה ${manifest.version}): ${books.toLocaleString('he-IL')} ספרים`;

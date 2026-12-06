@@ -99,6 +99,26 @@ try {
     builtAt: '2026-11-20T10:00:00.000Z',
     ...stages.core.pkg,
     extended: stages.extended.pkg,
+    // An incremental update (shared/libraryDelta.js) from another version: validated, never applied in the browser preview
+    // (no installed database of that version): the flow must download exactly the full parts.
+    deltas: [
+      {
+        kind: 'core',
+        format: 1,
+        fromVersion: 'e2e-older',
+        toVersion: (over && over.version) || 'cloud-e2e-1',
+        schemaVersion: 6,
+        baseFingerprint: 'a'.repeat(64),
+        targetFingerprint: 'b'.repeat(64),
+        changedBooks: 1,
+        removedBooks: 0,
+        targetDbBytes: stages.core.db.length,
+        uncompressedDbBytes: 4096,
+        totalZipBytes: 100,
+        fullZipSha256: 'c'.repeat(64),
+        parts: [{ name: 'core_library.delta.e2e-older.db.zip.part-01', sizeBytes: 100, sha256: 'd'.repeat(64) }],
+      },
+    ],
     ...over,
   });
   const cloud = { current: manifestOf() };

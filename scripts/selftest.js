@@ -1335,6 +1335,8 @@ async function main() {
   await releaseTests();
   // 12. Cloud library: external-content FTS parity, classical_full scope, multi-part download.
   await cloudLibraryTests();
+  // 27. Incremental (delta) library updates: stable ids, snapshot + deltas, apply == full package, fallback, tabs.
+  await require('./selftest-delta').libraryDeltaTests({ check, ROOT });
   await resumableIngestionTests();
   await refAlignTests();
   await commentaryLinksPhase1aTests();
@@ -2362,8 +2364,8 @@ async function finalizeSessionTests() {
     assert.ok(/await ensureNotificationPermission\(\);\s*const note = ongoingNotification\(state\);/.test(sess), 'POST_NOTIFICATIONS asked before the session starts');
     assert.ok(/\} finally \{\s*await end\(outcome, message, tier\);/.test(sess), 'the session always ends (success, failure, cancel, pause)');
     // native finalize of a resumable (WorkManager) download; the HTTP stream is quick_check-ed natively
-    assert.ok(/finalize: nativeFinalize \? \(\) => finalizeNative\(pkg, tmp, win\) : undefined/.test(cloud) && /specForLocalParts\(pkg, /.test(cloud));
-    assert.ok(/validateSqlite: true \}\);/.test(cloud) && /quickCheck: !validated/.test(cloud) && /quickCheck: !r\.validated/.test(cloud), 'JS quick_check only when the native one did not pass');
+    assert.ok(/finalize: nativeFinalize \? \(\) => finalizeNative\(pkg, dest, win\) : undefined/.test(cloud) && /specForLocalParts\(pkg, /.test(cloud));
+    assert.ok(/validateSqlite: true \}\);/.test(cloud) && /quickCheck: !validated/.test(cloud) && /await finish\(!!r\.validated\)/.test(cloud), 'JS quick_check only when the native one did not pass');
     // no second foreground service from the background while the session holds the process
     assert.ok(/sessionHoldsProcess\(\) \? swap\(\) : withJobService\(LABELS\.installing, swap\)/.test(cloud));
     assert.ok(/native && !sessionHoldsProcess\(\) \? withJobService\(LABELS\.assembling, fn\) : fn\(\)/.test(cloud));
@@ -2371,7 +2373,7 @@ async function finalizeSessionTests() {
     const install = cloud.slice(cloud.indexOf('install: async (p: CloudPackageView)'), cloud.indexOf('hooks.onInstalled(p.kind'));
     assert.ok(install.indexOf('await waitForInstallWindow(cancelled)') >= 0 && install.indexOf('await waitForInstallWindow(cancelled)') < install.indexOf('hooks.installCore()'), 'wait for the install window, then swap');
     assert.ok(install.indexOf('await dropStaged(io, p.kind)') > install.indexOf('hooks.installCore()'), 'the staged record goes only after the swap');
-    assert.ok(/await markStaged\(io, pkg, manifest\.version, tmp, validated\)/.test(cloud) && /await markStaged\(io, pkg, manifest\.version, tmp, !!r\.validated\)/.test(cloud));
+    assert.ok(/await markStaged\(io, pkg, manifest\.version, tmp, validated\)/.test(cloud) && /await finish\(!!r\.validated\)/.test(cloud) && /await markStaged\(io, pkg, manifest\.version, tmp, false\)/.test(cloud));
     assert.ok(/if \(await stagedReadyOf\(io, pkg, manifest\.version, tmp\)\)/.test(cloud), 'a staged package is installed without a new download');
     assert.ok(/if \(p\.staged\) return true;/.test(cloud), 'auto-resume on launch');
     assert.ok(/staged, status: 'verifying', packages: \{ \[pkg\.kind\]: null \}/.test(cloud) && /if \(staged && \(status === 'idle' \|\| status === 'completed'\)\) status = 'verifying';/.test(cloud), 'a staged package counts as in flight (the transfer said completed)');
@@ -3212,7 +3214,7 @@ async function starterPackTests() {
       const install = ctx.slice(from, ctx.indexOf('removeCore: () =>', from));
       assert.ok(install.indexOf('installStagedCore') < install.indexOf("if (lib.starter) await dropStarter(released.has('starter'))"), 'the starter DB is deleted only after the swap succeeded (and only once its connection was closed)');
       assert.ok(/async function dropStarter\(released: boolean\)[\s\S]{0,400}deleteStarterDatabase\(\)/.test(ctx));
-      assert.ok(install.includes('remapTabs(lib.bookIndex, next.bookIndex)') && install.includes('buildLibrary(core, lib.user, null,'));
+      assert.ok(/reconcileTabState\(prev, lib\.bookIndex\)/.test(ctx) && install.includes('buildLibrary(core, lib.user, null,'));
       assert.ok(!/removeDbFiles\(USER_DB|deleteUserDatabase/.test(ctx + lib), 'user_library.db is never touched by the upgrade');
       assert.ok(/export const STARTER_DB = 'starter_library.db'/.test(lib));
       assert.ok(ctx.includes('removeCore') && ctx.includes('lib.starter ?? (await openStarterDatabase()'), 'removing the core goes back to starter mode');

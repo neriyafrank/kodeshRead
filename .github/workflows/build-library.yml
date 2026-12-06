@@ -16,6 +16,14 @@ name: Build cloud library
 # GitHub Releases rejects files of 2 GB and more, hence the parts; every step deletes its input
 # before the next one starts, so the runner never holds two multi-GB copies.
 #
+# Incremental (delta) updates (scripts/library-delta.js, shared/libraryDelta.js): the previous releases' snapshots
+# (`library-snapshot-<version>.json.gz`, kept on library-latest) make the ids of this build STABLE (stabilize: categories
+# by path, books by file_path, every book's paragraph / TOC rows in its reserved block), and after the split every package
+# is diffed per book against each snapshot: `<kind>_library.delta.<from>.db.zip.part-NN` (a small SQLite database with
+# the changed books' rows + the ids to drop) is listed in `manifest.deltas` with both fingerprints. The app applies it to
+# a copy of the installed database and falls back to the full package on any mismatch. The full packages are always
+# published as before; older apps ignore `deltas`.
+#
 # Instant cloud starter: while the full database still exists, scripts/export-starter-packs.js cuts the
 # curated foundational books (+ Rashi / Onkelos / Tosafot and their exact ref_links) into tiny
 # `starter-<slug>.json.gz` packs and `starter-catalog.json`. They are published to their OWN release
@@ -33,6 +41,11 @@ on:
         # a Personal Use License 1.0 and must not be redistributed as a release. Keep shared/about.js in sync.
         options:
           - Sivan22/otzaria-library
+      delta_history:
+        # How many previous library versions get an incremental update to this one (0: no deltas, only the snapshot).
+        description: Delta updates from the last N versions
+        type: string
+        default: '3'
       include_extra_books:
         # The repository's `extraBooks/אוצריא/...` tree (Peninei Halacha, Steinsaltz, Mishnat Eretz Israel, Rav Kook ...):
         # merged into the same categories as the main אוצריא books (build-db.js --extra-books, after the main books).
@@ -98,6 +111,18 @@ jobs:
         with:
           node-version: 22 # node:sqlite (FTS5) needs >= 22.13
 
+      - name: Fetch previous library snapshots (incremental updates)
+        # The input of the stabilize step (stable ids) and of the release step (deltas). None (first run, or a release
+        # without snapshots) = a full-only release that starts the snapshot chain. Never fails the build.
+        run: |
+          set -uo pipefail
+          mkdir -p "$WORK/prev-snapshots"
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern 'library-snapshot-*.json.gz' --dir "$WORK/prev-snapshots" --clobber \
+              || echo "::warning::no previous library snapshot could be downloaded: this release has no delta updates"
+          fi
+          ls -l "$WORK/prev-snapshots"
+
       - name: Fetch source (${{ inputs.source_repo }})
         env:
           OTZARIA_EXTRA_BOOKS: ${{ inputs.include_extra_books && '1' || '0' }}
@@ -120,6 +145,14 @@ jobs:
           if [ "${links:-0}" -lt 1 ]; then echo "::error::no line-exact links were ingested from links/"; exit 1; fi
           # The text files and the downloaded archives are not needed any more.
           rm -rf "$WORK/src"
+          df -h "$WORK" | tail -1
+
+      - name: Stabilize ids (incremental updates)
+        # Same ids as the previous release for every unchanged category / book / paragraph / TOC row (a copy of the database
+        # is rewritten, then renamed over it). Before the starter / book-pack exports and the split: they all ship these ids.
+        run: |
+          set -euo pipefail
+          node scripts/library-delta.js stabilize --db="$WORK/full_library.db" --snapshots-dir="$WORK/prev-snapshots" --layout-out="$WORK/layout.json"
           df -h "$WORK" | tail -1
 
       - name: Validate the full database
@@ -163,6 +196,19 @@ jobs:
           node scripts/cloud-release.js validate --db="$WORK/core_library.db" --stats="$WORK/stats.json"
           node scripts/cloud-release.js validate --db="$WORK/extended_library.db" --stats="$WORK/extended-stats.json"
 
+      - name: Incremental updates (snapshot + deltas)
+        # Additive: a failure here only means this release has no deltas (and the next one none from it).
+        id: deltas
+        continue-on-error: true
+        env:
+          DELTA_HISTORY: ${{ inputs.delta_history }}
+        run: |
+          set -euo pipefail
+          node scripts/library-delta.js release --core="$WORK/core_library.db" --extended="$WORK/extended_library.db" \
+            --layout="$WORK/layout.json" --snapshots-dir="$WORK/prev-snapshots" --out-dir="$WORK/delta" \
+            --stats="$WORK/deltas.json" --history="${DELTA_HISTORY:-3}"
+          ls -l "$WORK/delta"
+
       - name: Compress (deflate .zip, one per database)
         run: |
           set -euo pipefail
@@ -173,6 +219,15 @@ jobs:
             ls -l "${name}_library.db.zip"
             unzip -tq "${name}_library.db.zip"
           done
+          # Delta databases (a few MB each): one .zip each, the delta .db is the only entry.
+          if [ -d delta ]; then
+            ( cd delta
+              for f in *_library.delta.*.db; do
+                [ -e "$f" ] || continue
+                zip -9 -q "$f.zip" "$f" && rm -f "$f"
+                unzip -tq "$f.zip"
+              done )
+          fi
 
       - name: Split into 1.5 GB parts
         run: |
@@ -184,6 +239,11 @@ jobs:
             split -b "$PART_SIZE" -d -a 2 --numeric-suffixes=1 "${name}_library.db.zip" "parts/${name}_library.db.zip.part-"
             rm -f "${name}_library.db.zip"
           done
+          for z in delta/*_library.delta.*.db.zip; do
+            [ -e "$z" ] || continue
+            split -b "$PART_SIZE" -d -a 2 --numeric-suffixes=1 "$z" "parts/$(basename "$z").part-"
+            rm -f "$z"
+          done
           ls -l parts
           if find parts -type f -size +2000M | grep -q .; then echo "::error::a part is 2 GB or larger"; exit 1; fi
 
@@ -192,6 +252,7 @@ jobs:
           set -euo pipefail
           node scripts/cloud-release.js manifest --stats="$WORK/stats.json" --parts-dir="$WORK/parts" \
             --extended-stats="$WORK/extended-stats.json" --extended-parts-dir="$WORK/parts" \
+            --deltas="$WORK/deltas.json" --deltas-parts-dir="$WORK/parts" \
             --source-repo="${{ inputs.source_repo }}" --scope="$LIBRARY_SCOPE" \
             --out="$WORK/library-manifest.json"
           cat "$WORK/library-manifest.json"
@@ -224,6 +285,23 @@ jobs:
               [ "$attempt" = 3 ] && { echo "::error::upload of $f failed"; exit 1; }
               sleep $((attempt * 20))
             done
+          done
+          # Incremental updates: the delta parts and THIS release's snapshot (the next build diffs against it).
+          for f in parts/*_library.delta.*.db.zip.part-* delta/library-snapshot-*.json.gz; do
+            [ -e "$f" ] || continue
+            for attempt in 1 2 3; do
+              if gh release upload "$RELEASE_TAG" "$f" --repo "$GITHUB_REPOSITORY" --clobber; then break; fi
+              [ "$attempt" = 3 ] && { echo "::warning::upload of $f failed (no delta from / to this version)"; break; }
+              sleep $((attempt * 20))
+            done
+          done
+          # Deltas of an older build, and snapshots older than the delta history, are dropped.
+          keep=$(node -e "try{console.log(require(process.argv[1]).keepSnapshots.join('\n'))}catch{}" "$WORK/deltas.json")
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | { grep -E '^(core|extended)_library\.delta\..+\.db\.zip\.part-|^library-snapshot-.+\.json\.gz$' || true; } | while read -r a; do
+            case "$a" in
+              library-snapshot-*) [ -z "$keep" ] || printf '%s\n' "$keep" | grep -qxF "$a" || gh release delete-asset "$RELEASE_TAG" "$a" --repo "$GITHUB_REPOSITORY" -y ;;
+              *) [ -f "parts/$a" ] || gh release delete-asset "$RELEASE_TAG" "$a" --repo "$GITHUB_REPOSITORY" -y ;;
+            esac
           done
           # Drop parts of an older, longer build.
           gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | { grep -E '^(core|extended)_library\.db\.zip\.part-' || true; } | while read -r a; do
@@ -309,7 +387,7 @@ jobs:
             if [ -f "$manifest" ]; then
               echo
               echo '```json'
-              MANIFEST="$manifest" node -e "const m=require(process.env.MANIFEST);console.log(JSON.stringify({version:m.version,books:m.bookCount,paragraphs:m.paragraphCount,zipMB:Math.round(m.totalZipBytes/1048576),dbMB:Math.round(m.uncompressedDbBytes/1048576),parts:(m.parts||[]).length},null,2))" || echo "(manifest unreadable)"
+              MANIFEST="$manifest" node -e "const m=require(process.env.MANIFEST);console.log(JSON.stringify({version:m.version,books:m.bookCount,paragraphs:m.paragraphCount,zipMB:Math.round(m.totalZipBytes/1048576),dbMB:Math.round(m.uncompressedDbBytes/1048576),parts:(m.parts||[]).length,deltas:(m.deltas||[]).map((d)=>d.kind+' from '+d.fromVersion+': '+d.changedBooks+' changed, '+d.removedBooks+' removed, '+Math.round(d.totalZipBytes/1048576)+' MB')},null,2))" || echo "(manifest unreadable)"
               echo '```'
             else
               echo

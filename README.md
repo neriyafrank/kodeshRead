@@ -575,6 +575,42 @@ reason plus a copyable diagnostic (HTTP status, bytes downloaded vs. expected, h
 `fullZipSha256`, streamed into `core_library.db.tmp`, checked (`PRAGMA quick_check` + meta) and installed with the
 awaited `File.move()` swap. Logic: `shared/cloudDownload.js` + `shared/multipart.js` (self-tested), UI `src/components/library/CloudLibraryCard.tsx`.
 
+### Incremental (delta) updates
+
+A new cloud version no longer means downloading the whole library again. Every build publishes, next to the full packages
+(unchanged, always the fallback), **delta packages**: `<kind>_library.delta.<fromVersion>.db.zip.part-NN`, one per package
+(core / extended) and per previous version (input `delta_history`, default 3; `0` = no deltas), listed in `manifest.deltas[]`
+(`kind, fromVersion, toVersion, schemaVersion, baseFingerprint, targetFingerprint, changedBooks, removedBooks, targetDbBytes,
+uncompressedDbBytes, totalZipBytes, fullZipSha256, parts`). Older apps ignore the field.
+
+How it works (`shared/libraryDelta.js`, `scripts/library-delta.js`):
+
+1. **Stable ids** (`library-delta.js stabilize`, right after indexing, before validation / starter packs / book pack / split):
+   the fresh build is rewritten so that every category keeps its id by path, every book by `file_path`, and every book's
+   paragraph / TOC rows keep their id block (each block has ~12.5% slack; a book that outgrows it moves above the high-water
+   mark; ids are never reused). The previous layout comes from the newest `library-snapshot-<version>.json.gz` on the release.
+2. **Snapshot + deltas** (`library-delta.js release`, after the split): per package a content hash of every book (book row,
+   paragraphs, TOC, owned links / ref_links) + the package **fingerprint** -> `library-snapshot-<version>.json.gz`; against each
+   previous snapshot a delta = a small SQLite database (`delta_info`, target `meta` + `categories`, `removed_books`, the rows of the
+   changed / new books). A delta larger than 60% of its package (or whose zip is not smaller than the full zip) is not published.
+3. **On the device** (`src/services/cloudLibrary.ts`): when a delta goes from the installed version / part / schema to the cloud
+   version, the card shows `עדכון חלקי: 12 MB במקום 1.4 GB` and the flow downloads the delta with the same engines (WorkManager /
+   streaming, per-part + whole-zip SHA-256, pause / resume, one progress bar), copies the installed database to the staging name,
+   ATTACHes the delta and applies it in ONE transaction (FTS rows removed / added through the content view), checking the **base
+   fingerprint** before and the **target fingerprint** after (meta, categories and books in full + COUNT / SUM aggregates over covering
+   indexes), then `PRAGMA quick_check` + the meta checks, and installs it with the unchanged swap. The active database is never written.
+   **Any** failure (another base, a tampered delta, no space, an apply error) deletes the delta + the copy, records the delta as failed for
+   this flow and downloads the full package instead; a cancel / pause is never a fallback.
+4. **Tabs & history**: ids are stable, so tabs and history keep their books; a book that moved is followed by title + folder
+   (`shared/tabRemap.js`, `shared/readingHistory.js`), and a tab of the expansion is parked while the expansion is being replaced and
+   comes back once it is installed.
+
+Publishing the next version with deltas: just run **Build cloud library** again (default `delta_history` = 3). The first run after this
+feature has no snapshot yet, so it publishes full packages + the first snapshot; every later run publishes deltas from the last 3 versions.
+Locally: `node scripts/library-delta.js stabilize --db=full.db --snapshots-dir=prev --layout-out=layout.json`, `split-library.js`,
+`library-delta.js release --core=… --extended=… --layout=layout.json --snapshots-dir=prev --out-dir=delta --stats=deltas.json`,
+`cloud-release.js manifest … --deltas=deltas.json`; check a delta with `library-delta.js apply --base=old.db --delta=x.delta.db --out=new.db`.
+
 ### Streaming download (Android)
 
 On Android builds the download is **true streaming with on-the-fly decompression** (`modules/streaming-download`, a local

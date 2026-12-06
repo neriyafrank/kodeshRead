@@ -581,6 +581,23 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > (`tocColumns.buildTocTree` `labelUntitled`: `פרק א – פרק ג`, else `ללא כותרת`; display only). Sample fixture: the real
 > `raw_library/sample/extraBooks/.../אורות התשובה.txt` (id 18, section מחשבה ומוסר). Self-tested (`extra books:`), `e2e:library` / `e2e:search`.
 
+> **Incremental (delta) library updates (no schema change):** `shared/libraryDelta.js` + `scripts/library-delta.js`. CI: `stabilize`
+> (after build-db, before validate / starter packs / book pack / split) rewrites the full build with STABLE ids from the newest
+> `library-snapshot-<version>.json.gz` on `library-latest` (`planLayout`: categories by path, books by file_path, per-book paragraph /
+> TOC id blocks with `slackOf` slack, moved above the high-water mark when outgrown, ids never reused; links / ref_links ids unused);
+> `release` (after the split, `continue-on-error`) writes the new snapshot (per package: book content hashes + `fingerprint`) and per
+> previous snapshot (input `delta_history`, default 3) a delta SQLite DB per package (`DELTA_SCHEMA`: delta_info, meta, categories,
+> removed_books, rows of changed books; skipped above `MAX_DELTA_RATIO`), zipped + split as `<kind>_library.delta.<from>.db.zip.part-NN`,
+> listed by `cloud-release.js manifest --deltas=` in `manifest.deltas` (`multipart.validateCloudManifest` drops broken entries).
+> App: `cloudLibrary.ts` `stagePackage` -> `stageWithFallback`: `pickDelta` (`chooseDelta`: installed version / part / schema /
+> not local / not failed this flow / smaller) -> `stageViaDelta` (same download engines into `<kind>_library.delta.db`, copy of the
+> installed DB to the staging name, ATTACH, `applyDelta`: base fingerprint, one transaction, target fingerprint, then quick_check +
+> `validateStagedCloud` + `markStaged`); any failure but cancel / pause -> `discardDelta`, `deltaFailed` in the download state, full
+> package (window re-scaled; `runStagedFlow` `bytesOf` / `{ bytes, via }`). Card: `deltaPlanBytes` (`עדכון חלקי: X במקום Y`).
+> Tabs: `shared/tabRemap.js` `reconcileTabs` in `LibraryContext.publish` (same id, else title + folder, else parked until the book is
+> back: the expansion during an update). Self-tested (`scripts/selftest-delta.js`, `delta:` / `tabs:` checks: two real builds, apply ==
+> published package row for row, integrity failures, rollback, manifest, CI order), `e2e:library` (manifest with deltas, web = full).
+
 ### Key Architectural Decision: Pre-Built Bundled SQLite Database
 - The entire library is **bundled inside the APK** (zero runtime file importing needed on the device).
 - A build-time Node.js ingestion script (`scripts/build-db.js`) runs on the developer's PC before building the app. It parses Otzaria folders, `.txt` files (with HTML heading tags), and commentary links into a single pre-indexed SQLite database (`assets/db/library.db`) with **SQLite FTS5**, book acronyms/aliases, and clean TOC reference keys.

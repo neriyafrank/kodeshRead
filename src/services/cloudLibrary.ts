@@ -43,11 +43,12 @@ import { openDatabaseAsync } from 'expo-sqlite';
 import { hasStagedPackage, isStagedReady, LABELS, stagedRecord, stageOfNativePhase, STAGES } from '../../shared/finalizeSession';
 import { readMeta, SCHEMA_VERSION } from '../../shared/indexer';
 import { runStagedFlow, STAGE_TITLES, type InstalledState, type Plan } from '../../shared/libraryRelease';
+import { applyDelta, chooseDelta, DeltaError, deltaKey, deltaPackageOf, deltaStagingName, stageWithFallback, type InstalledDbInfo, type LibraryDelta } from '../../shared/libraryDelta';
 import { clearDownloadState, createHttpEngine, DownloadPausedError, patchDownloadState, readDownloadState, type Connectivity, type DownloadState, type PersistedDownload } from '../../shared/cloudDownload';
 import { checkFreeSpace, cloudManifestUrl, createMemoryIO, existingBytes, formatBytes, packageOf, planPackages, requiredFreeBytesForPlan, stageCloudLibrary, validateCloudManifest, type CloudManifest, type CloudPackageView, type PartsIO } from '../../shared/multipart';
 import { chooseCloudStrategy, createProgressMapper, isCancelledResult, isNotificationCancel, requiredFreeBytesStreaming, specForCloudPackage, specForLocalParts, streamErrorFrom } from '../../shared/streamingDownload';
 import { closeQuietly } from '../db/dbUtils';
-import { CLOUD_PARTS_DIR, coreInfoFromMeta, CORE_TMP_DB, dbFile, EXTENDED_TMP_DB, isWeb, removeDbFiles, toAdapter } from '../db/library';
+import { CLOUD_PARTS_DIR, coreInfoFromMeta, CORE_DB, CORE_TMP_DB, dbFile, EXTENDED_DB, EXTENDED_TMP_DB, isWeb, removeDbFiles, toAdapter } from '../db/library';
 import { CancelledError, useLibraryJobs } from '../state/libraryJobs';
 import { deviceDownloadEngine, hasNativeBackgroundDownloads, nativeTransferWasStopped, stopNativeDownload } from './backgroundDownload';
 import { hasStreamingDownloads, removeStreamTemp, runStreamingDownload } from './streamingDownload';
@@ -252,7 +253,7 @@ const pauseRequested = () => useLibraryJobs.getState().stopRequested === 'pause'
  * (SQLite/core_library.db.tmp | extended_library.db.tmp). `win` maps its download bytes onto the unified bar of the
  * whole flow. Throws DownloadPausedError on a pause (the bytes stay for the next run), DownloadError on a fatal failure.
  */
-async function stagePackage(pkg: CloudPackageView, manifest: CloudManifest, manifestUrl: string, win: { offset: number; total: number; label: string }): Promise<void> {
+async function stagePackage(pkg: CloudPackageView, manifest: CloudManifest, manifestUrl: string, win: Win, delta: LibraryDelta | null): Promise<{ bytes: number; via: 'delta' | 'full' } | void> {
   const io = nativePartsIO();
   const tmp = tmpDbOf(pkg.kind);
   // Staged + validated by an earlier run that could not install it (backgrounded without the service, or killed):
@@ -267,13 +268,137 @@ async function stagePackage(pkg: CloudPackageView, manifest: CloudManifest, mani
       console.warn('staged library no longer valid: downloading it again', e);
     }
   }
+  // Incremental update first (shared/libraryDelta.js): any failure but a cancel / pause falls back to the full package.
+  return stageWithFallback({
+    pkg,
+    delta,
+    window: win,
+    viaDelta: (d, w) => stageViaDelta(io, pkg, d, manifest, manifestUrl, w),
+    viaFull: (w) => stageFullPackage(io, pkg, manifest, manifestUrl, w),
+    isAbort: (e) => e instanceof CancelledError || cancelled() || (e as { paused?: boolean })?.paused === true,
+    onFallback: async (e, d) => {
+      console.warn(`delta update ${deltaKey(d)} failed, downloading the full package instead:`, e instanceof Error ? e.message : e);
+      await discardDelta(io, d, manifest);
+      const cur = await readDownloadState(io);
+      const failed = Array.isArray(cur?.deltaFailed) ? (cur!.deltaFailed as string[]) : [];
+      await patchDownloadState(io, { deltaFailed: [...new Set([...failed, deltaKey(d)])] });
+      report({ stage: DELTA_FALLBACK_STAGE, fraction: null, detail: win.label, download: 'downloading' });
+    },
+  });
+}
+
+type Win = { offset: number; total: number; label: string };
+const DELTA_STAGE = 'מעדכן את הספרייה (עדכון חלקי)…';
+const DELTA_FALLBACK_STAGE = 'העדכון החלקי לא הותאם — מוריד את הספרייה המלאה…';
+/** The installed database a delta of `kind` is applied to (a copy of it). */
+const installedDbOf = (kind: 'core' | 'extended') => (kind === 'extended' ? EXTENDED_DB : CORE_DB);
+/** Absolute file-system path of a database file (ATTACH takes a path, not a file:// URI). */
+const pathOf = (name: string) => decodeURIComponent(dbFile(name).uri.replace(/^file:\/\//, ''));
+
+/** Deletes everything a delta attempt left behind (its parts, its database, the half-applied copy). */
+async function discardDelta(io: PartsIO, d: LibraryDelta, manifest: CloudManifest): Promise<void> {
+  const view = deltaPackageOf(manifest, d);
+  clearCloudParts([view]);
+  for (const name of [view.dbName, tmpDbOf(d.kind)]) {
+    try {
+      removeDbFiles(name);
+      removeStreamTemp(name);
+    } catch (e) {
+      console.warn('could not remove a delta file', e);
+    }
+  }
+  await dropStaged(io, d.kind);
+  await patchDownloadState(io, { packages: { [d.kind]: null } });
+}
+
+/**
+ * Incremental update of ONE package: the delta (a small SQLite database, zipped + split like the packages) is downloaded
+ * by the same engines (WorkManager / streaming, SHA-256 of every part and of the zip), the INSTALLED database is copied to
+ * the staging name, the delta is applied to the copy in one transaction (shared/libraryDelta.js applyDelta: the base
+ * fingerprint must be the release the delta was cut from, the result's fingerprint must be the published package's),
+ * then PRAGMA quick_check + the usual meta checks run and the copy is recorded as staged: from here it is installed
+ * exactly like a full download. The active database is never written.
+ */
+async function stageViaDelta(io: PartsIO, pkg: CloudPackageView, d: LibraryDelta, manifest: CloudManifest, manifestUrl: string, win: Win): Promise<void> {
+  const view = deltaPackageOf(manifest, d);
+  const tmp = tmpDbOf(pkg.kind);
+  const base = dbFile(installedDbOf(pkg.kind));
+  if (!base.exists) throw new Error('הספרייה המותקנת לא נמצאה');
+  const free = freeDiskBytes();
+  const need = d.targetDbBytes + d.uncompressedDbBytes + d.totalZipBytes + FREE_SPACE_MARGIN_BYTES;
+  if (free != null && free < need) throw new Error(`אין מספיק מקום לעדכון חלקי (${formatBytes(need)})`);
   await dropStaged(io, pkg.kind);
   removeDbFiles(tmp);
   removeStreamTemp(tmp);
+  removeDbFiles(view.dbName);
+  removeStreamTemp(view.dbName);
+  // 1. The delta itself: downloaded, SHA-256 verified and unzipped into SQLite/<kind>_library.delta.db.
+  await downloadPackageTo(io, view, manifestUrl, win, view.dbName, async () => undefined);
+  // 2. A copy of the installed database (the active one stays untouched and open).
+  report({ stage: DELTA_STAGE, fraction: null, detail: `${win.label} · מעתיק את הספרייה המותקנת`, download: 'completed' });
+  setSessionStage(STAGES.VALIDATING, null, DELTA_STAGE, { force: true });
+  await base.copy(dbFile(tmp));
+  // 3. Apply + verify (base fingerprint, one transaction, target fingerprint).
+  const db = await openDatabaseAsync(tmp);
+  let closed = false;
+  try {
+    await db.execAsync('PRAGMA journal_mode = DELETE;');
+    await db.runAsync('ATTACH DATABASE ? AS delta', [pathOf(view.dbName)]);
+    const r = await applyDelta(
+      { all: (sql, params) => db.getAllAsync(sql, params as (string | number | null)[]), exec: (sql) => db.execAsync(sql) },
+      {
+        alias: 'delta',
+        expect: d,
+        isCancelled: cancelled,
+        onStep: (step) => report({ stage: DELTA_STAGE, fraction: null, detail: `${win.label} · ${DELTA_STEP_TEXT[step] ?? 'מחיל שינויים'}`, download: 'completed' }),
+      },
+    );
+    await db.execAsync('DETACH DATABASE delta;');
+    await closeQuietly(db);
+    closed = true;
+    console.log(`delta update ${deltaKey(d)}: ${r.changedBooks} changed / ${r.removedBooks} removed book(s) in ${r.ms} ms`);
+  } catch (e) {
+    if (!closed) await closeQuietly(db);
+    if (e instanceof DeltaError && e.code === 'cancelled') throw new CancelledError();
+    throw e;
+  } finally {
+    removeDbFiles(view.dbName);
+  }
+  // 4. quick_check + meta (version / part / schema), then the copy is THE staged package.
+  report({ stage: LABELS.validating, fraction: null, detail: win.label, download: 'completed' });
+  await validateStagedCloud(manifest.version, tmp, partOf(pkg, manifest), { quickCheck: true });
+  await markStaged(io, pkg, manifest.version, tmp, false);
+  clearCloudParts([view]);
+}
+
+const DELTA_STEP_TEXT: Record<string, string> = { base: 'מאמת את הספרייה המותקנת', target: 'מאמת את התוצאה' };
+const FREE_SPACE_MARGIN_BYTES = 200 * 1024 * 1024;
+
+/** The full package (the pre-delta path): downloaded, verified, unzipped, validated and recorded as staged. */
+async function stageFullPackage(io: PartsIO, pkg: CloudPackageView, manifest: CloudManifest, manifestUrl: string, win: Win): Promise<void> {
+  const tmp = tmpDbOf(pkg.kind);
+  await dropStaged(io, pkg.kind);
+  removeDbFiles(tmp);
+  removeStreamTemp(tmp);
+  await downloadPackageTo(io, pkg, manifestUrl, win, tmp, async (validated) => {
+    report({ stage: LABELS.validating, fraction: null, detail: win.label, download: 'completed' });
+    setSessionStage(STAGES.VALIDATING, null, win.label, { force: true });
+    // The native quick_check passed: only the instant meta / version / part / table checks are left for JS.
+    await validateStagedCloud(manifest.version, tmp, partOf(pkg, manifest), { quickCheck: !validated });
+    await markStaged(io, pkg, manifest.version, tmp, validated);
+  });
+}
+
+/**
+ * Downloads one package (full or delta) into the SQLite database `dest` and runs `finish(nativeValidated)` on it: the
+ * Android stream (modules/streaming-download) or the resumable parts pipeline (WorkManager / DownloadTask + native or JS
+ * finalize). `dest` is removed on any failure.
+ */
+async function downloadPackageTo(io: PartsIO, pkg: CloudPackageView, manifestUrl: string, win: Win, dest: string, finish: (nativeValidated: boolean) => Promise<void>): Promise<void> {
   const strategy = chooseCloudStrategy({ platform: 'android', streaming: hasStreamingDownloads(), resumableBytes: hasStreamingDownloads() ? await resumableBytesOf(io, pkg) : 0 });
   if (strategy === 'streaming') {
     clearCloudParts([pkg]); // stale bytes of another release / an older engine: free the space the stream needs
-    return streamPackage(io, pkg, manifest, manifestUrl, win);
+    return streamPackage(io, pkg, manifestUrl, win, dest, finish);
   }
   // WorkManager runs the transfer in its own foreground service. The steps after it run under the library session's
   // service when there is one (Android with modules/streaming-download: native finalize, see finalizeNative), else
@@ -288,7 +413,7 @@ async function stagePackage(pkg: CloudPackageView, manifest: CloudManifest, mani
       r = await stageCloudLibrary(io, pkg, {
         manifestUrl,
         engine: deviceDownloadEngine(partsDir()),
-        dbName: tmp,
+        dbName: dest,
         window: win,
         isCancelled: cancelled,
         isPauseRequested: pauseRequested,
@@ -298,22 +423,18 @@ async function stagePackage(pkg: CloudPackageView, manifest: CloudManifest, mani
         sleep: safeSleep,
         yieldFn: () => Promise.resolve(),
         keepAwake: (fn) => withKeepAwake(CLOUD_KEEP_AWAKE_TAG, () => (native && !sessionHoldsProcess() ? withJobService(LABELS.assembling, fn) : fn())),
-        finalize: nativeFinalize ? () => finalizeNative(pkg, tmp, win) : undefined,
+        finalize: nativeFinalize ? () => finalizeNative(pkg, dest, win) : undefined,
       });
     } catch (e) {
       if (cancelled()) throw new CancelledError();
       throw e;
     }
-    report({ stage: LABELS.validating, fraction: null, detail: win.label, download: 'completed' });
-    setSessionStage(STAGES.VALIDATING, null, win.label, { force: true });
-    // The native quick_check passed: only the instant meta / version / part / table checks are left for JS.
-    await validateStagedCloud(manifest.version, tmp, partOf(pkg, manifest), { quickCheck: !r.validated });
-    await markStaged(io, pkg, manifest.version, tmp, !!r.validated);
+    await finish(!!r.validated);
   };
   try {
     await (native || sessionHoldsProcess() ? run() : withJobService('מוריד ספרייה מהענן…', run));
   } catch (e) {
-    removeDbFiles(tmp); // the parts stay: the next attempt resumes
+    removeDbFiles(dest); // the parts stay: the next attempt resumes
     throw e;
   }
 }
@@ -392,8 +513,7 @@ async function resumableBytesOf(io: PartsIO, pkg: CloudPackageView): Promise<num
  * a kill (no bytes are kept), so the job shows only "ביטול"; a pause requested anyway stops it like a cancel and is
  * recorded as paused (the next run restarts this package; packages already installed stay installed).
  */
-async function streamPackage(io: PartsIO, pkg: CloudPackageView, manifest: CloudManifest, manifestUrl: string, win: { offset: number; total: number; label: string }): Promise<void> {
-  const tmp = tmpDbOf(pkg.kind);
+async function streamPackage(io: PartsIO, pkg: CloudPackageView, manifestUrl: string, win: Win, tmp: string, finish: (nativeValidated: boolean) => Promise<void>): Promise<void> {
   useLibraryJobs.getState().update({ pausable: false, streaming: true });
   // Nothing of this package survives an interruption: the saved progress is that of the packages before it.
   await patchDownloadState(io, { mode: 'streaming', progress: { done: win.offset, total: win.total } });
@@ -431,10 +551,7 @@ async function streamPackage(io: PartsIO, pkg: CloudPackageView, manifest: Cloud
         await patchDownloadState(io, { status: 'error', error: { code: err.code, message: err.message, diagnostic: err.diagnostic } });
         throw err;
     });
-    report({ stage: LABELS.validating, fraction: null, detail: win.label, download: 'completed' });
-    setSessionStage(STAGES.VALIDATING, null, win.label, { force: true });
-    await validateStagedCloud(manifest.version, tmp, partOf(pkg, manifest), { quickCheck: !validated });
-    await markStaged(io, pkg, manifest.version, tmp, validated);
+    await finish(validated);
   } catch (e) {
     removeDbFiles(tmp);
     removeStreamTemp(tmp);
@@ -519,6 +636,38 @@ export interface CloudFlowHooks {
   onInstalled: (kind: 'core' | 'extended', version: string) => void;
 }
 
+/** The installed databases a delta can be applied to (their meta: version / part / schema / source). */
+export interface InstalledDatabases {
+  core: InstalledDbInfo | null;
+  extended: InstalledDbInfo | null;
+}
+
+/** The delta that upgrades the installed `kind` database to the manifest's version (pure choice, shared/libraryDelta.js). */
+export function pickDelta(manifest: CloudManifest, kind: 'core' | 'extended', installed: InstalledDatabases, failed: string[] = []) {
+  let fullZipBytes: number;
+  try {
+    fullZipBytes = packageOf(manifest, kind).totalZipBytes;
+  } catch {
+    return { delta: null, reason: 'no-deltas' as const };
+  }
+  return chooseDelta({ manifest, kind, installed: installed[kind], schemaVersion: SCHEMA_VERSION, fullZipBytes, failed });
+}
+
+/** Download size of a plan with the deltas that apply (the card's "עדכון חלקי" line); null when no delta applies. */
+export function deltaPlanBytes(manifest: CloudManifest, plan: Plan, installed: InstalledDatabases): { bytes: number; fullBytes: number; kinds: ('core' | 'extended')[] } | null {
+  let bytes = 0;
+  let fullBytes = 0;
+  const kinds: ('core' | 'extended')[] = [];
+  for (const kind of planPackages(manifest, plan).packages) {
+    const full = packageOf(manifest, kind).totalZipBytes;
+    const d = pickDelta(manifest, kind, installed).delta;
+    fullBytes += full;
+    bytes += d ? d.totalZipBytes : full;
+    if (d) kinds.push(kind);
+  }
+  return kinds.length ? { bytes, fullBytes, kinds } : null;
+}
+
 /** A cloud download that did not finish (paused, failed, or interrupted by a kill): the card's "המשך הורדה". */
 export interface PendingCloudDownload {
   status: DownloadState;
@@ -584,7 +733,7 @@ export async function discardCloudDownload(): Promise<void> {
 /** The staging DBs of a flow that will not be installed (cancel / discard): never left behind as gigabytes. */
 function removeStagedDbs(): void {
   if (isWeb) return;
-  for (const name of [CORE_TMP_DB, EXTENDED_TMP_DB]) {
+  for (const name of [CORE_TMP_DB, EXTENDED_TMP_DB, deltaStagingName('core'), deltaStagingName('extended')]) {
     try {
       removeDbFiles(name);
     } catch (e) {
@@ -603,7 +752,14 @@ function removeStagedDbs(): void {
  * Every package is resumable (parts on disk, Range), pausable and SHA-256 verified; the flow is recorded in
  * cloud-download.json so a pause, a kill or a reboot continues it. Returns the installed book count.
  */
-export async function runCloudFlow(manifest: CloudManifest, manifestUrl: string, plan: Plan, state: InstalledState, hooks: CloudFlowHooks): Promise<{ books: number; kinds: ('core' | 'extended')[] }> {
+export async function runCloudFlow(
+  manifest: CloudManifest,
+  manifestUrl: string,
+  plan: Plan,
+  state: InstalledState,
+  hooks: CloudFlowHooks,
+  installed: InstalledDatabases = { core: null, extended: null },
+): Promise<{ books: number; kinds: ('core' | 'extended')[]; via: Partial<Record<'core' | 'extended', 'delta' | 'full'>> }> {
   const preview = isPreviewCloudDownload();
   const io = cloudIO();
   if (!io) throw new Error('הורדת ספרייה אינה נתמכת בתצוגה המקדימה בדפדפן');
@@ -614,13 +770,18 @@ export async function runCloudFlow(manifest: CloudManifest, manifestUrl: string,
     throw new Error(storageVerdict(manifest, plan, free).message ?? 'אין מספיק מקום פנוי');
   }
   // (A saved download of another release is never continued: the controller drops partials of another fullZipSha256.)
-  await patchDownloadState(io, { manifest, manifestUrl, plan, status: 'downloading', error: null, mode: null }); // streamPackage sets mode: 'streaming'
+  // A delta that failed earlier in this flow (recorded in the download state, kept across pause / kill) is not tried again.
+  const saved = await readDownloadState(io);
+  const failed = saved?.manifest && (saved.manifest as { version?: string }).version === manifest.version && Array.isArray(saved.deltaFailed) ? (saved.deltaFailed as string[]) : [];
+  await patchDownloadState(io, { manifest, manifestUrl, plan, status: 'downloading', error: null, mode: null, deltaFailed: failed }); // streamPackage sets mode: 'streaming'
+  const deltaOf = (kind: 'core' | 'extended') => (preview ? null : pickDelta(manifest, kind, installed, failed).delta);
   try {
     const r = await runStagedFlow({
       state,
       manifest,
       plan,
-      stage: (p: CloudPackageView, win) => (preview ? stagePackageForPreview(p, manifestUrl, win) : stagePackage(p, manifest, manifestUrl, win)),
+      bytesOf: (p: CloudPackageView) => deltaOf(p.kind)?.totalZipBytes ?? p.totalZipBytes,
+      stage: (p: CloudPackageView, win) => (preview ? stagePackageForPreview(p, manifestUrl, win) : stagePackage(p, manifest, manifestUrl, win, deltaOf(p.kind))),
       install: async (p: CloudPackageView) => {
         if (!preview) {
           // Background handoff: the swap runs now if the session's service holds the process or the app is in front;
@@ -643,7 +804,7 @@ export async function runCloudFlow(manifest: CloudManifest, manifestUrl: string,
       },
     });
     await clearDownloadState(io);
-    return { books: r.books, kinds: r.kinds };
+    return { books: r.books, kinds: r.kinds, via: r.via };
   } catch (e) {
     if (e instanceof CancelledError || cancelled()) {
       await clearDownloadState(io);

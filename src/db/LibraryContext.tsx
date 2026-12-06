@@ -14,7 +14,8 @@ import { safeSleep } from '../lib/safeSleep';
 import { setHistoryBooks } from '../state/historyStore';
 import { useReaderReturns } from '../state/readerReturnStore';
 import { useSearch } from '../state/searchStore';
-import { useTabs } from '../state/tabsStore';
+import { useTabs, type ReaderTab } from '../state/tabsStore';
+import { reconcileTabs, type ParkedTab } from '../../shared/tabRemap';
 import { closeQuietly, releasable, releaseDb, releaseQuietly } from './dbUtils';
 import { cleanupOrphanedStreamTempsOnStartup } from '../services/streamingDownload';
 import { readMeta } from '../../shared/indexer';
@@ -182,29 +183,27 @@ async function dropStarter(released: boolean): Promise<void> {
 }
 
 /**
- * After the full library replaced the cloud starter books: a tab keeps working when the book has a
- * different id in the new library (another release) but the same title in the same folder.
+ * Open tabs follow their books into the newly published library (shared/tabRemap.js): same id + title, else title +
+ * folder; a tab whose book is gone for now (the expansion between its removal and its re-install during an update) is
+ * parked and comes back when its book does. In memory only: a tab parked when the app quits is gone, as before.
  */
-function remapTabs(prev: BookIndex, next: BookIndex) {
-  const byKey = new Map<string, number | null>();
-  for (const b of next.books.values()) {
-    const key = `${b.title}\u0000${b.categoryPath}`;
-    byKey.set(key, byKey.has(key) ? null : b.id);
-  }
-  useTabs.setState((s) => ({
-    tabs: s.tabs.map((t) => {
-      if (next.books.get(t.bookId)?.title === t.bookTitle) return t;
-      const old = prev.books.get(t.bookId);
-      const id = old ? byKey.get(`${old.title}\u0000${old.categoryPath}`) : null;
-      return id != null ? { ...t, bookId: id } : t;
-    }),
-  }));
+let parkedTabs: ParkedTab<ReaderTab>[] = [];
+function reconcileTabState(prev: BookIndex | null, next: BookIndex) {
+  const s = useTabs.getState();
+  const r = reconcileTabs({ tabs: s.tabs, parked: parkedTabs, prevBooks: prev?.books ?? null, nextBooks: next.books });
+  parkedTabs = r.parked;
+  if (!r.changed) return;
+  useTabs.setState((st) => {
+    const activeTabId = r.tabs.some((t) => t.tabId === st.activeTabId) ? st.activeTabId : (r.tabs[0]?.tabId ?? null);
+    const pendingJump = st.pendingJump && r.tabs.some((t) => t.tabId === st.pendingJump?.tabId) ? st.pendingJump : null;
+    return { tabs: r.tabs, activeTabId, pendingJump };
+  });
 }
 
 /** Drops tabs / search scopes whose book disappeared or changed (core swapped, book deleted). */
 function pruneStaleReferences(index: BookIndex) {
   const valid = (bookId: number, title: string) => index.books.get(bookId)?.title === title;
-  useTabs.getState().pruneTabs((t) => valid(t.bookId, t.bookTitle));
+  // (tabs: reconcileTabState, before this runs)
   const scope = useSearch.getState().scope;
   if (scope.kind === 'book' && !valid(scope.bookId, scope.title)) useSearch.getState().setScope({ kind: 'all' });
   if (scope.kind === 'books') {
@@ -226,7 +225,9 @@ export function LibraryProvider({ fallback, children }: ProviderProps) {
   const busy = useRef<Promise<void>>(Promise.resolve());
 
   const publish = useCallback((lib: Library) => {
+    const prev = current.current?.bookIndex ?? null;
     current.current = lib;
+    reconcileTabState(prev, lib.bookIndex);
     pruneStaleReferences(lib.bookIndex);
     // Reading history keeps book ids of the library it was recorded in: re-point them (title + folder) at this one.
     setHistoryBooks(lib.bookIndex.books);
@@ -350,9 +351,8 @@ export function LibraryProvider({ fallback, children }: ProviderProps) {
                   await closeQuietly(core.db);
                   throw e;
                 }
-                // Starter books (or an older, smaller library) -> the complete library: open tabs
-                // follow their books (same title + folder).
-                if (lib.starter || lib.core) remapTabs(lib.bookIndex, next.bookIndex);
+                // Starter books / an older library -> the new one: open tabs follow their books in publish()
+                // (reconcileTabState: same id, else title + folder; the expansion's tabs are parked until it is back).
                 publish(next);
               },
               warn: (w) => console.warn(`library install: ${w.step} failed (ignored)`, w.message),
