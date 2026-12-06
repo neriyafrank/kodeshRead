@@ -376,6 +376,10 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
             <Pressable onPress={downloadAll} style={s.actBtn} accessibilityRole="button" testID="download-all">
               <Text style={s.actText}>הורד הכל</Text>
             </Pressable>
+            {/* Whole corpora (תנ"ך, ש"ס, הלכה ...) with a commentary level: the library manager's "הורדה לפי מאגרים" card. */}
+            <Pressable onPress={() => nav.open('/library-manager')} style={s.actBtn} accessibilityRole="button" testID="open-corpus-download">
+              <Text style={s.actText}>מאגרים</Text>
+            </Pressable>
           </View>
         ) : null}
         <View style={s.filterRow}>

@@ -2,7 +2,8 @@
  * Download / update of the pre-built core library from a GitHub Release.
  *
  *   1. manifest.json (version, counts, size, SHA-256) from the configured URL
- *      (default: app.json extra.libraryManifestUrl = .../releases/latest/download/manifest.json).
+ *      (default: app.json extra.libraryManifestUrl = the cloud library-manifest.json of `library-latest`; a multi-part cloud
+ *      manifest is returned as `cloud` and installed by the cloud flow, see library-manager.tsx).
  *      A URL ending in .gz / .zip / .db is downloaded directly, without a manifest.
  *   2. the compressed DB is downloaded with live progress into the document directory
  *   3. integrity: byte size + native SHA-256 against the manifest
@@ -21,6 +22,7 @@ import { File, FileMode, Paths } from 'expo-file-system';
 import { openDatabaseAsync } from 'expo-sqlite';
 
 import { readMeta, SCHEMA_VERSION } from '../../shared/indexer';
+import { validateCloudManifest, type CloudManifest } from '../../shared/multipart';
 import { compressionOf, decompressStream, isDirectAssetUrl, resolveAssetUrl, validateManifest, type Compression, type ReleaseManifest } from '../../shared/release';
 import { closeQuietly } from '../db/dbUtils';
 import { coreInfoFromMeta, CORE_TMP_DB, dbFile, EXTENDED_TMP_DB, isWeb, removeDbFiles, toAdapter } from '../db/library';
@@ -28,7 +30,8 @@ import { chooseReleaseStrategy, createProgressMapper, isCancelledResult, isNotif
 import { CancelledError, formatMB, useLibraryJobs } from '../state/libraryJobs';
 import { hasStreamingDownloads, removeStreamTemp, runStreamingDownload } from './streamingDownload';
 
-const FALLBACK_MANIFEST_URL = 'https://github.com/neriyafrank/kodeshRead/releases/latest/download/manifest.json';
+// The cloud library's manifest (`library-latest`). `releases/latest` is the app's APK release: it holds no library.
+const FALLBACK_MANIFEST_URL = 'https://github.com/neriyafrank/kodeshRead/releases/download/library-latest/library-manifest.json';
 const DOWNLOAD_NAME = 'core_library.download';
 
 export function defaultManifestUrl(): string {
@@ -37,8 +40,10 @@ export function defaultManifestUrl(): string {
 }
 
 export interface ReleaseInfo {
-  /** null when the URL points straight at a library file. */
+  /** null when the URL points straight at a library file (or at a cloud manifest: `cloud`). */
   manifest: ReleaseManifest | null;
+  /** The URL is a multi-part cloud library-manifest.json (installed through the cloud flow, never downloadCore). */
+  cloud?: CloudManifest;
   assetUrl: string;
   compression: Compression;
   /** Compressed size if known. */
@@ -58,6 +63,14 @@ export async function fetchReleaseInfo(url: string): Promise<ReleaseInfo> {
   } catch {
     throw new Error('קובץ ה-manifest אינו JSON תקין');
   }
+  // A multi-part cloud manifest (library-manifest.json of a library release, e.g. library-latest / library-classic-latest).
+  let cloud: CloudManifest | null = null;
+  try {
+    cloud = validateCloudManifest(json);
+  } catch {
+    cloud = null;
+  }
+  if (cloud) return { manifest: null, cloud, assetUrl: u, compression: 'zip', size: cloud.totalZipBytes + (cloud.extended?.totalZipBytes ?? 0) };
   const manifest = validateManifest(json, SCHEMA_VERSION);
   return { manifest, assetUrl: resolveAssetUrl(u, manifest), compression: manifest.compression, size: manifest.size };
 }

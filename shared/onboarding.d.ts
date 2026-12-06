@@ -11,6 +11,9 @@ export const COPY: {
     coreBody: string;
     fullLabel: string;
     fullBody: string;
+    subtitleSome: string;
+    pickLabel: string;
+    pickBody: string;
     later: string;
     installedTitle: string;
     installedSubtitle: string;

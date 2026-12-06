@@ -69,6 +69,11 @@ export default function OnboardingScreen() {
     setSeen(true);
     nav.goHome();
   }, [setSeen, nav]);
+  /** "בחירת מאגרים להורדה": Home underneath, the library manager (its corpus card) on top: Back returns Home. */
+  const pickCorpora = useCallback(() => {
+    finish();
+    setTimeout(() => nav.open('/library-manager'), 0);
+  }, [finish, nav]);
 
   return (
     <View style={[s.screen, { paddingTop: insets.top } /* bottom inset: root layout */]} testID="onboarding-screen">
@@ -93,7 +98,7 @@ export default function OnboardingScreen() {
         testID="onboarding-pager"
       >
         <Page width={width} testID="onboarding-page-3">
-          <ActionPage onFinish={finish} />
+          <ActionPage onFinish={finish} onPickCorpora={pickCorpora} />
         </Page>
         <Page width={width} testID="onboarding-page-2">
           <StudyPage />
@@ -184,7 +189,7 @@ function StudyPage() {
 }
 
 /** Screen 3: the real download actions (the same `downloadCloud` flow as the library manager) or "enter the library". */
-function ActionPage({ onFinish }: { onFinish: () => void }) {
+function ActionPage({ onFinish, onPickCorpora }: { onFinish: () => void; onPickCorpora: () => void }) {
   const s = useThemedStyles(createStyles);
   const c = useAppTheme();
   const lib = useLibrary();
@@ -193,6 +198,7 @@ function ActionPage({ onFinish }: { onFinish: () => void }) {
   const recorded = useLibrarySettings((x) => x.installedCloud);
   const { state, retry, manifestUrl } = useCloudManifest();
 
+  // Books downloaded one by one do not count as "installed" here: the download choices stay on offer (the copy says they exist).
   const installed = hasAnyLibrary({ core: lib.core, extended: lib.extended, userBookCount: lib.userBookCount });
   const manifest = state.status === 'ready' ? state.manifest : null;
   const canDownload = !busy && (!isWeb || isPreviewCloudDownload());
@@ -232,7 +238,7 @@ function ActionPage({ onFinish }: { onFinish: () => void }) {
         {COPY.action.title}
       </Text>
       <Text style={s.subtitle} testID="onboarding-action-subtitle">
-        {COPY.action.subtitle}
+        {lib.localBookCount > 0 ? COPY.action.subtitleSome : COPY.action.subtitle}
       </Text>
 
       {state.status === 'loading' ? <ActivityIndicator color={c.accent} testID="onboarding-loading" /> : null}
@@ -272,6 +278,13 @@ function ActionPage({ onFinish }: { onFinish: () => void }) {
           })
         : null}
       {isWeb && !isPreviewCloudDownload() ? <Text style={s.body}>{COPY.action.webOnly}</Text> : null}
+
+      {lib.onDemand ? (
+        <Pressable onPress={onPickCorpora} style={({ pressed }) => [s.outlined, s.fullWidth, pressed && s.pressed]} accessibilityRole="button" testID="onboarding-pick-corpora">
+          <Text style={s.outlinedText}>{COPY.action.pickLabel}</Text>
+          <Text style={s.meta}>{COPY.action.pickBody}</Text>
+        </Pressable>
+      ) : null}
 
       <Pressable onPress={onFinish} hitSlop={10} style={s.later} accessibilityRole="button" testID="onboarding-later">
         <Text style={s.link}>{COPY.action.later}</Text>

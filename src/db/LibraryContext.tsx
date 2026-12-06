@@ -54,6 +54,8 @@ export interface Library {
   userBookCount: number;
   /** Books of the local library (downloaded on demand). */
   localBookCount: number;
+  /** Ids of the books downloaded one by one (the local on-demand library; empty when it is not used). */
+  localIds: ReadonlySet<number>;
   /** Bumped on every refresh, so screens re-fetch the tree etc. */
   generation: number;
 }
@@ -171,8 +173,10 @@ async function buildLibrary(core: Library['core'], user: SQLiteDatabase, localDb
     local = null;
   }
   let localBookCount = 0;
+  let localIds: ReadonlySet<number> = new Set<number>();
   if (local && onDemand) {
     const ids = new Set<number>();
+    localIds = ids;
     for (const r of await local.getAllAsync<{ id: number }>('SELECT id FROM books WHERE is_complete = 1')) ids.add(Number(r.id));
     localBookCount = ids.size;
     sources.push({ name: 'local', adapter: toAdapter(local), idBase: 0, ids });
@@ -200,7 +204,7 @@ async function buildLibrary(core: Library['core'], user: SQLiteDatabase, localDb
     if (id >= USER_ID_BASE) userBookCount++;
     else coreBookCount++;
   }
-  return { adapter, bookIndex, fts, core, extended: core ? extended : null, user, local, onDemand, coreBookCount, userBookCount, localBookCount, generation };
+  return { adapter, bookIndex, fts, core, extended: core ? extended : null, user, local, onDemand, coreBookCount, userBookCount, localBookCount, localIds, generation };
 }
 
 /**

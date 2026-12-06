@@ -330,7 +330,7 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > book), `openBook.ts` (`useOpenBook`: installed opens, else download then open), `bookAvailability.ts`, `BookDownloadBanner.tsx` (global progress + ביטול),
 > `LibraryColumns.tsx` (`☁ size` markers, tap = download + open, `בחירת ספרים` multi-select with `PickBar.tsx`: ticked books / folders + commentary level
 > ללא / עיקריים / הכל, `הורד הכל`), Quick Jump `quick-jump-remote-<id>` cards (download, re-resolve the typed reference, open it), history entries of a book not
-> on the device (download + open), the manager's `DownloadedBooksCard` (count, `בדוק עדכונים`, `עדכן ספרים`, remove). `useLibraryCatalog` builds the tree from
+> on the device (download + open), the manager's `DownloadedBooksCard` (count, `בדוק עדכוני ספרים` / `עדכן ספרים` = fresh index then sha256, remove; index retry). `useLibraryCatalog` builds the tree from
 > the index (`remote` option of `catalogCache`). The legacy `starter_library.db` is deleted on first launch (`removeLegacyStarterDatabase`). CI fails loudly when
 > the book pack is missing. Self-tested (section 28 `on-demand:` in `scripts/selftest-ondemand.js`: row-for-row parity with the source, Range plan, network
 > faults, corrupt slice, cancel + rollback, router ownership, partial downloads), `e2e:library` (mocked Range CDN: tree with `☁`, tap-download-open, drawer, multi-select).
@@ -447,6 +447,20 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > `· לא נמצא בספרייה` to the label). `library-manager.tsx` = one primary card (`CloudLibraryCard`: human-readable installed stage, book
 > count, size, build date, the main download / expand / resume action, `בדוק עדכונים`) + a collapsed-by-default `מתקדם / ייבוא ידני`
 > accordion (`advanced-toggle`: technical stats, `CloudPackageDetails`, custom URL + `הורד והתקן`, build from Otzaria folder, destructive remove).
+>
+> **Download by corpus (`הורדה לפי מאגרים`, on-demand libraries, no schema change):** `shared/corpusDownload.js` groups the cloud catalog
+> (index + pairing) into `preset` corpora (`corpora.js` base presets: תנ"ך, משנה, בבלי, ירושלמי, משנה תורה, שולחן ערוך = base books only) and
+> `shelf` corpora (every `linkCategories.LINK_CATEGORIES` top section; the shelves together hold every cloud book once). Levels = the tree's
+> ללא / עיקריים / הכל (`expandWithCommentaries`; `all` on a shelf also brings the shelf's unpaired books); `groupStatus` = installed /
+> partial / none + missing bytes. `CorpusDownloadCard.tsx` (manager, after `CloudLibraryCard`): `corpus-level-*`, `corpus-row-<kind>-<id>`
+> checkboxes with `corpus-status-*`, `corpus-summary`, `corpus-download` (missing books only, one bulk job; confirm above
+> `SLICES_MAX_BYTES`), `corpus-remove` (downloaded copies of the ticked corpora; `Library.localIds`), `corpus-clear`. Entry points: the tree
+> toolbar `open-corpus-download` (`מאגרים`), onboarding screen 3 `onboarding-pick-corpora` (marks seen, Home + manager). Manager audit: the
+> advanced URL defaults to the cloud `library-manifest.json` (`releases/latest` is the APK release: the old `manifest.json` default was a 404);
+> `fetchReleaseInfo` returns a multi-part cloud manifest as `cloud` and `הורד והתקן מהכתובת` installs it through `downloadCloud` (checks the
+> URL first when it was not checked); `remove-core` = `הסר את חבילת הספרייה` (on-demand books stay); the cloud card's `בדוק עדכונים` also
+> refreshes the book index; onboarding screen 3 says so when books were already downloaded (`subtitleSome`). Self-tested (`on-demand: download
+> by corpus`), `e2e:library` (status, בבלי download, remove, onboarding shortcut).
 
 > **APK on GitHub Actions:** `.github/workflows/build-android-apk.yml` (workflow_dispatch, `publish_release` input) builds the
 > arm64 APK on `ubuntu-latest` without EAS (`db:ensure` -> `expo prebuild` -> `assembleRelease` -> `keren-zavit-<short-sha>.apk`,

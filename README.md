@@ -412,9 +412,12 @@ Nothing is bundled in the APK. On the device there are two SQLite databases in t
     study bar, and the commentary drawer (`זמינים להורדה`: one tap per commentary, or `הורד מפרשים עיקריים`).
   * *Multi-select*: `בחירת ספרים` ticks books or whole folders and a commentary level (ללא / עיקריים / הכל);
     `הורד הכל` downloads every missing book (or leaves a big gap to the all-in-one archive of the manager).
+  * *By corpus* (settings → **הורדה לפי מאגרים**, also `מאגרים` in the tree toolbar and on the last onboarding
+    screen): tick whole corpora (תנ"ך, משנה, בבלי, ירושלמי, משנה תורה, שולחן ערוך, or any top section such as מדרש /
+    שו"ת / חסידות) with a commentary level; each row shows what the device already holds, `מחק מהמכשיר` removes them.
   * *Full library later*: installing `core_library.db` / `extended_library.db` purges the local copies it
     covers (nothing else changes: tabs, history and settings stay). A new library version re-downloads only
-    the books whose `sha256` changed (manager: **בדוק עדכונים** / **עדכן ספרים**). The index is cached on the
+    the books whose `sha256` changed (manager: **בדוק עדכוני ספרים** / **עדכן ספרים**). The index is cached on the
     device, so the whole tree shows offline. Self-tested (section 28) and in `e2e:library`.
 * **ניהול ספרייה ועדכונים** (the **ניהול** button in the Library header):
   * *Core library*: installed version, build date, source, books / paragraphs / links / size.

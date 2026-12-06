@@ -456,6 +456,54 @@ async function onDemandBooksTests({ check, ROOT, openWritable, openDb }) {
     assert.deepStrictEqual(bp.planUpdates(index, installed).map((e) => e.appBookId), [b.appBookId], 'only the book whose slice changed (books not in the index are left alone)');
     assert.ok(c);
   });
+
+  await check('on-demand: download by corpus (מאגרים): presets = base books, shelves cover every book, commentary levels, device status', () => {
+    const cd = require(path.join(ROOT, 'shared/corpusDownload.js'));
+    const catalog = libraryCatalog.buildLibraryCatalog(bp.catalogDataFromIndex(index));
+    const cloud = { inCloud: (id) => index.byApp.has(id) };
+    const groups = cd.corpusGroups(catalog, cloud);
+    const byId = new Map(groups.map((g) => [g.id, g]));
+    const tanach = byId.get('preset:tanach');
+    assert.ok(tanach && tanach.kind === 'preset' && tanach.label === 'תנ"ך', groups.map((g) => g.id).join());
+    const gen = index.books.find((b) => b.title === 'בראשית' && !b.isCommentary);
+    assert.ok(tanach.baseIds.includes(gen.appBookId), 'בראשית is in the תנ"ך preset');
+    for (const g of groups.filter((x) => x.kind === 'preset')) for (const id of g.baseIds) assert.ok(!catalog.isCommentary(id), `${g.label}: base books only`);
+    assert.ok(groups.every((g) => g.baseIds.length || g.shelfIds.length), 'empty groups are left out');
+    // The shelves together hold every cloud book exactly once.
+    const shelved = groups.filter((g) => g.kind === 'shelf').flatMap((g) => g.shelfIds);
+    assert.strictEqual(new Set(shelved).size, shelved.length, 'one shelf per book');
+    assert.deepStrictEqual([...shelved].sort((x, y) => x - y), index.books.map((b) => b.appBookId).sort((x, y) => x - y), 'shelves cover the whole cloud library');
+    // Commentary levels: none = base, main = + top commentaries, all = + every paired one and the rest of the shelf.
+    const none = cd.groupBookIds(catalog, tanach, 'none', cloud);
+    const main = cd.groupBookIds(catalog, tanach, 'main', cloud);
+    const all = cd.groupBookIds(catalog, tanach, 'all', cloud);
+    assert.deepStrictEqual(none, tanach.baseIds);
+    assert.ok(main.length > none.length && all.length >= main.length, `${none.length} / ${main.length} / ${all.length}`);
+    assert.ok(main.includes(catalog.commentariesOf(gen.appBookId)[0].bookId), 'the first commentary (Onkelos) comes with ״עיקריים״');
+    for (const c of catalog.commentariesOf(gen.appBookId)) assert.ok(all.includes(c.bookId), `${c.name} comes with ״הכל״`);
+    const shelf = byId.get('shelf:tanach');
+    for (const id of shelf.shelfIds) assert.ok(cd.groupBookIds(catalog, shelf, 'all', cloud).includes(id), 'a whole shelf with ״הכל״');
+    // A selection of several groups: union without duplicates, personal books never.
+    const sel = cd.selectionBookIds(catalog, groups, ['preset:tanach', 'shelf:tanach'], 'main', cloud);
+    assert.strictEqual(new Set(sel).size, sel.length, 'no duplicates');
+    assert.ok(sel.every((id) => index.byApp.has(id)), 'only cloud books');
+    assert.deepStrictEqual(cd.selectionBookIds(catalog, groups, [], 'all', cloud), []);
+    // Device status: installed / partial / none, missing bytes from the index.
+    const sizeOf = (id) => index.byApp.get(id).length;
+    const none0 = cd.groupStatus(main, { installed: new Set(), sizeOf });
+    assert.strictEqual(none0.state, 'none');
+    assert.strictEqual(none0.missingBytes, main.reduce((t, id) => t + sizeOf(id), 0));
+    const part = cd.groupStatus(main, { installed: new Set([main[0]]), sizeOf });
+    assert.strictEqual(part.state, 'partial');
+    assert.deepStrictEqual(part.missing, main.slice(1));
+    const full = cd.groupStatus(main, { installed: new Set(main), sizeOf });
+    assert.strictEqual(full.state, 'installed');
+    assert.strictEqual(full.missingBytes, 0);
+    assert.strictEqual(cd.groupStatus([], {}).state, 'empty');
+    assert.match(cd.statusText(full), /^✓ במכשיר/);
+    assert.match(cd.statusText(part), /מתוך .* במכשיר · חסרים/);
+    assert.match(cd.statusText(none0), /ספרים · /);
+  });
 }
 
 module.exports = { onDemandBooksTests };

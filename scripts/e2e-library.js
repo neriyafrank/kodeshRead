@@ -161,6 +161,7 @@ try {
     classicRequests.push(route.request().url());
     return route.abort();
   });
+  const cleanCorpus = (t) => t.replace(/[\u2066-\u2069]/g, '');
   // --- mocked on-demand books (the REAL books.pack + books-index.json of the sample library, Range-aware) -------------
   const packDir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-books-'));
   const built = buildBookPack({ db: path.join(__dirname, '..', 'assets', 'db', 'library.db'), out: packDir, routeSplit: true });
@@ -263,7 +264,7 @@ try {
     assert.ok(new RegExp(`ספרים\\s*${sampleBooks}\\b`).test(stats), `core stats (${sampleBooks} sample books): ${stats}`);
     assert.ok(/sample/.test(stats), 'source shown');
     const url = await tid('manifest-url').inputValue();
-    assert.ok(/releases\/latest\/download\/manifest\.json$/.test(url), url);
+    assert.ok(/releases\/download\/library-latest\/library-manifest\.json$/.test(url), `the advanced URL defaults to the cloud library manifest (releases/latest is the APK release): ${url}`);
     assert.strictEqual(await tid('download-core').getAttribute('aria-disabled'), 'true', 'download disabled on web');
     assert.strictEqual(await tid('import-files').getAttribute('aria-disabled'), 'true', 'import disabled on web');
     await shot('manager');
@@ -626,6 +627,42 @@ try {
     await shot('ondemand-manager');
     step('library manager: the downloaded books card (count, update, remove)');
 
+    // הורדה לפי מאגרים: the whole תנ"ך corpus, base books only, in one job; status per corpus; remove again.
+    await tid('corpus-download-card').waitFor();
+    await tid('corpus-row-preset-tanach').waitFor({ timeout: 30000 });
+    for (const id of ['corpus-row-shelf-tanach', 'corpus-level-none', 'corpus-level-main', 'corpus-level-all']) assert.strictEqual(await tid(id).count(), 1, id);
+    assert.strictEqual(await tid('corpus-download').getAttribute('aria-disabled'), 'true', 'nothing selected: download disabled');
+    assert.ok((await tid('corpus-summary').innerText()).includes('סמנו'), 'empty selection hint');
+    await tid('corpus-level-none').click();
+    // בראשית and במדבר (the sample's תנ"ך base books) were downloaded above: the corpus is complete without commentaries.
+    await page.waitForFunction(() => /✓ במכשיר/.test(document.querySelector('[data-testid="corpus-status-preset-tanach"]')?.textContent || ''), null, { timeout: 10000 });
+    await tid('corpus-level-all').click();
+    assert.ok(!/✓ במכשיר/.test(cleanCorpus(await tid('corpus-status-preset-tanach').innerText())), 'with every commentary the corpus is incomplete again');
+    await tid('corpus-level-none').click();
+    step('corpus status: תנ"ך without commentaries = ✓ במכשיר (its books were downloaded one by one); with all commentaries it is incomplete');
+    const bavliBase = bookIndex.books.filter((b) => !b.isCommentary && /בבלי/.test(b.category || ''));
+    assert.ok(/ספרים ·/.test(cleanCorpus(await tid('corpus-status-preset-bavli').innerText())), 'בבלי: nothing on the device yet');
+    await tid('corpus-row-preset-bavli').click();
+    assert.strictEqual(await tid('corpus-row-preset-bavli').getAttribute('aria-checked'), 'true');
+    const sumText = cleanCorpus(await tid('corpus-summary').innerText());
+    assert.ok(sumText.includes('נבחר מאגר אחד') && sumText.includes(`להורדה ${bavliBase.length} ספרים`), sumText);
+    await shot('ondemand-corpora');
+    bookNet.requests.length = 0;
+    await tid('corpus-download').click();
+    await page.waitForFunction(() => /✓ במכשיר/.test(document.querySelector('[data-testid="corpus-status-preset-bavli"]')?.textContent || ''), null, { timeout: 60000 });
+    assert.ok(bookNet.requests.some((r) => r.startsWith('range:')), 'the corpus was fetched with Range requests');
+    assert.strictEqual(await tid('corpus-row-preset-bavli').getAttribute('aria-checked'), 'false', 'the selection clears after a complete download');
+    step('corpus download: "בבלי" without commentaries downloads every missing tractate in one job; its row turns ✓ במכשיר');
+    // Ticked again: nothing to download, the downloaded copies can be removed (the confirm dialog is accepted).
+    await tid('corpus-row-preset-bavli').click();
+    assert.ok(cleanCorpus(await tid('corpus-summary').innerText()).includes('כבר במכשיר'));
+    assert.strictEqual(await tid('corpus-download').getAttribute('aria-disabled'), 'true', 'all there: nothing to download');
+    await tid('corpus-remove').click();
+    await page.waitForFunction(() => !/✓ במכשיר/.test(document.querySelector('[data-testid="corpus-status-preset-bavli"]')?.textContent || ''), null, { timeout: 30000 });
+    await tid('corpus-clear').click();
+    assert.strictEqual(await tid('corpus-remove').count(), 0);
+    step('corpus remove: the downloaded copies of a ticked corpus are deleted (they turn ☁ again)');
+
     // The index is cached on the device: the whole tree shows again with no network (the cache is what the next launch reads).
     const cached = await page.evaluate(() => localStorage.getItem('kodeshread.booksIndex.v1'));
     assert.ok(cached && JSON.parse(cached).books.length === bookIndex.books.length, 'books-index.json is cached for offline launches');
@@ -739,7 +776,8 @@ try {
       await page.waitForFunction(() => !document.querySelector('[data-testid="onboarding-skip"]'), null, { timeout: 10000 });
       assert.strictEqual(await tid('onboarding-next').count(), 0, 'no המשך / דלג on the action screen');
       const action = cleanOb(await tid('onboarding-action').innerText());
-      assert.ok(action.includes('בוחרים איך מתחילים ללמוד') && action.includes('כרגע לא מותקן אף ספר על המכשיר.') && action.includes('כל ספר נפתח בלחיצה ויורד למכשיר במקום') && action.includes('ההורדה ממשיכה ברקע'));
+      const someBooks = await page.evaluate(() => !!document.querySelector('[data-testid="onboarding-action-subtitle"]')?.textContent?.includes('כבר הורדו ספרים'));
+      assert.ok(action.includes('בוחרים איך מתחילים ללמוד') && (someBooks ? action.includes('כבר הורדו ספרים למכשיר.') && action.includes('כל ספר נוסף נפתח בלחיצה') : action.includes('כרגע לא מותקן אף ספר על המכשיר.') && action.includes('כל ספר נפתח בלחיצה ויורד למכשיר במקום')) && action.includes('ההורדה ממשיכה ברקע'), action);
       assert.ok(!/ספרי (ה)?דוגמה|מותקנים על המכשיר|כבר מותקנ/.test(action), 'no false claim of installed sample books');
       await tid('onboarding-download-core').waitFor({ timeout: 30000 });
       const CB2 = stages.core.pkg.totalZipBytes;
@@ -796,6 +834,24 @@ try {
       assert.deepStrictEqual(cloudRequests, [], 'אוריד מאוחר יותר starts no download');
       assert.strictEqual(await tid('job-status').count(), 0);
       step('onboarding "אוריד מאוחר יותר": completes without downloading');
+
+      // בחירת מאגרים להורדה (on-demand libraries): onboarding completed, the manager's corpus card on top of Home.
+      await reopenOnboarding();
+      await pagerTo(0);
+      if (await tid('onboarding-pick-corpora').count()) {
+        await page.evaluate(() => globalThis.__kodeshreadLibrarySettings.getState().setOnboardingSeen(false));
+        cloudRequests = [];
+        await tid('onboarding-pick-corpora').click();
+        await tid('corpus-download-card').waitFor({ timeout: 20000 });
+        assert.strictEqual(await seenFlag(), true);
+        assert.deepStrictEqual(cloudRequests, [], 'choosing corpora starts no download by itself');
+        await page.goBack();
+        await onHome();
+        step('onboarding "בחירת מאגרים להורדה": completes the onboarding and opens the corpus picker (Back = Home)');
+      } else {
+        await tid('onboarding-later').click();
+        await onHome();
+      }
 
       // דלג on screen 1
       await reopenOnboarding();

@@ -7,10 +7,9 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useLibrary, useLibraryController } from '../../db/LibraryContext';
 import { confirmAsk } from '../../lib/notify';
-import { planDownloadAll, useBookDownloads } from '../../services/bookLibrary';
+import { loadBookIndex, planDownloadAll, useBookDownloads } from '../../services/bookLibrary';
 import { useBookLibrary } from '../../state/bookLibraryStore';
 import { radius, spacing, useThemedStyles, type Palette } from '../../theme';
-import { useAppNav } from '../../lib/appNav';
 
 const mb = (n: number) => `${(n / 1048576).toFixed(n < 10485760 ? 1 : 0)} MB`;
 
@@ -21,7 +20,6 @@ export function DownloadedBooksCard() {
   const index = useBookLibrary((x) => x.index);
   const busyAny = useBookLibrary((x) => Object.keys(x.busy).length > 0);
   const downloads = useBookDownloads();
-  const nav = useAppNav();
   const [msg, setMsg] = useState<string | null>(null);
   const [working, setWorking] = useState(false);
   if (!onDemand) return null;
@@ -36,14 +34,19 @@ export function DownloadedBooksCard() {
       setWorking(false);
     }
   };
+  /** The cloud's current index first (the cached one may be older), then the books whose published copy changed. */
+  const fresh = () => loadBookIndex({ force: true }).catch(() => undefined);
   const check = () =>
     run(async () => {
+      await fresh();
       const list = await downloads.outdated();
       setMsg(list.length ? `${list.length} ספרים עודכנו בענן` : 'כל הספרים מעודכנים');
     });
   const update = () =>
     run(async () => {
+      await fresh();
       const r = await downloads.update();
+      if (!r.done.length && !r.failed.length) return setMsg('כל הספרים מעודכנים');
       setMsg(r.failed.length ? `${r.failed.length} ספרים לא עודכנו: ${r.failed[0].message}` : `עודכנו ${r.done.length} ספרים`);
     });
   const all = () =>
@@ -52,7 +55,7 @@ export function DownloadedBooksCard() {
       const p = planDownloadAll(index, bookIndex.books, true);
       if (p.mode === 'none') return setMsg('כל ספרי הענן כבר במכשיר');
       // A large gap is faster as the all-in-one archive (the cloud card above): same ids, nothing is lost.
-      if (p.mode === 'archive') return setMsg(`חסרים ${mb(p.plan.bytes)}: להורדה כזו עדיף ״ספרייה מלאה״ בכרטיס שלמעלה`);
+      if (p.mode === 'archive') return setMsg(`חסרים ${mb(p.plan.bytes)}: הורדה כזו מהירה יותר כחבילה אחת: ״הורד ספרייה מלאה״ בכרטיס ״הספרייה״ שלמעלה`);
       const r = await downloads.download(index.books.map((b) => b.appBookId), { bulk: true, label: `מוריד ${p.plan.entries.length} ספרים` });
       setMsg(r.failed.length ? `${r.failed.length} ספרים לא ירדו: ${r.failed[0].message}` : `ירדו ${r.done.length} ספרים`);
     });
@@ -66,13 +69,13 @@ export function DownloadedBooksCard() {
   const disabled = working || busyAny;
   return (
     <View style={s.card} testID="downloaded-books-card">
-      <Text style={s.title}>ספרים שהורדו אחד אחד</Text>
+      <Text style={s.title}>ספרים שהורדו</Text>
       <Text style={s.body} testID="downloaded-books-count">
-        {localBookCount ? `${localBookCount} ספרים במכשיר, זמינים בלי חיבור לאינטרנט.` : 'עדיין לא הורדו ספרים בנפרד. לחיצה על ספר בספרייה מורידה אותו במקום.'}
+        {localBookCount ? `${localBookCount} ספרים במכשיר, זמינים בלי חיבור לאינטרנט.` : 'עדיין לא הורדו ספרים. לחיצה על ספר בספרייה מורידה ופותחת אותו, ואפשר לבחור כמה ספרים (״בחירת ספרים״) או מאגרים שלמים (למעלה).'}
       </Text>
       <View style={s.row}>
         <Btn label="הורד את כל הספרים" onPress={all} disabled={disabled || !index} testID="downloaded-all" />
-        {localBookCount ? <Btn label="בדוק עדכונים" onPress={check} disabled={disabled} testID="downloaded-check" secondary /> : null}
+        {localBookCount ? <Btn label="בדוק עדכוני ספרים" onPress={check} disabled={disabled} testID="downloaded-check" secondary /> : null}
         {localBookCount ? <Btn label="עדכן ספרים" onPress={update} disabled={disabled} testID="downloaded-update" secondary /> : null}
       </View>
       {localBookCount ? (
@@ -87,7 +90,11 @@ export function DownloadedBooksCard() {
           </Text>
         </Pressable>
       ) : null}
-      {index ? null : <Pressable onPress={() => nav.open('/')}><Text style={s.msg}>רשימת הספרים בענן לא נטענה (בדקו חיבור)</Text></Pressable>}
+      {index ? null : (
+        <Pressable onPress={() => void fresh()} accessibilityRole="button" testID="downloaded-index-retry">
+          <Text style={s.msg}>רשימת הספרים בענן לא נטענה (בדקו חיבור) · נסה שוב</Text>
+        </Pressable>
+      )}
     </View>
   );
 }
@@ -112,6 +119,6 @@ const createStyles = (c: Palette) =>
     btnText: { color: c.surface, fontWeight: '700', fontSize: 14 },
     btnTextSecondary: { color: c.accent },
     off: { opacity: 0.4 },
-    danger: { color: '#c0392b', fontSize: 14, fontWeight: '700' },
+    danger: { color: c.danger, fontSize: 14, fontWeight: '700' },
     msg: { color: c.accent, fontSize: 13, writingDirection: 'rtl' },
   });

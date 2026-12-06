@@ -21,6 +21,7 @@ import { useLibrary } from '../../db/LibraryContext';
 import { isWeb } from '../../db/library';
 import { alignRight, isolateLtr } from '../../lib/direction';
 import { countPartsOnDisk, defaultCloudManifestUrl, deltaPlanBytes, fetchCloudManifest, isPreviewCloudDownload, pendingCloudDownload, storageVerdict, type PendingCloudDownload } from '../../services/cloudLibrary';
+import { loadBookIndex } from '../../services/bookLibrary';
 import { useLibraryActions } from '../../services/libraryActions';
 import { useLibraryJobs } from '../../state/libraryJobs';
 import { useLibrarySettings } from '../../state/libraryStore';
@@ -132,11 +133,19 @@ export function CloudLibraryCard({ cloud }: { cloud: CloudManifestState }) {
     });
 
 
+  /** "בדוק עדכונים": the cloud manifest (packages) and, with on-demand books, the book index (their updates). */
+  const checkAll = () => {
+    retry();
+    if (lib.onDemand) void loadBookIndex({ force: true }).catch(() => undefined);
+  };
+
   const info = lib.core?.info ?? null;
   const ext = lib.extended?.info ?? null;
   const stageLine =
     installed.stage === 'none'
-      ? 'לא מותקנת ספרייה'
+      ? lib.onDemand && lib.localBookCount
+        ? `לא מותקנת חבילה · ${lib.localBookCount.toLocaleString('he-IL')} ספרים הורדו בנפרד`
+        : 'לא מותקנת ספרייה'
       : installed.stage === 'core'
         ? `מותקנת: ${STAGE_TITLES.core}`
         : installed.stage === 'partial'
@@ -162,7 +171,11 @@ export function CloudLibraryCard({ cloud }: { cloud: CloudManifestState }) {
           ) : null}
         </View>
         <Text style={s.body}>
-          {installed.stage === 'none' ? 'הורידו ספרייה מוכנה: אפשר להתחיל בספריית יסוד קטנה ולהרחיב בכל שלב.' : 'ההורדה ניתנת להפסקה והמשך: חלקים שכבר ירדו לא יורדים שוב.'}
+          {installed.stage === 'none'
+            ? lib.onDemand
+              ? 'כל ספר בספרייה יורד בלחיצה. כדי ללמוד בלי אינטרנט אפשר להוריד מראש חבילה מוכנה (ספריית יסוד קטנה או את כל הספרייה), או לבחור מאגרים בכרטיס שלמטה.'
+              : 'הורידו ספרייה מוכנה: אפשר להתחיל בספריית יסוד קטנה ולהרחיב בכל שלב.'
+            : 'ההורדה ניתנת להפסקה והמשך: חלקים שכבר ירדו לא יורדים שוב.'}
         </Text>
         {checking ? <ActivityIndicator color={c.accent} testID="cloud-loading" /> : null}
         {state.status === 'error' ? (
@@ -243,7 +256,7 @@ export function CloudLibraryCard({ cloud }: { cloud: CloudManifestState }) {
           </Pressable>
         ) : null}
         <Pressable
-          onPress={retry}
+          onPress={checkAll}
           disabled={busy || checking}
           style={({ pressed }) => [s.secondary, (busy || checking) && s.disabled, pressed && s.pressed]}
           accessibilityRole="button"

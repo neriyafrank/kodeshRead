@@ -13,6 +13,7 @@ import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, StyleSheet, 
 
 import { USER_ROOT_NAME } from '../../shared/sources';
 import { Collapsible } from '../components/Collapsible';
+import { CorpusDownloadCard } from '../components/library/CorpusDownloadCard';
 import { DownloadedBooksCard } from '../components/library/DownloadedBooksCard';
 import { CloudLibraryCard, CloudPackageDetails, useCloudManifest } from '../components/library/CloudLibraryCard';
 import { JobStatus } from '../components/library/JobStatus';
@@ -73,42 +74,58 @@ export default function LibraryManagerScreen() {
 
   const info = lib.core?.info ?? null;
 
-  const onCheck = useCallback(async () => {
+  /** Reads the typed URL (a cloud library-manifest.json, an older single-file manifest.json, or a .db / .gz / .zip file). */
+  const onCheck = useCallback(async (): Promise<ReleaseInfo | null> => {
     const url = urlDraft.trim();
     if (url !== manifestUrl) setManifestUrl(url === defaultManifestUrl() ? null : url);
     setCheck({ status: 'checking' });
     try {
-      setCheck({ status: 'done', release: await actions.checkForUpdate(url) });
+      const r = await actions.checkForUpdate(url);
+      setCheck({ status: 'done', release: r });
+      return r;
     } catch (e) {
       setCheck({ status: 'error', message: e instanceof Error ? e.message : String(e) });
+      return null;
     }
   }, [actions, manifestUrl, setManifestUrl, urlDraft]);
 
   const release = check.status === 'done' ? check.release : null;
-  const upToDate = !!(release?.manifest && info && release.manifest.version === info.version);
+  const versionOf = (r: ReleaseInfo | null) => r?.cloud?.version ?? r?.manifest?.version ?? null;
+  const upToDate = !!(info && versionOf(release) && versionOf(release) === info.version);
 
-  const onDownload = () => {
-    if (info && release && !upToDate) {
-      void actions.downloadCore(release);
-      return;
-    }
-    if (info && upToDate) {
-      confirm('להוריד שוב?', 'הגרסה המותקנת זהה לגרסה שפורסמה.', 'הורד שוב', () => void actions.downloadCore(release ?? undefined));
-      return;
-    }
-    void actions.downloadCore(release ?? undefined);
+  const install = (r: ReleaseInfo) => {
+    // A multi-part cloud manifest goes through the cloud flow (resumable parts, SHA-256, background session): the whole
+    // library when it has an expansion, else its one package.
+    if (r.cloud) void actions.downloadCloud(r.cloud, urlDraft.trim(), r.cloud.extended ? 'full' : 'core');
+    else void actions.downloadCore(r);
+  };
+  const onDownload = async () => {
+    // Not checked yet (or the field changed since): read the URL first, then install what it holds.
+    const r = release ?? (await onCheck());
+    if (!r) return;
+    const same = !!(info && versionOf(r) && versionOf(r) === info.version);
+    if (same) confirm('להוריד שוב?', 'הגרסה המותקנת זהה לגרסה שבכתובת.', 'הורד שוב', () => install(r));
+    else install(r);
   };
 
   const onBuild = () =>
     confirm(
       'בניית ספרייה מהמכשיר',
-      'בחרו את תיקיית אוצריא (התיקייה שמכילה את "אוצריא" ו-"links", או תיקיית ספרים). הבנייה של ספרייה מלאה עשויה להימשך זמן רב; ההתקדמות נשמרת אחרי כל קבוצת ספרים, כך שאפשר להשהות ולהמשיך גם אחרי סגירת האפליקציה. הספרייה הנוכחית תוחלף רק בסיום מוצלח.',
+      'בחרו את תיקיית אוצריא (התיקייה שמכילה את "אוצריא" ו-"links", או תיקיית ספרים). הבנייה של ספרייה מלאה עשויה להימשך זמן רב; ההתקדמות נשמרת אחרי כל קבוצת ספרים, כך שאפשר להשהות ולהמשיך גם אחרי סגירת האפליקציה. הספרייה הנוכחית תוחלף רק בסיום מוצלח.' +
+        (lib.onDemand ? '\n\nספרייה שנבנית במכשיר מחליפה את ספריית הענן: ספרים שהורדו בנפרד לא יוצגו לצידה, ועץ הספרייה יציג רק את מה שנבנה.' : ''),
       'בחר תיקייה',
       () => void actions.buildCoreFromDevice(),
     );
 
   const onRemoveCore = () =>
-    confirm('הסרת ספריית הליבה', 'הספרייה הראשית תימחק מהמכשיר. הספרים האישיים יישארו.', 'הסר', () => void actions.removeCore());
+    confirm(
+      'הסרת חבילת הספרייה',
+      lib.onDemand
+        ? 'הספרייה שהותקנה כחבילה (יסוד / מלאה) תימחק מהמכשיר. ספרים אישיים וספרים שהורדו בנפרד יישארו, וכל ספר אחר יהיה זמין שוב להורדה בלחיצה.'
+        : 'הספרייה הראשית תימחק מהמכשיר. הספרים האישיים יישארו.',
+      'הסר',
+      () => void actions.removeCore(),
+    );
 
   return (
     <ScrollView style={s.screen} contentContainerStyle={s.content} keyboardShouldPersistTaps="handled" testID="library-manager">
@@ -121,6 +138,7 @@ export default function LibraryManagerScreen() {
 
       {/* ---------------- primary card: what is installed + the main action ---------------- */}
       <CloudLibraryCard cloud={cloud} />
+      <CorpusDownloadCard />
       <DownloadedBooksCard />
 
       {/* ---------------- advanced / manual import (collapsed by default) ---------------- */}
@@ -158,7 +176,7 @@ export default function LibraryManagerScreen() {
             <CloudPackageDetails cloud={cloud} />
 
             <View style={s.divider} />
-            <Text style={s.label}>כתובת הגרסה (manifest.json או קובץ ‎.gz / ‎.zip / ‎.db)</Text>
+            <Text style={s.label}>התקנה מכתובת אחרת (library-manifest.json, manifest.json או קובץ ‎.gz / ‎.zip / ‎.db)</Text>
             <TextInput
               value={urlDraft}
               onChangeText={setUrlDraft}
@@ -176,16 +194,26 @@ export default function LibraryManagerScreen() {
               </Pressable>
             ) : null}
             <View style={s.btnRow}>
-              <Button label="בדוק כתובת" onPress={onCheck} disabled={busy || check.status === 'checking' || isWeb} kind="secondary" testID="check-url" />
-              <Button label={info ? 'הורד והתקן' : 'הורד והתקן מכתובת'} onPress={onDownload} disabled={busy || isWeb} testID="download-core" />
+              <Button label="בדוק כתובת" onPress={() => void onCheck()} disabled={busy || check.status === 'checking'} kind="secondary" testID="check-url" />
+              <Button label="הורד והתקן מהכתובת" onPress={() => void onDownload()} disabled={busy || check.status === 'checking' || isWeb} testID="download-core" />
             </View>
             {check.status === 'checking' ? <ActivityIndicator color={c.accent} style={{ marginTop: spacing.sm }} /> : null}
             {check.status === 'error' ? <Text style={s.error}>{check.message}</Text> : null}
             {release ? (
               <View style={s.release} testID="release-info">
-                {release.manifest ? (
+                {release.cloud ? (
                   <>
-                    <Text style={s.releaseTitle}>{upToDate ? '✓ הספרייה מעודכנת' : info ? 'גרסה חדשה זמינה' : 'גרסה זמינה להורדה'}</Text>
+                    <Text style={s.releaseTitle}>{upToDate ? '✓ הגרסה המותקנת זהה' : 'ספרייה מהענן'}</Text>
+                    <Text style={s.releaseText}>
+                      גרסה {'\u2066'}{release.cloud.version}{'\u2069'} · {fmtDate(release.cloud.builtAt)} · {num(release.cloud.bookCount + (release.cloud.extended?.bookCount ?? 0))} ספרים
+                    </Text>
+                    <Text style={s.releaseText}>
+                      הורדה {formatMB(release.size)} MB{release.cloud.extended ? ' · יסוד + הרחבה' : ''}
+                    </Text>
+                  </>
+                ) : release.manifest ? (
+                  <>
+                    <Text style={s.releaseTitle}>{upToDate ? '✓ הגרסה המותקנת זהה' : info ? 'גרסה אחרת זמינה' : 'גרסה זמינה להורדה'}</Text>
                     <Text style={s.releaseText}>
                       גרסה {release.manifest.version} · {fmtDate(release.manifest.builtAt)} · {num(release.manifest.books)} ספרים
                     </Text>
@@ -204,7 +232,7 @@ export default function LibraryManagerScreen() {
             {info ? (
               <>
                 <View style={s.divider} />
-                <Button label="הסר את ספריית הליבה" onPress={onRemoveCore} disabled={busy} kind="danger" testID="remove-core" />
+                <Button label={lib.onDemand ? 'הסר את חבילת הספרייה' : 'הסר את ספריית הליבה'} onPress={onRemoveCore} disabled={busy} kind="danger" testID="remove-core" />
               </>
             ) : null}
           </View>

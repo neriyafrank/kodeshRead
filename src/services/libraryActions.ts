@@ -263,6 +263,7 @@ export function useLibraryActions() {
           // One foreground service from the tap to the installed library (stream -> check -> swap), see librarySession.ts.
           withLibrarySession('release', 'core', async () => {
             const r = release ?? (await fetchReleaseInfo(manifestUrl));
+            if (r.cloud) throw new Error('הכתובת היא ספרייה מרובת חלקים: התקינו אותה דרך ״הורד והתקן״ במסך ניהול הספרייה');
             const version = await downloadAndStageCore(r);
             await waitForInstallWindow(() => useLibraryJobs.getState().cancelRequested);
             useLibraryJobs.getState().update({ stage: 'מתקין את הספרייה…', fraction: null, detail: null });
