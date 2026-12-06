@@ -6,20 +6,26 @@
 #   fetch-otzaria-source.sh <owner/repo> <dest>
 #
 # 1. The repository's latest GitHub Release is inspected (API). Its library archives are used:
-#    `otzaria_latest.zip` when present (Otzaria/otzaria-library), otherwise every .zip / .7z (or
-#    split .zip.001 / .7z.001) asset that is not a PDF / Dicta side archive.
-# 2. Without a usable release (Sivan22/otzaria-library has none) the default-branch tarball is
+#    `otzaria_latest.zip` when present (Sivan22/otzaria-library publishes one since late 2026; it holds
+#    only `אוצריא/` + `links/`), otherwise every .zip / .7z (or split .zip.001 / .7z.001) asset that is not
+#    a PDF / Dicta side archive. The release archive has NO `extraBooks/`: it is then fetched on its own
+#    from the repository by a shallow, blob-less, sparse git clone of just that folder (~220 MB, seconds;
+#    never the multi-GB repository), moved to <dest>/extraBooks. A failed extraBooks fetch fails the job.
+# 2. Without a usable release the default-branch tarball is
 #    streamed and only the `אוצריא` (books), `extraBooks` (extra books: `extraBooks/אוצריא/<category>/...`,
 #    not listed in Otzaria's files_manifest.json) and `links` (line-exact `<Book>_links.json`, also for
 #    the extra books) folders are unpacked, side by side: <dest>/אוצריא, <dest>/extraBooks, <dest>/links.
 #    build-db.js --extra-books=auto merges <dest>/extraBooks/אוצריא into the library tree (same categories).
 # The `links/` folder is REQUIRED: build-db.js --links=auto ingests it into the `links` table
-# (commentary + targum rows, validated). The fetch fails when it is missing. A missing extraBooks
-# folder is only reported (the library is built from אוצריא alone).
+# (commentary + targum rows, validated). The fetch fails when it is missing. A repository without an
+# extraBooks folder is only reported (the library is built from אוצריא alone).
 #
 # Environment:
-#   OTZARIA_EXTRA_BOOKS=0   leave extraBooks out (default 1 = unpack it)
-#   OTZARIA_TARBALL=<file>  use a local repository tarball instead of the GitHub API (self-tests, offline)
+#   OTZARIA_EXTRA_BOOKS=0        leave extraBooks out (default 1 = fetch it)
+#   OTZARIA_TARBALL=<file>       use a local repository tarball instead of the GitHub API (self-tests, offline)
+#   OTZARIA_RELEASE_ZIP=<file>   use a local release archive as `otzaria_latest.zip` (self-tests, offline)
+#   OTZARIA_GIT_URL=<url>        repository to sparse-clone extraBooks from (default https://github.com/<repo>.git)
+#   OTZARIA_RETRY_SLEEP=<s>      backoff step between extraBooks clone attempts (default 15)
 set -euo pipefail
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
 
@@ -47,7 +53,9 @@ echo "free space before download: $(free_gb) GB"
 
 # --- 1. release assets ---------------------------------------------------------------------------
 assets="$tmp/assets.tsv"
-if [[ -n "${OTZARIA_TARBALL:-}" ]]; then
+if [[ -n "${OTZARIA_RELEASE_ZIP:-}" ]]; then
+  echo "local release archive: $OTZARIA_RELEASE_ZIP"; printf 'otzaria_latest.zip\t0\n' > "$assets"
+elif [[ -n "${OTZARIA_TARBALL:-}" ]]; then
   echo "local tarball: $OTZARIA_TARBALL"; : > "$assets"
 elif gh api "repos/$repo/releases/latest" --jq '.assets[] | [.name, .size] | @tsv' > "$assets" 2> "$tmp/api.err"; then
   echo "latest release of $repo:"; sed 's/^/  /' "$assets"
@@ -71,6 +79,30 @@ extract_zip() { # <file>
   unzip -q -o -d "$dest" "$1" -x "${zip_excludes[@]}"
 }
 
+has_extra_dir() { find "$dest" -maxdepth 2 -type d \( -name extraBooks -o -name 'extra books' -o -name extra_books \) -print -quit | grep -q .; }
+
+# The release archive carries only אוצריא + links: extraBooks comes straight from the repository, as a
+# shallow (depth 1), blob-less, sparse clone of that one folder (only its ~220 MB of blobs are transferred).
+fetch_extra_books() {
+  [[ "$extra_books" == 1 ]] || return 0
+  if has_extra_dir; then echo "extra books: included in the release archive"; return 0; fi
+  local url="${OTZARIA_GIT_URL:-https://github.com/$repo.git}" clone="$tmp/extra-clone" attempt
+  echo "extra books: not in the release archive; sparse-cloning extraBooks/ from $url"
+  for attempt in 1 2 3; do
+    rm -rf "$clone"
+    if GIT_LFS_SKIP_SMUDGE=1 git clone -q --depth 1 --filter=blob:none --no-checkout --sparse "$url" "$clone" \
+      && git -C "$clone" sparse-checkout set extraBooks \
+      && GIT_LFS_SKIP_SMUDGE=1 git -C "$clone" checkout -q; then
+      if [[ -d "$clone/extraBooks" ]]; then mv "$clone/extraBooks" "$dest/extraBooks"; else echo "extra books: the repository has no extraBooks folder"; fi
+      rm -rf "$clone"
+      return 0
+    fi
+    echo "extraBooks clone attempt $attempt failed" >&2; sleep $((attempt * ${OTZARIA_RETRY_SLEEP:-15}))
+  done
+  echo "::error::could not fetch extraBooks/ from $url (set include_extra_books=false to build without it)" >&2
+  exit 1
+}
+
 if ((${#pick[@]})); then
   echo "using release assets: ${pick[*]}"
   need7z=0
@@ -84,12 +116,14 @@ if ((${#pick[@]})); then
       gh release download -R "$repo" --pattern "${BASH_REMATCH[1]}.*" --dir "$tmp/dl" --clobber
       7z x -y -bd -o"$dest" "$tmp/dl/$n" >/dev/null
     else
-      gh release download -R "$repo" --pattern "$n" --dir "$tmp/dl" --clobber
+      if [[ -n "${OTZARIA_RELEASE_ZIP:-}" ]]; then cp "$OTZARIA_RELEASE_ZIP" "$tmp/dl/$n"
+      else gh release download -R "$repo" --pattern "$n" --dir "$tmp/dl" --clobber; fi
       if [[ "$n" =~ \.7z$ ]]; then 7z x -y -bd -o"$dest" "$tmp/dl/$n" >/dev/null; else extract_zip "$tmp/dl/$n"; fi
     fi
     rm -f "$tmp"/dl/*      # archive deleted before the next one is fetched
     echo "extracted $n; free: $(free_gb) GB"
   done
+  fetch_extra_books
 else
   # --- 2. repository tarball, streamed straight into tar ---------------------------------------------
   echo "no library archive in the release: streaming the repository tarball (only אוצריא + links$([[ "$extra_books" == 1 ]] && echo ' + extraBooks'))"

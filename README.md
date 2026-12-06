@@ -553,10 +553,12 @@ disk, see "Streaming download" below), elsewhere the resumable, pausable backgro
 `core_library.db` installs (and the classic build) keep working and are offered the two-stage update.
 
 Pipeline (each step deletes its input first, so the runner never holds two multi-GB copies; 35 GB free are enforced):
-`scripts/ci/fetch-otzaria-source.sh` (release zip(s) of the source repo, else the repository tarball streamed into `tar`:
-`אוצריא/` + `extraBooks/` + `links/`; the fetch fails without `links/`, `OTZARIA_EXTRA_BOOKS=0` leaves `extraBooks/` out,
-`OTZARIA_TARBALL=<file>` reads a local tarball) → `build-db.js --scope=… --links=auto --extra-books=auto --lean` (fails with 0 `links` rows;
-warns when no extra book was indexed) → source deleted → `cloud-release.js validate` (`PRAGMA integrity_check`, books /
+`scripts/ci/fetch-otzaria-source.sh` (the release zip `otzaria_latest.zip` of the source repo = `אוצריא/` + `links/` only, so `extraBooks/`
+is then sparse-cloned from the repository on its own: `git clone --depth 1 --filter=blob:none --sparse` + `sparse-checkout set extraBooks`,
+~220 MB, seconds; without a release the repository tarball is streamed into `tar`: `אוצריא/` + `extraBooks/` + `links/`; the fetch fails
+without `links/` or when the extraBooks clone fails, `OTZARIA_EXTRA_BOOKS=0` leaves `extraBooks/` out, `OTZARIA_TARBALL` /
+`OTZARIA_RELEASE_ZIP` / `OTZARIA_GIT_URL` = local inputs for the self-tests) → `build-db.js --scope=… --links=auto --extra-books=auto --lean`
+(fails with 0 `links` rows, and with 0 extra books while `include_extra_books` is on) → source deleted → `cloud-release.js validate` (`PRAGMA integrity_check`, books /
 paragraphs / `paragraphs_fts` / `ref_links` non-empty) → `core_library.db.zip` (deflate) → DB deleted → 1.5 GB parts
 `core_library.db.zip.part-01…` (under GitHub's 2 GB per-file limit) → zip deleted → `library-manifest.json`
 (`sourceRepo, scope, version, builtAt, bookCount, paragraphCount, uncompressedDbBytes, totalZipBytes, fullZipSha256,

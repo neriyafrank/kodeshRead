@@ -114,7 +114,7 @@ jobs:
           node scripts/build-db.js --source="$WORK/src" --scope="$LIBRARY_SCOPE" --links=auto --extra-books="$EXTRA_BOOKS" --lean --out="$WORK/full_library.db"
           extra=$(DB="$WORK/full_library.db" node -e "const {DatabaseSync}=require('node:sqlite');const r=new DatabaseSync(process.env.DB).prepare(\"SELECT value FROM meta WHERE key = 'extra_books'\").get();console.log(r?r.value:0)" 2>/dev/null || echo 0)
           echo "extra books indexed: ${extra}"
-          if [ "$EXTRA_BOOKS" = auto ] && [ "${extra:-0}" -lt 1 ]; then echo "::warning::no extra books were indexed (extraBooks folder missing from the source?)"; fi
+          if [ "$EXTRA_BOOKS" = auto ] && [ "${extra:-0}" -lt 1 ]; then echo "::error::include_extra_books is on but no extra book was indexed (see the fetch step's \"extra books\" line)"; exit 1; fi
           links=$(DB="$WORK/full_library.db" node -e "const {DatabaseSync}=require('node:sqlite');console.log(new DatabaseSync(process.env.DB).prepare('SELECT COUNT(*) AS n FROM links').get().n)" 2>/dev/null)
           echo "links rows: ${links}"
           if [ "${links:-0}" -lt 1 ]; then echo "::error::no line-exact links were ingested from links/"; exit 1; fi

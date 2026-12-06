@@ -568,9 +568,11 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > **Extra books (`extraBooks`, no schema change):** Sivan22/otzaria-library keeps a second books tree `extraBooks/אוצריא/<category>/...`
 > next to `אוצריא/` (175 books, ~222 MB: פניני הלכה, ביאור שטיינזלץ on Bavli / Yerushalmi, משנת ארץ ישראל, Rav Kook / Amiel / Shagar,
 > שו"ת במראה הבזק / בני בנים, ...; not in Otzaria's `files_manifest.json`; their line-exact links are already in the main `links/`).
-> The tarball filter always unpacked it, but `build-db` only walked the first `אוצריא` folder, so it was dropped. Now
-> `scripts/ci/fetch-otzaria-source.sh` unpacks `*/extraBooks/*` explicitly (`OTZARIA_EXTRA_BOOKS=0` = out, `OTZARIA_TARBALL` = local
-> tarball for self-tests) and `build-db.js --extra-books=auto` (default; `none` / `<dir>`) merges it as an OVERLAY: same category paths
+> Sivan22 now publishes `otzaria_latest.zip` (= `אוצריא/` + `links/` only, no `extraBooks/`), which the fetch prefers: so after the
+> release archive `scripts/ci/fetch-otzaria-source.sh` `fetch_extra_books` sparse-clones ONLY `extraBooks/` from the repository
+> (`--depth 1 --filter=blob:none --sparse`, ~220 MB, seconds; 3 attempts, then the job fails); the tarball path (no release) unpacks
+> `*/extraBooks/*` (`OTZARIA_EXTRA_BOOKS=0` = out; self-test inputs `OTZARIA_TARBALL` / `OTZARIA_RELEASE_ZIP` / `OTZARIA_GIT_URL` /
+> `OTZARIA_RETRY_SLEEP`). The workflow FAILS when `include_extra_books` is on and meta `extra_books` is 0. Then `build-db.js --extra-books=auto` (default; `none` / `<dir>`) merges it as an OVERLAY: same category paths
 > (no `extraBooks` level), books appended after the main books (main ids unchanged), a path the main tree holds is skipped (main wins),
 > scope filter applied (`shared/libraryScope.js` `isExtraBooksDir` / `findExtraBooksRoots` / `mergeExtraTrees`; `scopedFs` never walks
 > an extra-books folder; `findBooksRoot` never picks `extraBooks/אוצריא`); `extra books:` log line + meta `extra_books`. Workflow input

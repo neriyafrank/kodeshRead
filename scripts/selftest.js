@@ -6301,6 +6301,52 @@ async function extraBooksTests() {
       const off = fetch(path.join(tmp, 'fetched-off'), '0');
       assert.deepStrictEqual(off.files, ['links/א_links.json', 'אוצריא/הלכה/א.txt']);
       assert.ok(/extra books: left out \(OTZARIA_EXTRA_BOOKS=0\)/.test(off.log), off.log);
+      assert.ok(wf.includes('no extra book was indexed') && /no extra book was indexed[^\n]*"; exit 1; fi/.test(wf), 'a build without extra books fails while the input is on');
+
+      // The path the runner really takes: Sivan22 publishes otzaria_latest.zip (אוצריא + links only, NO extraBooks),
+      // so extraBooks/ is sparse-cloned from the repository (here a local repository standing in for GitHub).
+      const git = spawnSync('git', ['--version'], { encoding: 'utf8' });
+      const unzip = spawnSync('unzip', ['-v'], { encoding: 'utf8' });
+      const zipCli = spawnSync('zip', ['-v'], { encoding: 'utf8' });
+      if (git.status !== 0 || unzip.status !== 0 || zipCli.status !== 0) return;
+      // Info-ZIP `zip` (Unicode path fields, as in the real archive; fflate's names are read as CP437 by `unzip`).
+      const zipSrc = path.join(tmp, 'release-src');
+      for (const [rel, text] of [['אוצריא/הלכה/א.txt', '<h1>א</h1>'], ['links/א_links.json', '[]']]) {
+        fs.mkdirSync(path.dirname(path.join(zipSrc, rel)), { recursive: true });
+        fs.writeFileSync(path.join(zipSrc, rel), text);
+      }
+      const zip = path.join(tmp, 'otzaria_latest.zip');
+      assert.strictEqual(spawnSync('zip', ['-qr', zip, '.'], { cwd: zipSrc, encoding: 'utf8' }).status, 0, 'zip fixture');
+      const g = (cwd, ...args) => {
+        const p = spawnSync('git', ['-c', 'user.name=selftest', '-c', 'user.email=selftest@example.invalid', '-c', 'init.defaultBranch=main', ...args], { cwd, encoding: 'utf8' });
+        assert.strictEqual(p.status, 0, p.stderr);
+      };
+      const upstream = path.join(tmp, 'upstream');
+      fs.mkdirSync(upstream);
+      g(upstream, 'init', '-q');
+      for (const [rel, text] of [['extraBooks/אוצריא/הלכה/ב.txt', '<h1>ב</h1>'], ['sefariaToOtzaria/big.txt', 'never fetched'], ['README.md', 'x']]) {
+        fs.mkdirSync(path.dirname(path.join(upstream, rel)), { recursive: true });
+        fs.writeFileSync(path.join(upstream, rel), text);
+      }
+      g(upstream, 'add', '-A');
+      g(upstream, 'commit', '-q', '-m', 'fixture');
+      g(upstream, 'config', 'uploadpack.allowFilter', 'true');
+      const viaRelease = (dest, env) => {
+        const p = spawnSync('bash', [sh, 'Sivan22/otzaria-library', dest], { encoding: 'utf8', env: { ...process.env, OTZARIA_RELEASE_ZIP: zip, ...env } });
+        const files = [];
+        const walk = (d, rel) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) (e.isDirectory() ? walk(path.join(d, e.name), rel.concat(e.name)) : files.push(rel.concat(e.name).join('/'))); };
+        if (fs.existsSync(dest)) walk(dest, []);
+        return { status: p.status, files: files.sort(), log: p.stdout + p.stderr };
+      };
+      const rel = viaRelease(path.join(tmp, 'rel-on'), { OTZARIA_GIT_URL: 'file://' + upstream });
+      assert.strictEqual(rel.status, 0, rel.log);
+      assert.deepStrictEqual(rel.files, ['extraBooks/אוצריא/הלכה/ב.txt', 'links/א_links.json', 'אוצריא/הלכה/א.txt'], 'only extraBooks/ is taken from the repository');
+      assert.ok(/extra books: not in the release archive; sparse-cloning extraBooks/.test(rel.log) && /extra books ready: .*1 \.txt files/.test(rel.log), rel.log);
+      const relOff = viaRelease(path.join(tmp, 'rel-off'), { OTZARIA_GIT_URL: 'file://' + upstream, OTZARIA_EXTRA_BOOKS: '0' });
+      assert.deepStrictEqual(relOff.files, ['links/א_links.json', 'אוצריא/הלכה/א.txt']);
+      const broken = viaRelease(path.join(tmp, 'rel-broken'), { OTZARIA_GIT_URL: 'file://' + path.join(tmp, 'no-such-repo'), OTZARIA_RETRY_SLEEP: '0' });
+      assert.notStrictEqual(broken.status, 0, 'an unreachable repository fails the fetch (never a silent build without extra books)');
+      assert.ok(/::error::could not fetch extraBooks/.test(broken.log), broken.log);
     });
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
