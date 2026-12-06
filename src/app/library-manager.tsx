@@ -13,6 +13,7 @@ import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, StyleSheet, 
 
 import { USER_ROOT_NAME } from '../../shared/sources';
 import { Collapsible } from '../components/Collapsible';
+import { DownloadedBooksCard } from '../components/library/DownloadedBooksCard';
 import { CloudLibraryCard, CloudPackageDetails, useCloudManifest } from '../components/library/CloudLibraryCard';
 import { JobStatus } from '../components/library/JobStatus';
 import { PersonalBooks } from '../components/library/PersonalBooks';
@@ -120,6 +121,7 @@ export default function LibraryManagerScreen() {
 
       {/* ---------------- primary card: what is installed + the main action ---------------- */}
       <CloudLibraryCard cloud={cloud} />
+      <DownloadedBooksCard />
 
       {/* ---------------- advanced / manual import (collapsed by default) ---------------- */}
       <View style={s.card} testID="advanced-card">

@@ -1069,4 +1069,4 @@ function mergeParallelGroups(groups, parallels) {
   return [...(groups || []).filter((g) => !ids.has(g.bookId)), ...(parallels || [])];
 }
 
-module.exports = { REFERENCE, groupKey, MAX_BLOCK_LINES, StaleLoadError, isStaleError, checkpoint, scopeLabel, parallelGroups, mergeParallelGroups, fetchUnitLinks, fetchLinkCounts, attachLinkCounts, fetchLinkedEntries, planLinkedEntries, loadPlanEntries, pendingGroups, commentatorName, groupLinkedEntries, dedupeCommentaryGroups, clearRefCache };
+module.exports = { explicitLinkRows, REFERENCE, groupKey, MAX_BLOCK_LINES, StaleLoadError, isStaleError, checkpoint, scopeLabel, parallelGroups, mergeParallelGroups, fetchUnitLinks, fetchLinkCounts, attachLinkCounts, fetchLinkedEntries, planLinkedEntries, loadPlanEntries, pendingGroups, commentatorName, groupLinkedEntries, dedupeCommentaryGroups, clearRefCache };

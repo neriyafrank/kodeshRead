@@ -6,11 +6,16 @@
  * Torah parshiot / aliyot ("וישלח", "פרשת וישלח שני", "בראשית מפטיר") get a parsha card:
  * "פרשת וישלח · שני (בראשית ל״ב:י״ד)", right-aligned.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { Keyboard, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { resolveReference, type JumpResult } from '../../shared/quickJump';
+import { titleMatcher, type CatalogNode } from '../../shared/libraryCatalog';
 import { useLibrary } from '../db/LibraryContext';
+import { useLibraryCatalog } from '../db/useLibraryCatalog';
+import { notify } from '../lib/notify';
+import { useBookAvailability } from '../services/bookAvailability';
+import { useBookDownloads } from '../services/bookLibrary';
 import { alignRight } from '../lib/direction';
 import { SearchIcon } from './Icons';
 import { radius, spacing, useAppTheme, useThemedStyles, type Palette } from '../theme';
@@ -25,7 +30,16 @@ interface Props {
 export function QuickJumpBar({ onJump }: Props) {
   const colors = useAppTheme();
   const styles = useThemedStyles(createStyles);
-  const { adapter, bookIndex } = useLibrary();
+  const lib = useLibrary();
+  const { adapter, bookIndex } = lib;
+  const libRef = useRef(lib);
+  useEffect(() => {
+    libRef.current = lib;
+  }, [lib]);
+  const catalog = useLibraryCatalog();
+  const avail = useBookAvailability();
+  const downloads = useBookDownloads();
+  const [fetching, setFetching] = useState<number | null>(null);
   const [query, setQuery] = useState('');
   const [resolved, setResolved] = useState<{ query: string; results: JumpResult[]; elapsed: number } | null>(null);
   const requestId = useRef(0);
@@ -53,6 +67,58 @@ export function QuickJumpBar({ onJump }: Props) {
   const results = all.filter((r) => !r.notFound);
   const notFound = results.length === 0 ? all.find((r) => r.notFound) : undefined;
   const elapsed = query.trim() && resolved ? resolved.elapsed : null;
+
+  // Books of the cloud library that are not on the device: "שבת ב." names a book that is not installed yet, so its card says
+  // so and one tap downloads it, re-resolves the typed reference inside it and opens that exact place.
+  const remoteBooks = useMemo(() => {
+    const out: { id: number; title: string; category: string }[] = [];
+    if (!catalog || !avail.enabled) return out;
+    const walk = (list: CatalogNode[], where: string) => {
+      for (const n of list) {
+        if (n.kind === 'section' && n.children) walk(n.children, n.name);
+        else if (n.kind === 'book' && n.bookId != null && !avail.installed(n.bookId)) out.push({ id: n.bookId, title: n.title ?? n.name, category: where });
+      }
+    };
+    walk(catalog.sections, '');
+    return out;
+  }, [catalog, avail]);
+  const deferredQuery = useDeferredValue(query);
+  const remote = useMemo(() => {
+    const tokens = deferredQuery.trim().split(/\s+/).filter(Boolean);
+    if (!tokens.length || !remoteBooks.length) return [];
+    for (let k = tokens.length; k >= 1; k--) {
+      const match = titleMatcher(tokens.slice(0, k).join(' '));
+      const hit = remoteBooks.filter((b) => match(b.title, b.category)).slice(0, 4);
+      if (hit.length) return hit;
+    }
+    return [];
+  }, [deferredQuery, remoteBooks]);
+  const remoteShown = results.length === 0 && deferredQuery === query ? remote : [];
+
+  const openRemote = async (book: { id: number; title: string }) => {
+    if (fetching != null) return;
+    const text = query;
+    setFetching(book.id);
+    try {
+      const r = await downloads.download([book.id]);
+      if (r.cancelled) return;
+      if (r.failed.length) return notify(`לא ניתן להוריד את ״${book.title}״`, r.failed[0].message);
+      // The published library arrives through React state: wait (briefly) until the router knows the book.
+      for (let i = 0; i < 40 && !libRef.current.bookIndex.books.has(book.id); i++) await new Promise((res) => setTimeout(res, 50));
+      const cur = libRef.current;
+      let hit: JumpResult | undefined;
+      try {
+        hit = (await resolveReference(cur.adapter, cur.bookIndex, text)).find((x) => !x.notFound && x.bookId === book.id);
+      } catch (e) {
+        console.warn('quick jump after download failed', e);
+      }
+      jump(
+        hit ?? { bookId: book.id, bookTitle: book.title, categoryPath: '', path: [], targetLine: 1, marker: null, unmatched: [], preview: '', complete: true, suggestion: true, location: '', direct: false },
+      );
+    } finally {
+      setFetching(null);
+    }
+  };
 
   // Opening a source leaves Home clean: query, results dropdown and keyboard are gone before the Reader opens.
   const jump = (r: JumpResult) => {
@@ -120,11 +186,11 @@ export function QuickJumpBar({ onJump }: Props) {
         </View>
       ) : null}
 
-      {query.trim() && notFound ? (
+      {query.trim() && notFound && !remoteShown.length ? (
         <Text style={styles.empty} testID="quick-jump-notfound">
           {`לא נמצא: ${notFound.bookTitle} ${notFound.unmatched.join(' ')}`}
         </Text>
-      ) : query.trim() && results.length === 0 && elapsed !== null ? (
+      ) : query.trim() && results.length === 0 && elapsed !== null && !remoteShown.length ? (
         <Text style={styles.empty}>לא נמצא ספר בשם זה</Text>
       ) : null}
 
@@ -145,6 +211,25 @@ export function QuickJumpBar({ onJump }: Props) {
           <Text style={styles.directGo}>←</Text>
         </Pressable>
       ) : null}
+
+      {remoteShown.map((b) => (
+        <Pressable
+          key={`remote-${b.id}`}
+          onPress={() => openRemote(b)}
+          disabled={fetching != null}
+          style={({ pressed }) => [styles.card, pressed && styles.cardPressed]}
+          accessibilityRole="button"
+          testID={`quick-jump-remote-${b.id}`}
+        >
+          <View style={styles.cardHeader}>
+            <Text style={styles.cardTitle} numberOfLines={1}>
+              {b.title}
+            </Text>
+            <Text style={styles.go}>{fetching === b.id ? 'מוריד…' : 'לא מותקן · הורד ופתח ☁'}</Text>
+          </View>
+          {b.category ? <Text style={styles.category} numberOfLines={1}>{b.category}</Text> : null}
+        </Pressable>
+      ))}
 
       {results.map((r) =>
         r.parsha ? (

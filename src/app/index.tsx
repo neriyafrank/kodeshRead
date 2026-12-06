@@ -4,6 +4,7 @@ import { Alert, Platform, Pressable, StyleSheet, Text, View } from 'react-native
 
 import { homeLayout } from '../../shared/homeLayout';
 import { shouldShowOnboarding } from '../../shared/onboarding';
+import type { ResolvedItem } from '../../shared/dailyLearning';
 import type { JumpResult } from '../../shared/quickJump';
 import { SearchIcon } from '../components/Icons';
 import { DailyLearningCard } from '../components/learning/DailyLearning';
@@ -17,7 +18,7 @@ import { useBookIndex } from '../services/bookLibrary';
 import { useOpenBook } from '../services/openBook';
 import { useLibraryJobs } from '../state/libraryJobs';
 import { useLibrarySettings } from '../state/libraryStore';
-import { useOpenLearningTarget } from '../services/dailyLearningNav';
+import { useDownloadLearningTarget, useOpenLearningTarget } from '../services/dailyLearningNav';
 import { useTabs } from '../state/tabsStore';
 import { radius, spacing, useThemedStyles, type Palette } from '../theme';
 import { useAppNav } from '../lib/appNav';
@@ -54,8 +55,13 @@ export default function LibraryScreen() {
   const onJump = useCallback((r: JumpResult) => openBook(r.bookId, r.bookTitle, r.targetLine, !r.suggestion), [openBook]);
   const openLearningTarget = useOpenLearningTarget();
   // A study item whose book is not on the device (not downloaded yet and not a personal book): explain how to get it.
+  const downloadLearning = useDownloadLearningTarget();
   const onMissingLearning = useCallback(
-    (item: { title: string }) => {
+    async (item: ResolvedItem) => {
+      // In the cloud library: one tap downloads the book and opens today's exact passage.
+      const done = await downloadLearning(item);
+      if (done === 'opened') nav.open('/reader');
+      if (done !== 'none') return;
       const go = () => nav.open('/library-manager');
       const msg = `הספר ״${item.title}״ עדיין לא נמצא במכשיר. אפשר להוריד ספרייה מוכנה מהענן, או לייבא אותו כספר אישי. לפתוח את ניהול הספרייה?`;
       if (Platform.OS === 'web') {
@@ -67,7 +73,7 @@ export default function LibraryScreen() {
         { text: 'לניהול ספרייה', onPress: go },
       ]);
     },
-    [nav],
+    [nav, downloadLearning],
   );
 
   if (goOnboarding) return <Redirect href="/onboarding" />;

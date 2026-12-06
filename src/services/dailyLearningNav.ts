@@ -7,13 +7,16 @@
  * createDailyLearningCache), so re-opening the Library screen renders the resolved cards on its first frame. A book missing from the library (the small sample DB has
  * no Mishnah or Rambam) comes back `available: false` and is shown greyed out, never thrown.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 
-import { createDailyLearningCache, detectIl, type ResolvedSchedule, type ResolvedTarget } from '../../shared/dailyLearning';
+import { createDailyLearningCache, detectIl, type ResolvedItem, type ResolvedSchedule, type ResolvedTarget } from '../../shared/dailyLearning';
 import type { LibraryDb } from '../../shared/sources';
 import { useLibrary } from '../db/LibraryContext';
+import { notify } from '../lib/notify';
+import { useBookLibrary } from '../state/bookLibraryStore';
 import { useTabs } from '../state/tabsStore';
+import { useBookDownloads } from './bookLibrary';
 
 declare global {
   // e2e / QA only: pins "today" ("YYYY-MM-DD") so the schedule is deterministic.
@@ -103,4 +106,54 @@ export function useOpenLearningTarget(): (t: ResolvedTarget) => boolean {
     },
     [openBook],
   );
+}
+
+/**
+ * A study item whose book is not on the device but is in the cloud library: downloads it (one Range request), re-resolves
+ * today's schedule against the new library (exact chapter / daf / halacha) and opens the exact line. Returns 'none' when
+ * the book is not downloadable (the caller then explains how to get it).
+ */
+export function useDownloadLearningTarget(): (item: ResolvedItem) => Promise<'opened' | 'handled' | 'none'> {
+  const lib = useLibrary();
+  const libRef = useRef(lib);
+  useEffect(() => {
+    libRef.current = lib;
+  }, [lib]);
+  const downloads = useBookDownloads();
+  const openBook = useTabs((s) => s.openBook);
+  return useCallback(
+    async (item: ResolvedItem) => {
+      const index = useBookLibrary.getState().index;
+      if (!index || !libRef.current.onDemand) return 'none';
+      const target = item.targets.find((t) => !t.available && cloudBookOf(index.books, t.path, t.bookTitle) != null);
+      const entry = target ? cloudBookOf(index.books, target.path, target.bookTitle) : null;
+      if (!target || !entry) return 'none';
+      const r = await downloads.download([entry.appBookId], { label: `מוריד את ${entry.title}` });
+      if (r.cancelled) return 'handled';
+      if (r.failed.length) {
+        notify(`לא ניתן להוריד את ״${entry.title}״`, r.failed[0].message);
+        return 'handled';
+      }
+      for (let i = 0; i < 40 && !libRef.current.bookIndex.books.has(entry.appBookId); i++) await new Promise((res) => setTimeout(res, 50));
+      const cur = libRef.current;
+      let line = 1;
+      try {
+        const schedule = await loadDailyLearning(cur.adapter, cur.generation, today(), deviceIsIsrael());
+        const again = schedule.items.find((i) => i.key === item.key)?.targets.find((t) => t.available && t.bookId === entry.appBookId);
+        if (again?.line != null) line = again.line;
+      } catch (e) {
+        console.warn('daily study after download failed', e);
+      }
+      openBook({ bookId: entry.appBookId, bookTitle: entry.title }, { line, highlight: true });
+      return 'opened';
+    },
+    [downloads, openBook],
+  );
+}
+
+/** The cloud-library book a study target names: same title, and when several share it, the one whose folder is on the target's path. */
+function cloudBookOf<T extends { title: string; category: string }>(books: T[], path: string, title: string): T | null {
+  const same = books.filter((b) => b.title === title);
+  if (same.length <= 1) return same[0] ?? null;
+  return same.find((b) => path.includes(b.category)) ?? null;
 }

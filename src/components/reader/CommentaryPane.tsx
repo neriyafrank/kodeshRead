@@ -80,6 +80,7 @@ import { prepareDisplayText } from '../../../shared/reader';
 import type { LibraryDb } from '../../../shared/sources';
 import { lineHeightPx } from '../../../shared/typography';
 import { useLibrary } from '../../db/LibraryContext';
+import { MissingBooks } from './MissingBooks';
 import { readerFont } from '../../fonts';
 import { alignRight, inputAlignRight } from '../../lib/direction';
 import { runAfterRender } from '../../lib/perf';
@@ -841,6 +842,7 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
           <Text style={s.message} testID="commentary-none">
             אין מפרשים לפסקה זו
           </Text>
+          <MissingBooks bookId={bookId} line={line} />
           {quotingTotal > 0 && !showQuoting ? (
             // Only quoting commentary here, and the preference hides it: one tap turns it back on.
             <Pressable onPress={() => setShowQuoting(true)} style={[s.openBtn, { marginTop: spacing.sm }]} accessibilityRole="button" testID="commentary-quoting-show">
@@ -934,6 +936,7 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
             )
           }
           extraData={renderTick}
+          ListFooterComponent={<MissingBooks bookId={bookId} line={line} />}
           initialNumToRender={4}
           maxToRenderPerBatch={4}
           updateCellsBatchingPeriod={40}

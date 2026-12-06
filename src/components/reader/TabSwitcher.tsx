@@ -11,6 +11,8 @@ import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-na
 import { relativeTimeHe, resolveEntryBook } from '../../../shared/readingHistory';
 import { filterTabs, tabLocation } from '../../../shared/tabs';
 import { useLibrary } from '../../db/LibraryContext';
+import { useOpenBook } from '../../services/openBook';
+import { useBookLibrary } from '../../state/bookLibraryStore';
 import { alignRight, inputAlignRight } from '../../lib/direction';
 import { useHistory, type HistoryEntry } from '../../state/historyStore';
 import { useTabs, type ReaderTab } from '../../state/tabsStore';
@@ -42,6 +44,13 @@ function SwitcherBody({ onClose }: { onClose: () => void }) {
   const closeTab = useTabs((x) => x.closeTab);
   const closeAll = useTabs((x) => x.closeAll);
   const openBook = useTabs((x) => x.openBook);
+  const openDownloading = useOpenBook();
+  const cloudIndex = useBookLibrary((x) => x.index);
+  // A history entry whose book is not on the device but is in the cloud library: one tap downloads and opens it.
+  const cloudBookOf = (e: HistoryEntry) => {
+    const c = cloudIndex?.byApp.get(e.bookId);
+    return c && c.title === e.bookTitle ? c.appBookId : null;
+  };
   const entries = useHistory((x) => x.entries);
   const removeEntry = useHistory((x) => x.remove);
   const clearHistory = useHistory((x) => x.clear);
@@ -86,6 +95,12 @@ function SwitcherBody({ onClose }: { onClose: () => void }) {
   const pickEntry = (e: HistoryEntry) => {
     const bookId = resolveEntryBook(e, bookIndex.books);
     if (bookId == null) {
+      const cloud = cloudBookOf(e);
+      if (cloud != null) {
+        onClose();
+        void openDownloading(cloud, e.bookTitle, { line: e.line, highlight: true });
+        return;
+      }
       setMissing(e.bookTitle);
       return;
     }
@@ -213,7 +228,7 @@ function SwitcherBody({ onClose }: { onClose: () => void }) {
                 active={false}
                 title={item.bookTitle}
                 category={bookId == null ? undefined : categoryOf({ bookId })}
-                where={bookId == null ? 'לא נמצא בספרייה' : tabLocation(item.tocPath, 3)}
+                where={bookId == null ? (cloudBookOf(item) != null ? 'לא מותקן · יורד בלחיצה ☁' : 'לא נמצא בספרייה') : tabLocation(item.tocPath, 3)}
                 time={relativeTimeHe(item.ts, now)}
                 onPress={() => pickEntry(item)}
                 onRemove={() => removeEntry(item.bookId, item.line)}

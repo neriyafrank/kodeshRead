@@ -109,6 +109,7 @@ export const MAX_BLOCK_LINES: number;
 export function scopeLabel(kind: string): string;
 /** Innermost aligned unit of every partner book containing `line` (both directions). */
 export function fetchUnitLinks(db: LibraryDb, bookId: number, line: number, opts?: LoadOptions): Promise<UnitLink[]>;
+export function explicitLinkRows(db: LibraryDb, bookId: number, line: number): Promise<{ book_id: number; line: number; link_type: string | null }[]>;
 /** Options of a drawer lookup: `isStale()` true = the drawer moved on; the lookup rejects with a StaleLoadError at its next step. */
 export interface LoadOptions {
   isStale?: () => boolean;

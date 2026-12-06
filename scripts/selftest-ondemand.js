@@ -415,6 +415,33 @@ async function onDemandBooksTests({ check, ROOT, openWritable, openDb }) {
     local.raw.close();
   });
 
+  await check('on-demand: the drawer offers the commentaries of a downloaded book that are still in the cloud (ranked, main ones, partial downloads)', async () => {
+    const { findMissingPartners, MAIN_COMMENTARIES } = require('../shared/missingLinks');
+    const local = await newLocal('missing.db');
+    const gen = index.books.find((b) => b.title === 'בראשית' && !b.isCommentary);
+    const comms = index.books.filter((b) => b.isCommentary && /בראשית/.test(b.title));
+    await importAll(local, [gen.appBookId]);
+    const ids = new Set((await local.read.all('SELECT id FROM books')).map((r) => r.id));
+    const router = () => sources.createRouter([{ name: 'local', adapter: local.read, idBase: 0, ids }]);
+    // A verse that has commentary units in the local database.
+    const row = (await local.read.all('SELECT base_start AS l, comm_book_id AS c FROM ref_links WHERE base_book_id = ? ORDER BY base_start LIMIT 1', [gen.appBookId]))[0];
+    assert.ok(row, 'the sample verse has a commentary unit');
+    const rank = (id) => comms.findIndex((c) => c.appBookId === id) + 1 || Number.MAX_SAFE_INTEGER;
+    const found = await findMissingPartners(router(), gen.appBookId, row.l, { cloud: index.byApp, installed: { has: (id) => ids.has(id) }, rank });
+    assert.ok(found.commentaries.some((c) => c.bookId === row.c), 'the verse\'s commentary is offered');
+    assert.ok(found.commentaries.every((c) => c.title && c.bytes > 0 && !ids.has(c.bookId) && c.bookId !== gen.appBookId));
+    assert.ok(found.main.length >= 1 && found.main.length <= MAIN_COMMENTARIES && found.main.every((id) => found.commentaries.some((c) => c.bookId === id)));
+    assert.deepStrictEqual(found.commentaries.map((c) => rank(c.bookId)), found.commentaries.map((c) => rank(c.bookId)).slice().sort((a, b) => a - b), 'canonical rank order');
+    // Downloading one of them removes it from the offer; a book unknown to the cloud index is never offered.
+    await importAll(local, [row.c]);
+    ids.add(row.c);
+    const after = await findMissingPartners(router(), gen.appBookId, row.l, { cloud: index.byApp, installed: { has: (id) => ids.has(id) }, rank });
+    assert.ok(!after.commentaries.some((c) => c.bookId === row.c));
+    const none = await findMissingPartners(router(), gen.appBookId, row.l, { cloud: new Map(), installed: { has: (id) => ids.has(id) } });
+    assert.deepStrictEqual([none.commentaries, none.others, none.main], [[], [], []]);
+    local.raw.close();
+  });
+
   await check('on-demand: download-all strategy (slices when little is missing, the archive otherwise) + update plan by sha256', () => {
     assert.deepStrictEqual(bp.chooseDownloadAll({ missingBytes: 0 }), { mode: 'none' });
     assert.deepStrictEqual(bp.chooseDownloadAll({ missingBytes: 10 * 1024 * 1024 }), { mode: 'slices' });
