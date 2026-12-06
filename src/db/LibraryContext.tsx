@@ -155,7 +155,8 @@ function coreGate(db: SQLiteDatabase): CoreGate {
   return gate;
 }
 
-async function buildLibrary(core: Library['core'], user: SQLiteDatabase, local: SQLiteDatabase | null, generation: number, extended: Library['extended'] = null): Promise<Library> {
+async function buildLibrary(core: Library['core'], user: SQLiteDatabase, localDb: SQLiteDatabase | null, generation: number, extended: Library['extended'] = null): Promise<Library> {
+  let local = localDb;
   const sources: LibrarySource[] = [];
   if (core) sources.push({ name: 'core', adapter: coreGate(core.db).adapter, idBase: 0 });
   if (core && extended) sources.push({ name: 'extended', adapter: coreGate(extended.db).adapter, idBase: EXTENDED_ID_BASE });
@@ -163,6 +164,12 @@ async function buildLibrary(core: Library['core'], user: SQLiteDatabase, local: 
   // installed stage (or with no stage at all) is read from here. Not used next to a library whose ids are not the
   // published ones (older monolithic / on-device builds).
   const onDemand = !core || core.info.part != null;
+  // Web preview only: after a page reload expo-sqlite's web storage can hand back the seeded core database under another
+  // name (see the user database below): a local library that says anything but kind = local is not used.
+  if (local && isWeb && (await readMeta(toAdapter(local)).catch(() => null))?.kind !== 'local') {
+    console.warn('local library storage returned another database (web preview); on-demand books unavailable');
+    local = null;
+  }
   let localBookCount = 0;
   if (local && onDemand) {
     const ids = new Set<number>();
@@ -173,8 +180,8 @@ async function buildLibrary(core: Library['core'], user: SQLiteDatabase, local: 
   // Web preview only: after a page reload expo-sqlite's web storage can hand back the seeded
   // core database under the user database's name; querying it as "user" would list every
   // core book twice. A personal library always says kind = user.
-  const userKind = isWeb ? (await readMeta(toAdapter(user)).catch(() => null))?.kind : 'user';
-  if (userKind === 'user' || userKind === undefined) sources.push({ name: 'user', adapter: toAdapter(user), idBase: USER_ID_BASE, categoryRoot: USER_ROOT_NAME });
+  const userKind = isWeb ? (await readMeta(toAdapter(user)).catch(() => null))?.kind ?? 'unreadable' : 'user';
+  if (userKind === 'user') sources.push({ name: 'user', adapter: toAdapter(user), idBase: USER_ID_BASE, categoryRoot: USER_ROOT_NAME });
   else console.warn(`user library storage returned a "${userKind}" database (web preview); personal books unavailable`);
   const adapter = createRouter(sources);
   // Cold start: only the cheap columns (id, title, folder, lines) before the first render; the alias index for Quick Jump
@@ -193,7 +200,7 @@ async function buildLibrary(core: Library['core'], user: SQLiteDatabase, local: 
     if (id >= USER_ID_BASE) userBookCount++;
     else coreBookCount++;
   }
-  return { adapter, bookIndex, fts, core, extended: core ? extended : null, user, local: onDemand ? local : null, onDemand, coreBookCount, userBookCount, localBookCount, generation };
+  return { adapter, bookIndex, fts, core, extended: core ? extended : null, user, local, onDemand, coreBookCount, userBookCount, localBookCount, generation };
 }
 
 /**

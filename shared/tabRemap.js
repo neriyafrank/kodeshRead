@@ -1,7 +1,7 @@
 /**
  * Open reader tabs across library changes (pure; src/db/LibraryContext.tsx publish(), self-tested in scripts/selftest.js).
  *
- * A tab stores a book id + title. When the library changes (a full / delta update, core -> core + extended, starter -> full
+ * A tab stores a book id + title. When the library changes (a full / delta update, core -> core + extended, on-demand -> full
  * library, a book renamed or moved by an update) a tab:
  *   - keeps its id when the new library has that id with the same title (the common case: cloud builds keep ids stable,
  *     shared/libraryDelta.js);

@@ -75,7 +75,7 @@ Keren Zavit is an offline-first Torah library. On first use (or when the user ch
 ## Accuracy notes (verified in the code)
 
 - Offline library, core / full library, resumable download with cancel, SHA-256: `shared/cloudDownload.js`, `shared/libraryRelease.js`, `modules/streaming-download`, `modules/cloud-download`.
-- Starter books: `src/components/library/StarterBooks.tsx`. Tabs + saved position: `src/state/tabsStore.ts`. History: `src/state/historyStore.ts`.
+- On-demand books: `src/services/bookLibrary.ts`, `src/components/LibraryColumns.tsx`. Tabs + saved position: `src/state/tabsStore.ts`. History: `src/state/historyStore.ts`.
 - Commentary drawer, ranking, name filter, translations and parallels: `shared/commentaryRank.js`, `shared/parallelWorks.js`.
 - Search (Simple / Advanced, proximity, operators, corpus presets, progressive results, term highlight): `shared/hebrewSearch.js`, `shared/corpora.js`, `shared/searchStream.js`.
 - Quick Jump and daily study (parsha, Daf Yomi, Mishna Yomit, Rambam, offline): `shared/quickJump.js`, `shared/dailyLearning.js`.

@@ -103,13 +103,13 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > notification; JS wrapper `src/services/importForegroundService.ts`, no-op on web). Kill/resume is self-tested
 > at every 9th SQL statement in `scripts/selftest.js`.
 
-> **Home screen (starter books vs daily study vs personal books):** `shared/homeLayout.js` decides the layout. The `לימוד יומי` bar is
-> ALWAYS shown, first, above the starter section (in every state: starter-only, personal books, full library); a study item whose book is
-> not on the device stays greyed but is tappable and prompts to open the library manager (download / import). `StarterBooks.tsx` has a
-> header row (`ספרי התחלה (N)` + chevron, `starter-toggle`) that collapses the whole section to that header; the choice is persisted
-> (`libraryStore.starterOpen`, `kodeshread.librarySettings`). With personal books the tree stays visible and takes the freed room.
-> Self-tested (`home layout:` checks), `e2e:library`.
-
+> **Home screen (daily study + the whole library tree):** `shared/homeLayout.js` decides the layout: the `לימוד יומי` bar is ALWAYS shown,
+> first, above the library tree (every state); the tree is ALWAYS the whole cloud library (see "On-demand books") with installed books plain and the
+> rest marked `☁ <size>`; there is no separate starter section. `notice: 'index-error'` (no index, none cached: offline first launch) shows
+> `index-error` + `index-retry`. A study item whose book is not on the device downloads it on tap when the cloud index has it
+> (`dailyLearningNav.useDownloadLearningTarget`: download, re-resolve today's schedule, open the exact line), else prompts to open the library
+> manager. The welcome card (`OnboardingCard`) is only for legacy (non on-demand) libraries. Self-tested (`home layout:`), `e2e:library`.
+>
 > **Daily-study location & reader margins:** ארץ ישראל / חו"ל is no longer a setting or a chip: `dailyLearning.detectIl()` reads the device
 > time zone (`Asia/Jerusalem` = Israel, any other zone = Diaspora, unreadable = Israel; `globalThis.__KODESHREAD_TZ__` overrides it in e2e;
 > `dailyLearningNav.deviceIsIsrael`). In `BookReader.tsx` the verse / seif / halacha margin letter lives in a gutter that runs from the
@@ -140,11 +140,10 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > and deleting its `-wal` / `-shm`. Every `File.move()` must be awaited (async in expo-file-system 58).
 > Failures carry `JobResult.diagnostic` (`ErrorDetails.tsx`, "העתק פרטי שגיאה").
 
-> **Library handoff (starter -> full, core update):** every connection of the outgoing library (core, extended, AND the starter on the
-> first install) is drained (`coreGate`, the starter source is gated too), released (`shared/dbPragmas.js` `releaseForSwap` /
-> `releaseConnection`: `PRAGMA mmap_size = 0`, `wal_checkpoint(TRUNCATE)` for the WAL starter, explicit close; a core / extended close
-> failure stops the swap before any file is touched, a starter that cannot close is kept and removed on next launch) BEFORE the swap
-> (`LibraryContext.installCore`, `dropStarter`). `coreFinalize.installFile` writes a `<to>.swap` marker, verifies the moved file's size,
+> **Library handoff (core update / first full install):** every connection of the outgoing library (core, extended) is drained (`coreGate`), released (`shared/dbPragmas.js` `releaseForSwap` /
+> `releaseConnection`: `PRAGMA mmap_size = 0`, `wal_checkpoint(TRUNCATE)` for a WAL database, explicit close; a core / extended close
+> failure stops the swap before any file is touched; the on-demand local library is another file and stays open) BEFORE the swap
+> (`LibraryContext.installCore`, then `purgeLocal` drops the local copies the new package covers). `coreFinalize.installFile` writes a `<to>.swap` marker, verifies the moved file's size,
 > removes a truncated copy left by expo's copy fallback and keeps the validated staged file; `recoverInterruptedSwap` (run by
 > `openCoreDatabase` / `openExtendedDatabase` first) finishes a swap that crashed or failed. `indexer.ensureReadIndexes` never runs
 > `CREATE INDEX` on a database with more than `READ_INDEX_MAX_TOC_NODES` TOC nodes and never fails an open / migration; the downloaded
@@ -255,7 +254,7 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > `globalThis.__KODESHREAD_SEARCH_DELAY_MS__` / `__KODESHREAD_STREAM_DELAY_MS__` (older alias `__KODESHREAD_COUNT_DELAY_MS__`). Self-tested (section 13), e2e in `e2e:search`.
 
 > **Progressive search, result groups, search -> reader jumps:** `shared/searchStream.js` `streamPlan` streams plan results
-> (exact phase first; core -> extended -> user/starter, each database's rows emitted before the next is queried; first batch 20,
+> (exact phase first; core -> extended -> user/local, each database's rows emitted before the next is queried; first batch 20,
 > then 100; cap `STREAM_CAP` = `COUNT_CAP` = 40,000 (the group tracker in `useResultGroups` is incremental: O(batch) per batch), cursor continues in `searchPlan`) under a `createSearchSession` searchId + AbortController
 > (a newer query / ביטול stops at the next batch, `lifecycleReducer` 'batch' / 'end' drop stale ids; `streaming` flag, "N+ · מחפש עוד…",
 > dimmed sweep bar). `usePlanResults` runs only while its screen is focused (a covered copy never re-searches). `shared/resultGroups.js`
@@ -311,16 +310,30 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > external-content table (no duplicated text). Scope filter: `shared/libraryScope.js`. Self-tested (section 12) and
 > covered by `e2e:library` (mocked 2-chunk release over in-memory storage).
 
-> **Instant cloud starter (no download wall):** while no full `core_library.db` is installed the app runs on
-> `starter_library.db` (same schema, `ensureSchema(kind: 'starter')`, one more `shared/sources.js` router source with
-> core ids). `shared/starterPacks.js` = curated list (`STARTER_BOOKS`), selection in canonical `libraryCatalog` order,
-> pack build/validate/decode, pure-JS SHA-256 fallback and `importStarterPack` (one transaction: categories by path,
-> books by `file_path`, ids preserved or shifted on collision, FTS rows, `ref_links` of new books only; idempotent).
-> `scripts/export-starter-packs.js` runs in `build-library.yml` before the DB is deleted and publishes
-> `starter-catalog.json` + `starter-<slug>.json.gz` to the separate `starter-latest` release. App: `src/services/starterLibrary.ts`
-> (catalog cache, download -> verify -> import), `src/state/starterStore.ts`, `StarterBooks.tsx` (+ upgrade banner,
-> `OnboardingCard starter`). `LibraryContext` installs the full core via the unchanged `installCore`, then deletes the starter
-> DB and remaps tabs by title + folder (`remapTabs`); `removeCore` goes back to starter mode. Self-tested (section 14), `e2e:library`.
+> **On-demand books (the ONLY base infrastructure; replaces `starter_library.db`, no schema change):** the library release also publishes
+> `books.pack` (every book = one independent gzip member of a JSON slice) + `books-index.json` (per book: `appBookId`, title, category, role,
+> `offset` / `length` in the pack, `sha256`, optional `filePath` / `totalLines`; plus `dbVersion`, `packBytes`, `extendedIdBase`), built by
+> `scripts/build-book-pack.js --route-split` after `stabilize`. `shared/bookPack.js` (pure, io-injected) = index validation, `catalogDataFromIndex`
+> (the WHOLE tree of ~6,100 books from the index alone), `planDownload` (coalesced Range requests: gap <= 128 KB, request <= 6 MB), `downloadSlices`
+> (206 + `Content-Range` total must equal `packBytes` else `StaleIndexError`; status != 206 refused without reading the body; SHA-256 per slice, a corrupt slice
+> is fetched again twice then fails ALONE; retries 1/2/4 s; cancel), `importBookSlice` (ONE transaction into `local_library.db`: book, categories, paragraphs +
+> FTS, TOC, `links` / `ref_links`; importing again replaces the book, so updates never duplicate rows), `expandWithCommentaries` (none / main / all),
+> `chooseDownloadAll` (slices when <= 150 MB are missing, else the all-in-one archive), `planUpdates` (only books whose `sha256` changed). Every book keeps its
+> published `appBookId` (core as built, extended + 500,000,000), so tabs, history and links are identical whichever route brought a book. Router:
+> `shared/sources.js` asks the `local` source FIRST for the ids it holds (`ids` set; no third id range), then the range sources; `LibraryContext` attaches it when
+> `onDemand` (= no core, or a core built by the cloud workflow: `core.info.part != null`; older monolithic / on-device libraries keep the old behaviour and tree).
+> Installing a full package (`installCore` / `installExtended`) purges the local copies it covers (`purgeCovered`), `removeCore` keeps the local books. Link rows
+> follow the build's home rule (links with book_a, ref_links with the commentary) and rows to books that are not installed are KEPT: the commentary drawer
+> (`shared/missingLinks.js` `findMissingPartners` + `MissingBooks.tsx`: `זמינים להורדה`, `הורד מפרשים עיקריים` = the top 3 by canonical rank) offers them.
+> App: `src/state/bookLibraryStore.ts` (index, jobs, busy / failed), `src/services/bookIndexCache.ts` (the index is cached on the device: the tree shows offline),
+> `src/services/bookLibrary.ts` (`useBookIndex`, `useBookDownloads`: `download` / `cancel` / `remove` / `update` / `outdated`, Range `fetch`, one request per
+> book), `openBook.ts` (`useOpenBook`: installed opens, else download then open), `bookAvailability.ts`, `BookDownloadBanner.tsx` (global progress + ביטול),
+> `LibraryColumns.tsx` (`☁ size` markers, tap = download + open, `בחירת ספרים` multi-select with `PickBar.tsx`: ticked books / folders + commentary level
+> ללא / עיקריים / הכל, `הורד הכל`), Quick Jump `quick-jump-remote-<id>` cards (download, re-resolve the typed reference, open it), history entries of a book not
+> on the device (download + open), the manager's `DownloadedBooksCard` (count, `בדוק עדכונים`, `עדכן ספרים`, remove). `useLibraryCatalog` builds the tree from
+> the index (`remote` option of `catalogCache`). The legacy `starter_library.db` is deleted on first launch (`removeLegacyStarterDatabase`). CI fails loudly when
+> the book pack is missing. Self-tested (section 28 `on-demand:` in `scripts/selftest-ondemand.js`: row-for-row parity with the source, Range plan, network
+> faults, corrupt slice, cancel + rollback, router ownership, partial downloads), `e2e:library` (mocked Range CDN: tree with `☁`, tap-download-open, drawer, multi-select).
 
 > **Canonical book roles & parallel works:** `shared/bookRoles.js` classifies every book as base / parallel /
 > commentary / targum (commentary only when explicitly matched by `shared/pairing.js`; series / owner pairs only in a
@@ -421,7 +434,7 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > everything derived (compact JSON, ~0.7 MB for 7,700 books: restore ~12 ms vs ~800 ms desktop / seconds on Hermes). `shared/catalogCache.js`
 > (`loadCatalogCached`, storage injected; app store `src/services/catalogCache.ts` = a file in the cache dir, none on web) keys the snapshot by
 > `CATALOG_VERSION` (bump it when pairing / roles / placement / ranking change) + installed stages (`useLibraryCatalog.stagesOf`) + per-source
-> aggregates (COUNT / MAX id; id / title checksums for the mutable user + starter DBs), so core -> core + extended, imports, deletions and new
+> aggregates (COUNT / MAX id; id / title checksums for the mutable user + local DBs), so core -> core + extended, imports, deletions and new
 > builds are clean misses; damaged / foreign files are misses too. The write is deferred past the first paint (`src/lib/perf.ts` `runAfterRender`;
 > RN 0.88 has no `InteractionManager`). `loadBookIndex(db, { lazyAliases: true })` loads only id / title / folder / lines before the first render;
 > the Quick Jump alias index (`ensureAliases`, cooperative) is built after the first paint or on first `resolveReference`. `LibraryProvider` opens
@@ -467,8 +480,8 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > keystroke ~360 ms -> ~35 ms desktop). Navigation: `navHistory.createNavGuard` in `appNav` drops a repeat of the same
 > open / back while the navigation state is unchanged (react-navigation's `getRootState()` is stale until re-render, so a
 > double tap used to push a screen twice). `shared/deferredStorage.js` coalesces the search store's persistence (one
-> write per typing pause, flushed on background). One system picker at a time (`libraryActions.onePicker`); starter
-> books open only for the latest tap while Home is focused. Self-tested (section 20 `query cache:` / `nav guard:` /
+> write per typing pause, flushed on background). One system picker at a time (`libraryActions.onePicker`); a book opens
+> only for the latest tap while Home is focused. Self-tested (section 20 `query cache:` / `nav guard:` /
 > `live filter:` / `Quick Jump warm-up`).
 
 > **Performance benchmark & hot paths (`npm run perf:bench`):** `scripts/perf-bench.js` times the 4 core flows (library open /
@@ -492,7 +505,7 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 
 > **First-launch onboarding (3 screens):** `src/app/onboarding.tsx` (route `/onboarding`, no header, swipeable RTL pager: page 1 at the right,
 > pagination dots, `דלג` top-end on screens 1-2) with copy + the gate in `shared/onboarding.js`. `src/app/index.tsx` redirects to it while
-> `libraryStore.onboardingSeen` (persisted in `kodeshread.librarySettings`) is false AND the device has no library (no core / extended / starter /
+> `libraryStore.onboardingSeen` (persisted in `kodeshread.librarySettings`) is false AND the device has no library (no core / extended / on-demand books /
 > personal books) and no job runs (`shouldShowOnboarding`; e2e: `globalThis.__KODESHREAD_SKIP_ONBOARDING__`). Screen 3 is honest (no library
 > on the device until downloaded), reads size + book count from the cloud manifest (`useCloudManifest`, `planPackages`) and its `הורד ספריית
 > יסוד` / `הורד ספרייה מלאה` buttons run the manager's `actions.downloadCloud(manifest, url, plan)` (after the free-space check), mark onboarding
@@ -502,7 +515,7 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > **App identity (קרן זוית):** display name `קרן זוית` (`app.json` `name` / `web.name`, `shared/about.js` `ABOUT.appName`, About
 > screen), Play package + iOS bundle id `com.kerenzavit.app`, scheme `kerenzavit`, slug `keren-zavit` (EAS `projectId` kept).
 > The repo / release URLs stay `neriyafrank/kodeshRead`; AsyncStorage keys (`kodeshread.*`), `__KODESHREAD_*` e2e hooks,
-> `KODESHREAD_*` build env vars, notification channel / WorkManager ids and the starter-pack format id are internal and unchanged.
+> `KODESHREAD_*` build env vars, notification channel / WorkManager ids are internal and unchanged.
 > Native modules use `context.packageName` (no hard-coded package). Icon set: `scripts/render-icons.js` -> `assets/icon-src/*.svg` +
 > `icon.png`, `play-store-icon-512.png`, `adaptive-icon(-monochrome).png` (66% safe circle), `splash-icon.png`
 > (`expo-splash-screen`, navy `#16263B` = adaptive background), `favicon.png`. Self-tested (`app identity:`).
@@ -582,7 +595,7 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > `raw_library/sample/extraBooks/.../אורות התשובה.txt` (id 18, section מחשבה ומוסר). Self-tested (`extra books:`), `e2e:library` / `e2e:search`.
 
 > **Incremental (delta) library updates (no schema change):** `shared/libraryDelta.js` + `scripts/library-delta.js`. CI: `stabilize`
-> (after build-db, before validate / starter packs / book pack / split) rewrites the full build with STABLE ids from the newest
+> (after build-db, before validate / book pack / split) rewrites the full build with STABLE ids from the newest
 > `library-snapshot-<version>.json.gz` on `library-latest` (`planLayout`: categories by path, books by file_path, per-book paragraph /
 > TOC id blocks with `slackOf` slack, moved above the high-water mark when outgrown, ids never reused; links / ref_links ids unused);
 > `release` (after the split, `continue-on-error`) writes the new snapshot (per package: book content hashes + `fingerprint`) and per

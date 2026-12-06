@@ -4,7 +4,7 @@
  *
  * An entry is { bookId, bookTitle, bookPath, line, tocPath, ts }: the book plus its exact location
  * (heading path + line index). `bookId` is only valid for the library it was recorded in (ids are assigned per build:
- * a core update / starter -> full install renumbers them), so the entry also keeps the book's stable identity, its
+ * a core update renumbers them), so the entry also keeps the book's stable identity, its
  * title + folder path (`bookPath`), and `resolveEntryBook` / `remapHistory` find it again by that identity. Rules:
  *  - newest first; capped to MAX_HISTORY;
  *  - opening the SAME source again (same book + same line) moves it to the top, refreshing the time

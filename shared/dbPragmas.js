@@ -13,7 +13,7 @@
  * Library handoff (starter -> full, core update, expansion install, removal): every connection whose file, or a file
  * next to it, is about to be renamed / deleted goes through releaseConnection / releaseForSwap:
  *   1. PRAGMA mmap_size = 0              unmaps the file: no live mapping of an inode that is replaced underneath it
- *   2. PRAGMA wal_checkpoint(TRUNCATE)   (writable WAL databases: the starter) folds the WAL into the main file and
+ *   2. PRAGMA wal_checkpoint(TRUNCATE)   (writable WAL databases) folds the WAL into the main file and
  *                                        empties it, so no committed page lives only in a -wal the swap deletes
  *   3. close()                           explicit; a failure is NOT swallowed for a required handle (the caller must not
  *                                        touch that file), an optional handle (the starter) is kept on disk instead

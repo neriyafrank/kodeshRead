@@ -7,7 +7,7 @@
  *                          aborts the previous run; isCurrent(id) is false for a superseded / cancelled run
  *   streamPlan(db, plan, { onBatch, ... })
  *       phase by phase (exact matches first, then expanded-only variants), database by database in
- *       priority order (core first, then the extended pack, then personal / starter books), keyset
+ *       priority order (core first, then the extended pack, then personal / on-demand books), keyset
  *       batches by id. The first FIRST_BATCH rows are emitted immediately, later rows in STREAM_BATCH
  *       chunks; whatever one database found is emitted before the next database is queried, so core
  *       results never wait for the extended pack. Every emit carries the run's searchId and happens only

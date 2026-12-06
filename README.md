@@ -379,7 +379,7 @@ Nothing is bundled in the APK. On the device there are two SQLite databases in t
 | --- | --- | --- |
 | `core_library.db` | the main (Otzaria) library | downloaded from a GitHub Release, **or** built on the device from an Otzaria folder |
 | `user_library.db` | personal books | imported on the device (`.txt` files or whole folders) |
-| `starter_library.db` | cloud starter books (only until the full library is installed) | opened one book at a time from the `starter-latest` release |
+| `local_library.db` | books downloaded on demand (one by one, by multi-select, or "download all") | one HTTP Range request per book from `books.pack` in the `library-latest` release |
 
 * **One library in the UI.** `shared/sources.js` routes every per-book query (reader window,
   TOC, Quick Jump traversal, commentaries) to the database that owns the book, and merges
@@ -393,25 +393,29 @@ Nothing is bundled in the APK. On the device there are two SQLite databases in t
   `shared/indexer.js`. `scripts/build-db.js` and the on-device indexer
   (`src/services/localIndexer.ts`) both call it, so a book indexed on the phone behaves exactly
   like one from a release.
-* **First launch** (no `core_library.db`): no download wall. The Library screen lists the cloud
-  starter books (below) and closes with a card offering **הורד ספרייה מוכנה מהענן** (download) and
-  **ייבא ספרים מהמכשיר** (import).
-* **Instant cloud starter** (`shared/starterPacks.js`, `src/services/starterLibrary.ts`,
-  `StarterBooks.tsx`). The "Build cloud library" workflow runs `scripts/export-starter-packs.js` on the
-  fresh `core_library.db` (before it is deleted) and publishes `starter-catalog.json` plus one
-  `starter-<slug>.json.gz` per curated book (בראשית ... דברים, תהילים, משנה אבות / ברכות, ברכות,
-  שבת, שולחן ערוך אורח חיים, מסילת ישרים, הכוזרי, רמב"ם הלכות דעות / תשובה; books missing from a library
-  are skipped) to their own release `starter-latest`, so the `library-latest` asset cleanup never touches
-  them. A pack holds the base book (TOC + paragraphs), its bundled רש"י / אונקלוס / תוספות and the exact
-  `ref_links` between them (Bavli `שורה N` paragraph links included), typically 100 KB - 800 KB.
-  The app lists the catalog in canonical order (cached in AsyncStorage for offline / retry), and a tap
-  downloads the pack, checks size + SHA-256, and writes book + commentaries + `ref_links` + FTS rows into
-  `starter_library.db` (same schema as the core DB) in **one transaction**: ids are kept when free and
-  remapped when they collide, re-opening a loaded book is a no-op, and the database is one more source of
-  the router, so Reader, Commentary Drawer, TOC / parsha navigation, Quick Jump and search work exactly as
-  on the full library. A banner offers the full download. Installing the full library swaps `core_library.db`
-  as before, then drops `starter_library.db` (open tabs follow their books; settings, tabs and personal
-  books never lived in it). Self-tested (section 14) and in `e2e:library`.
+* **First launch** (no library on the device): no download wall. The Library screen shows the WHOLE
+  cloud library tree (every book of `books-index.json`, ~6,100 books), installed books plain and the
+  rest marked **☁ + size**; a tap on any book downloads it on the spot and opens it.
+* **On-demand books** (`shared/bookPack.js`, `src/services/bookLibrary.ts`, `LibraryColumns.tsx`,
+  `PickBar.tsx`) are the base infrastructure; there is no separate starter database. The "Build cloud
+  library" workflow runs `scripts/build-book-pack.js --route-split` right after the ids are stabilized and
+  publishes `books.pack` (every book = one independent gzip member of a JSON slice: text, TOC, `links`,
+  `ref_links`) and `books-index.json` (per book: `appBookId`, title, category, role, `offset` / `length`,
+  `sha256`, optional `filePath` / `totalLines`) next to the library packages.
+  * *One tap*: the app downloads exactly that book's bytes (HTTP `Range`, `Content-Range` total checked
+    against the index, SHA-256 per slice, retries with backoff, a corrupt slice is fetched again) and writes
+    it in **one transaction** into `local_library.db` (same schema). Every book keeps its published
+    `appBookId`, so tabs, history and links are identical whichever route brought it; `shared/sources.js`
+    asks the local database first for the ids it holds. Reader, Commentary Drawer, TOC / parsha navigation,
+    Quick Jump and search work exactly as on the full library.
+  * *Everywhere a book is named*: the library tree, Quick Jump (`לא מותקן · הורד ופתח`), history, the daily
+    study bar, and the commentary drawer (`זמינים להורדה`: one tap per commentary, or `הורד מפרשים עיקריים`).
+  * *Multi-select*: `בחירת ספרים` ticks books or whole folders and a commentary level (ללא / עיקריים / הכל);
+    `הורד הכל` downloads every missing book (or leaves a big gap to the all-in-one archive of the manager).
+  * *Full library later*: installing `core_library.db` / `extended_library.db` purges the local copies it
+    covers (nothing else changes: tabs, history and settings stay). A new library version re-downloads only
+    the books whose `sha256` changed (manager: **בדוק עדכונים** / **עדכן ספרים**). The index is cached on the
+    device, so the whole tree shows offline. Self-tested (section 28) and in `e2e:library`.
 * **ניהול ספרייה ועדכונים** (the **ניהול** button in the Library header):
   * *Core library*: installed version, build date, source, books / paragraphs / links / size.
     **בדוק עדכונים** reads the release manifest and shows whether a newer version exists;
@@ -536,7 +540,7 @@ No PC needed: the **Build cloud library** workflow (`.github/workflows/build-lib
 the Otzaria library on a GitHub runner, splits it into **two disjoint databases** and publishes both to the release `library-latest`
 (`library-manifest.json` describes each package with its own multipart zip and SHA-256s). Input: `source_repo`
 (`Sivan22/otzaria-library` only: `Otzaria/otzaria-library` was removed because of its Personal Use License 1.0) and
-`include_extra_books` (default on: the repository's `extraBooks/` folder is fetched and merged, see "Extra books" above). `starter-latest` is exported from the same build.
+`include_extra_books` (default on: the repository's `extraBooks/` folder is fetched and merged, see "Extra books" above). The on-demand `books.pack` + `books-index.json` are built from the same database (see "On-demand books").
 
 | Stage | Database | Contents |
 | --- | --- | --- |
@@ -585,7 +589,7 @@ uncompressedDbBytes, totalZipBytes, fullZipSha256, parts`). Older apps ignore th
 
 How it works (`shared/libraryDelta.js`, `scripts/library-delta.js`):
 
-1. **Stable ids** (`library-delta.js stabilize`, right after indexing, before validation / starter packs / book pack / split):
+1. **Stable ids** (`library-delta.js stabilize`, right after indexing, before validation / book pack / split):
    the fresh build is rewritten so that every category keeps its id by path, every book by `file_path`, and every book's
    paragraph / TOC rows keep their id block (each block has ~12.5% slack; a book that outgrows it moves above the high-water
    mark; ids are never reused). The previous layout comes from the newest `library-snapshot-<version>.json.gz` on the release.

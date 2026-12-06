@@ -17,7 +17,7 @@ const { CATALOG_VERSION, buildLibraryCatalogAsync, catalogFromSnapshot } = requi
 const { loadCatalog } = require('./sources');
 
 const CACHE_FORMAT = 1;
-/** Sources whose rows change without a new build version (imports, starter downloads): checksummed. */
+/** Sources whose rows change without a new build version (imports, on-demand book downloads): checksummed. */
 const MUTABLE_SOURCES = new Set(['user', 'local']);
 
 /**

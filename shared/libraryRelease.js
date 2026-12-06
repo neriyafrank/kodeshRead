@@ -3,7 +3,7 @@
  * only): scope `all` (every Otzaria folder), published to the release `library-latest` as ONE manifest
  * (`library-manifest.json`) describing two disjoint packages (shared/coreLibrary.js): `core_library.db.zip.part-NN`
  * (ספריית יסוד, the manifest's top-level fields) and `extended_library.db.zip.part-NN` (`manifest.extended`, the
- * expansion pack). The instant starter books live in their own `starter-latest` release.
+ * expansion pack). Single books come from `books.pack` / `books-index.json` of the same release (shared/bookPack.js).
  *
  * Backward compatibility: an older monolithic core_library.db (no `part` meta) counts as the complete library; installs made while a smaller "classic" build existed (DB `meta.scope` =
  * `classical_full`, or a persisted `installedCloud` of `{ edition: 'classic', version }`) are treated as an

@@ -19,12 +19,12 @@
  * (downloads ONLY the extended parts, can be cancelled), a monolithic older install updating to both stages, an older persisted
  * `{ edition, version }` record loading cleanly, the low-storage warning and the install.
  *
- * Instant cloud starter: with no full library (core removed) a fresh user sees the starter catalog
- * (starter-catalog.json + starter-*.json.gz are mocked with page.route from REAL packs exported out of the
- * sample library), taps בראשית (inline "טוען את בראשית מהענן…", download -> verify -> one SQLite
- * transaction into the starter DB), reads it with רש"י / אונקלוס in the commentary drawer, opens the Bavli
- * שבת (רש"י שורה א + תוספות), searches the loaded books locally, re-opens a loaded book without any download,
- * sees the cached catalog when the network is gone, and still sees the upgrade banner.
+ * On-demand books (the only base infrastructure, no starter database): with no full library (core removed) the app loads
+ * books-index.json (mocked with page.route from the REAL index + books.pack built out of the sample library, Range-aware like
+ * GitHub's CDN) and shows the WHOLE tree with ☁ markers; a tap on בראשית downloads just its slice (one Range request, SHA-256)
+ * and opens it, the commentary drawer offers the missing commentaries (one tap / "הורד מפרשים עיקריים"), multi-select downloads
+ * several books, a downloaded book re-opens without any request, the cached index serves a broken network, and the manager
+ * lists the downloaded books.
  *
  * Also the Library screen's "לימוד יומי" bar ("today" pinned to 2026-05-25, the week after a
  * Shabbat Shavuot: ארץ ישראל reads בהעלותך, חו"ל still נשא): Hebrew date, the persisted ארץ
@@ -38,7 +38,7 @@ const { zipSync } = require('fflate');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { exportStarterPacks } = require('./export-starter-packs');
+const { buildBookPack } = require('./build-book-pack');
 
 const BASE = process.env.E2E_URL || 'http://localhost:8081';
 const shotsArg = process.argv.find((a) => a.startsWith('--shots='));
@@ -58,6 +58,7 @@ try {
   const page = await browser.newPage({ viewport: { width: 400, height: 820 }, deviceScaleFactor: SHOTS ? 2 : 1, timezoneId: 'Asia/Jerusalem' });
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
+  if (process.env.E2E_DEBUG) page.on('console', (m) => ['error', 'warning'].includes(m.type()) && console.log('[console]', m.type(), m.text().slice(0, 400)));
   page.on('dialog', (d) => d.accept());
   await page.addInitScript(() => {
     globalThis.__KODESHREAD_TODAY__ = '2026-05-25';
@@ -160,26 +161,33 @@ try {
     classicRequests.push(route.request().url());
     return route.abort();
   });
-  // --- mocked starter release (real packs exported from the sample library) --------------------------
-  const starterDir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-starter-'));
-  const starter = await exportStarterPacks({ dbFile: path.join(__dirname, '..', 'assets', 'db', 'library.db'), outDir: starterDir });
-  const starterRequests = [];
-  const starterNet = { failCatalog: 1, offline: false };
-  await page.route('**/releases/download/starter-latest/**', async (route) => {
-    const name = decodeURIComponent(route.request().url().split('/').pop().split('?')[0]);
+  // --- mocked on-demand books (the REAL books.pack + books-index.json of the sample library, Range-aware) -------------
+  const packDir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-books-'));
+  const built = buildBookPack({ db: path.join(__dirname, '..', 'assets', 'db', 'library.db'), out: packDir, routeSplit: true });
+  const packBytes = fs.readFileSync(built.packFile);
+  const bookIndex = JSON.parse(fs.readFileSync(built.indexFile, 'utf8'));
+  const bookNet = { failIndex: 1, offline: false, delayMs: 0, requests: [] };
+  const titleOfBook = (t) => bookIndex.books.find((b) => b.title === t && !b.isCommentary);
+  await page.route('**/releases/download/library-latest/books-index.json*', (route) => {
     const cors = { 'access-control-allow-origin': '*' };
-    if (name === 'starter-catalog.json') {
-      starterRequests.push(name);
-      if (starterNet.offline || starterNet.failCatalog > 0) {
-        starterNet.failCatalog = Math.max(0, starterNet.failCatalog - 1);
-        return route.fulfill({ status: 503, headers: cors, body: 'unavailable' });
-      }
-      return route.fulfill({ status: 200, contentType: 'application/json', headers: cors, body: JSON.stringify(starter.catalog) });
+    bookNet.requests.push('index');
+    if (bookNet.offline || bookNet.failIndex > 0) {
+      bookNet.failIndex = Math.max(0, bookNet.failIndex - 1);
+      return route.fulfill({ status: 503, headers: cors, body: 'unavailable' });
     }
-    if (!starter.catalog.books.some((b) => b.packFile === name)) return route.fulfill({ status: 404, headers: cors, body: '' });
-    starterRequests.push(name);
-    if (name === 'starter-genesis.json.gz') await new Promise((r) => setTimeout(r, 1500)); // "טוען את בראשית מהענן…" stays visible
-    return route.fulfill({ status: 200, contentType: 'application/gzip', headers: cors, body: fs.readFileSync(path.join(starterDir, name)) });
+    return route.fulfill({ status: 200, contentType: 'application/json', headers: cors, body: JSON.stringify(bookIndex) });
+  });
+  await page.route('**/releases/download/library-latest/books.pack*', async (route) => {
+    const cors = { 'access-control-allow-origin': '*', 'access-control-expose-headers': 'content-range, content-length' };
+    if (bookNet.offline) return route.abort('internetdisconnected');
+    const m = /^bytes=(\d+)-(\d+)$/.exec(route.request().headers().range || '');
+    if (!m) return route.fulfill({ status: 200, headers: cors, body: packBytes }); // a server that ignores Range
+    const [start, end] = [Number(m[1]), Math.min(Number(m[2]), packBytes.length - 1)];
+    bookNet.requests.push(`range:${start}-${end}`);
+    if (bookNet.delayMs) await new Promise((r) => setTimeout(r, bookNet.delayMs));
+    return route
+      .fulfill({ status: 206, contentType: 'application/octet-stream', headers: { ...cors, 'content-range': `bytes ${start}-${end}/${packBytes.length}` }, body: packBytes.subarray(start, end + 1) })
+      .catch(() => undefined);
   });
   const tid = (id) => page.locator(`[data-testid="${id}"]`);
   /** The Reader header has no Back button any more: browser back = Android system Back (Reader > Home). */
@@ -370,7 +378,7 @@ try {
       );
     };
     const setRecord = (record) =>
-      page.evaluate((r) => localStorage.setItem('kodeshread.librarySettings', JSON.stringify({ state: { manifestUrl: null, onboardingDismissed: true, starterOpen: true, installedCloud: r }, version: 1 })), record);
+      page.evaluate((r) => localStorage.setItem('kodeshread.librarySettings', JSON.stringify({ state: { manifestUrl: null, onboardingDismissed: true, installedCloud: r }, version: 1 })), record);
 
     // 1. Backward compatibility: a persisted v1 record of an older build ({ edition: 'classic', version }) loads cleanly (migrated).
     await setRecord({ edition: 'classic', version: coreVersion });
@@ -519,165 +527,112 @@ try {
     step('core library removed (personal library kept)');
 
     await page.goBack();
-    await tid('onboarding-card').waitFor();
-    assert.ok((await tid('onboarding-download').innerText()).includes('הורד ספרייה מוכנה מהענן'));
-    assert.ok((await tid('onboarding-import').innerText()).includes('ייבא ספרים מהמכשיר'));
-    await shot('onboarding');
-    step('onboarding card offers download / import');
+    await tid('library-filter').waitFor();
+    assert.strictEqual(await tid('onboarding-card').count(), 0, 'no starter / welcome card: the whole library tree is the home screen');
+    step('core removed: Home shows the library tree (no starter section, no welcome card)');
 
+    // --- On-demand books: no full library -> the WHOLE cloud tree, one tap downloads a book ----------------------
+    const bidi = (t) => t.replace(/[\u2066-\u2069]/g, ''); // bidi isolates are invisible
+    await tid('index-error').waitFor();
+    await tid('index-retry').click();
+    await tid('library-mode-base').waitFor();
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid^="tree-sec-"]').length > 3, null, { timeout: 30000 });
+    await shot('ondemand-tree');
+    assert.ok(bookNet.requests.filter((r) => r === 'index').length >= 2, 'the index was requested again by the retry button');
+    assert.strictEqual(await tid('index-error').count(), 0);
+    // The tree lists every book of the index, not just some "starter" selection.
+    const catalogCount = await page.evaluate(() => globalThis.__kodeshreadBookLibrary.getState().index.books.length);
+    assert.strictEqual(catalogCount, bookIndex.books.length);
+    await tid('library-filter').fill('בראשית');
+    const genesis = titleOfBook('בראשית');
+    await tid(`tree-book-${genesis.appBookId}`).first().waitFor({ timeout: 20000 });
+    const marker = bidi(await tid(`book-cloud-${genesis.appBookId}`).innerText());
+    assert.ok(/^☁/.test(marker) && /MB|KB/.test(marker), `a book that is not on the device is marked with ☁ and its size (${marker})`);
+    step(`the whole cloud tree (${catalogCount} books) is shown with ☁ · size markers; offline-first-launch error -> retry`);
 
-    // --- Instant cloud starter: no full library -> the starter catalog, not a download wall -----------
-    const bidi = (t) => t.replace(/[⁦-⁩]/g, ''); // bidi isolates are invisible
-    await tid('starter-upgrade-banner').waitFor();
-    await tid('starter-catalog-error').waitFor();
-    assert.ok((await tid('starter-catalog-error').innerText()).includes('503'), 'a clear error state while the catalog is unreachable');
-    await shot('starter-error');
-    await tid('starter-retry').click();
-    await tid('starter-book-genesis').waitFor();
-    assert.deepStrictEqual(starterRequests.slice(0, 2), ['starter-catalog.json', 'starter-catalog.json']);
-    const slugs = await page.locator('[data-testid^="starter-book-"]').evaluateAll((els) => els.map((e) => e.dataset.testid.replace('starter-book-', '')));
-    assert.deepStrictEqual(slugs, ['genesis', 'numbers', 'bavli-shabbat', 'shulchan-aruch-orach-chaim'], 'canonical catalog order (the books missing from the sample are skipped)');
-    const sections = (await page.locator('[data-testid^="starter-section-"]').evaluateAll((els) => els.map((e) => e.innerText.split('\n')[0])));
-    assert.deepStrictEqual(sections, ['תנ"ך', 'תלמוד בבלי', 'הלכה']);
-    const bannerText = (await tid('starter-upgrade-banner').innerText()).replace(/\s+/g, ' ');
-    assert.ok(bannerText.includes('ספריית התחלה מהענן · להורדת הספרייה המלאה לאופליין ולחיפוש מלא'), bannerText);
-    assert.ok(bannerText.includes('הורד ספרייה מלאה'));
-    for (const b of starter.catalog.books) {
-      const badge = bidi(await tid(`starter-badge-${b.slug}`).innerText());
-      assert.strictEqual(badge, `☁ · ${Math.max(1, Math.round(b.sizeBytes / 1024))} KB`, 'cloud badge with the pack size');
-    }
-    const genesisRow = await tid('starter-book-genesis').innerText();
-    assert.ok(genesisRow.includes('בראשית') && genesisRow.includes('עם רש"י, אונקלוס'), genesisRow);
-    assert.ok((await tid('starter-book-bavli-shabbat').innerText()).includes('עם רש"י, תוספות'));
-    const starterAlign = await page.evaluate(() => {
-      const box = document.querySelector('[data-testid="starter-books"]').getBoundingClientRect();
-      return [...document.querySelectorAll('[data-testid^="starter-book-"]')].map((row) => {
-        const t = [...row.querySelectorAll('div')].find((e) => !e.children.length && /[א-ת]/.test(e.innerText));
-        const rr = document.createRange();
-        rr.selectNodeContents(t);
-        return { text: t.innerText.trim(), align: getComputedStyle(t).textAlign, gapRight: box.right - rr.getBoundingClientRect().right, gapLeft: rr.getBoundingClientRect().left - box.left };
-      });
-    });
-    for (const t of starterAlign) assert.ok(t.align === 'right' && t.gapRight < t.gapLeft, `starter title "${t.text}" flush right (${t.align}, ${Math.round(t.gapRight)} / ${Math.round(t.gapLeft)})`);
-    await shot('starter-catalog');
-    step('fresh user: starter catalog in canonical order with ☁ · size badges, upgrade banner, error -> retry (no download wall)');
-
-    // --- Home screen: the Daily Study bar stays above the starter books; the starter section collapses (persisted) -----
-    await tid('library-daily').waitFor();
-    assert.ok(await tid('library-daily').isVisible(), 'the לימוד יומי bar is visible next to the starter books');
+    // The Daily Study bar stays above the tree; a missing book offers the download (never a dead end).
+    assert.ok(await tid('library-daily').isVisible(), 'the לימוד יומי bar is visible above the tree');
     const dailyBox = await tid('library-daily').boundingBox();
-    const starterBox = await tid('starter-books').boundingBox();
-    assert.ok(dailyBox.y + dailyBox.height <= starterBox.y + 2, `the daily bar is above the starter section (${dailyBox.y + dailyBox.height} <= ${starterBox.y})`);
-    assert.ok(dailyBox.y < 400, 'visible on launch without scrolling past the starter cards');
-    // a study item whose book is not on the device: a clear prompt to download (not a silent no-op)
-    if ((await tid('library-daily-toggle').getAttribute('aria-expanded')) !== 'true') await tid('library-daily-toggle').click();
-    await tid('daily-item-dafYomi').waitFor();
-    assert.ok((await tid('daily-item-dafYomi').innerText()).includes('לא נמצא בספרייה'), 'greyed: not installed');
-    let prompt = '';
-    page.once('dialog', (d) => (prompt = d.message())); // (the page-wide handler accepts it)
-    await tid('daily-item-dafYomi').click();
-    await tid('library-manager').waitFor();
-    assert.ok(/עדיין לא נמצא במכשיר/.test(prompt) && /ספרייה מוכנה מהענן/.test(prompt), prompt);
-    await page.goBack();
-    await tid('starter-toggle').waitFor();
-    if ((await tid('library-daily-toggle').getAttribute('aria-expanded')) === 'true') await tid('library-daily-toggle').click(); // back to its folded default
-    step('Daily Study bar: always visible above the starter books; a missing book prompts for the library manager');
-    // collapse / expand (persisted)
-    assert.strictEqual(await tid('starter-toggle').getAttribute('aria-expanded'), 'true', 'expanded by default');
-    assert.ok(/\(4\)/.test(await tid('starter-count').innerText()), 'count in the header');
-    await tid('starter-toggle').click();
-    await tid('starter-books-collapsed').waitFor();
-    assert.strictEqual(await tid('starter-books').count(), 0, 'the list is folded away');
-    assert.strictEqual(await tid('starter-book-genesis').count(), 0);
-    assert.strictEqual(await tid('starter-toggle').getAttribute('aria-expanded'), 'false');
-    assert.ok(await tid('library-daily').isVisible(), 'the daily bar stays when the starter section is collapsed');
-    assert.strictEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('kodeshread.librarySettings')).state.starterOpen), false, 'collapsed state persisted');
-    await shot('starter-collapsed');
-    // survives leaving and coming back to the screen
-    await tid('open-library-manager').click();
-    await tid('library-manager').waitFor();
-    await tid('header-back').click(); // non-Reader header Back = normal stack back (Home > Manager > Back = Home)
-    await tid('starter-toggle').waitFor();
-    assert.strictEqual(await tid('starter-toggle').getAttribute('aria-expanded'), 'false', 'still collapsed after navigating away');
-    await tid('starter-toggle').click();
-    await tid('starter-book-genesis').waitFor();
-    assert.strictEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('kodeshread.librarySettings')).state.starterOpen), true);
-    step('ספרי התחלה: header toggle collapses / expands the section; the choice is persisted');
+    const treeBox = await tid('library-filter').boundingBox();
+    assert.ok(dailyBox.y + dailyBox.height <= treeBox.y + 2, 'the daily bar is above the tree');
+    step('Daily Study bar: always visible above the library tree');
 
-    // Tap-to-open: inline loading text, then the Reader with the book + Rashi / Onkelos.
-    await tid('starter-book-genesis').click();
-    await tid('starter-loading-genesis').waitFor({ timeout: 5000 });
-    assert.strictEqual((await tid('starter-loading-genesis').innerText()).trim(), 'טוען את בראשית מהענן…');
-    await shot('starter-loading');
-    await tid('reader-tools').waitFor({ timeout: 30000 });
-    await tid('para-3').waitFor({ timeout: 20000 });
-    assert.ok(starterRequests.includes('starter-genesis.json.gz'));
-    assert.ok((await tid('para-3').innerText()).length > 5, 'verse text rendered from the starter database');
-    assert.strictEqual(await page.locator('[data-testid^="links-badge-"]').count(), 0, 'no count badge');
-    await tid('para-3').click();
-    await tid('commentary-group').first().waitFor({ timeout: 10000 });
-    await page.waitForFunction(() => document.querySelectorAll('[data-testid="commentary-group"]').length === 2);
-    assert.deepStrictEqual((await tid('commentary-group-name').allInnerTexts()).sort(), ['אונקלוס', 'רש"י']);
-    assert.ok((await tid('commentary-entry').first().innerText()).length > 3);
-    await shot('starter-reader-rashi');
-    step('tap בראשית: "טוען את בראשית מהענן…" -> Reader opens, Commentary Drawer has רש"י + אונקלוס (bundled ref_links)');
-
-    // Bavli: Rashi on the exact paragraph (שורה N) + Tosafot.
-    await page.goBack();
-    await tid('starter-book-bavli-shabbat').waitFor();
-    assert.strictEqual(bidi(await tid('starter-badge-genesis').innerText()), '✓ זמין לא מקוון', 'a loaded book is marked as available offline');
-    assert.ok(/^☁/.test(bidi(await tid('starter-badge-bavli-shabbat').innerText())));
-    await tid('starter-book-bavli-shabbat').click();
+    // Tap: ONE Range request for that book, banner while it runs, then the reader opens it.
+    bookNet.delayMs = 1200;
+    bookNet.requests.length = 0;
+    await tid(`tree-book-${genesis.appBookId}`).first().click();
+    await tid('book-download-banner').waitFor({ timeout: 5000 });
+    assert.ok((await tid('book-download-label').first().innerText()).includes('בראשית'));
+    await shot('ondemand-loading');
     await tid('para-3').waitFor({ timeout: 30000 });
+    bookNet.delayMs = 0;
+    const ranges = bookNet.requests.filter((r) => r.startsWith('range:'));
+    assert.strictEqual(ranges.length, 1, `one HTTP Range request for one book (${ranges.join(', ')})`);
+    assert.deepStrictEqual(ranges[0], `range:${genesis.offset}-${genesis.offset + genesis.length - 1}`, 'exactly the slice of the book');
+    assert.ok((await tid('para-3').innerText()).length > 5, 'verse text rendered from the downloaded book');
+    await page.waitForFunction(() => !document.querySelector('[data-testid="book-download-banner"]'));
+    step('tap on a ☁ book: downloads exactly its slice (1 Range request, SHA-256 verified) and opens it');
+
+    // The commentary drawer: the commentaries are not on the device: offered for download, one tap or the main ones at once.
     await tid('para-3').click();
-    await page.waitForFunction(() => document.querySelectorAll('[data-testid="commentary-group"]').length === 2);
-    assert.deepStrictEqual(await tid('commentary-group-name').allInnerTexts(), ['רש"י', 'תוספות']);
-    assert.ok((await tid('commentary-block').first().innerText()).includes('דף ב. · שורה א'), await tid('commentary-block').first().innerText());
-    await shot('starter-reader-bavli');
-    step('Bavli שבת from the cloud: Rashi on its שורה א block + Tosafot, like the full library');
+    await tid('missing-books').waitFor({ timeout: 20000 });
+    const missingMain = tid('missing-download-main');
+    await missingMain.waitFor();
+    await shot('ondemand-drawer-missing');
+    bookNet.requests.length = 0;
+    await missingMain.click();
+    await page.waitForFunction(() => !document.querySelector('[data-testid="missing-download-main"]'), null, { timeout: 30000 });
+    await tid('commentary-card-header').first().waitFor({ timeout: 30000 }).catch(() => undefined);
+    assert.ok(bookNet.requests.some((r) => r.startsWith('range:')), 'the main commentaries were fetched with Range');
+    await page.waitForFunction(() => /רש"י|אונקלוס/.test(document.body.innerText), null, { timeout: 30000 });
+    await shot('ondemand-drawer-rashi');
+    step('commentary drawer: missing commentaries offered, "הורד מפרשים עיקריים" brings them and the cards appear');
 
-    // Loaded books: no second download; the packs of books never opened were never requested.
+    // Back on the tree: the downloaded book has no ☁; re-opening it makes no request at all.
     await page.goBack();
-    await tid('starter-book-genesis').waitFor();
-    const requestsBefore = starterRequests.length;
-    await tid('starter-book-genesis').click();
+    await tid('library-filter').waitFor();
+    await tid('library-filter').fill('בראשית');
+    await tid(`tree-book-${genesis.appBookId}`).first().waitFor();
+    assert.strictEqual(await tid(`book-cloud-${genesis.appBookId}`).count(), 0, 'no ☁ once the book is on the device');
+    bookNet.requests.length = 0;
+    await tid(`tree-book-${genesis.appBookId}`).first().click();
     await tid('para-3').waitFor({ timeout: 10000 });
-    assert.strictEqual(await tid('starter-loading-genesis').count(), 0);
-    assert.strictEqual(starterRequests.length, requestsBefore, 'a loaded book opens without a download');
-    assert.deepStrictEqual(starterRequests.filter((n) => n.endsWith('.json.gz')).sort(), ['starter-bavli-shabbat.json.gz', 'starter-genesis.json.gz']);
+    assert.strictEqual(bookNet.requests.filter((r) => r.startsWith('range:')).length, 0, 'a downloaded book opens without any request');
     await page.goBack();
-    step('re-opening a loaded book is instant and downloads nothing (numbers was never fetched)');
+    step('a downloaded book loses its ☁ and re-opens instantly with no download');
 
-    // Local search over the loaded starter books.
-    await tid('open-search').click();
-    await tid('search-input').fill('בראשית ברא');
-    await tid('search-result').first().waitFor({ timeout: 20000 });
-    assert.ok((await tid('search-result').count()) >= 1);
-    await page.goBack();
-    await tid('starter-book-genesis').waitFor();
-    step('search runs locally over the loaded starter books');
+    // Multi-select: tick two more books (folders tick their books), no commentaries, download them together.
+    await tid('library-filter-clear').click();
+    await tid('pick-toggle').click();
+    const numbers = titleOfBook('במדבר') || bookIndex.books.find((b) => !b.isCommentary && b.appBookId !== genesis.appBookId && b.part === 'core');
+    await tid('library-filter').fill(numbers.title);
+    await tid(`pick-book-${numbers.appBookId}`).first().waitFor({ timeout: 20000 });
+    await tid(`pick-book-${numbers.appBookId}`).first().click();
+    await tid('pick-level-none').click();
+    assert.ok((await tid('pick-summary').innerText()).includes('1 נבחרו'), await tid('pick-summary').innerText());
+    await shot('ondemand-pick');
+    bookNet.requests.length = 0;
+    await tid('pick-download').click();
+    await page.waitForFunction((id) => globalThis.__kodeshreadBookLibrary && !document.querySelector(`[data-testid="book-cloud-${id}"]`) && document.querySelector(`[data-testid="tree-book-${id}"]`), numbers.appBookId, { timeout: 30000 });
+    assert.strictEqual(bookNet.requests.filter((r) => r.startsWith('range:')).length, 1);
+    assert.strictEqual(await tid('pick-bar').count(), 0, 'the selection bar closes after the download');
+    step('multi-select: a ticked book downloads with the chosen commentary level (none), the bar closes');
 
-    // Offline: the cached catalog keeps the list; a retry restores the fresh one.
-    starterNet.offline = true;
-    await page.evaluate(() => globalThis.__kodeshreadStarter.load());
-    await tid('starter-stale').waitFor();
-    assert.ok((await tid('starter-stale').innerText()).includes('מוצגת רשימה שמורה'));
-    assert.ok((await tid('starter-book-numbers').count()) === 1, 'the list stays usable offline');
-    starterNet.offline = false;
-    await tid('starter-retry').click();
-    await page.waitForFunction(() => !document.querySelector('[data-testid="starter-stale"]'));
-    assert.strictEqual(await tid('starter-upgrade-banner').count(), 1, 'the upgrade banner stays while there is no full library');
-    step('offline: cached catalog + retry state; the banner stays until the full library is installed');
+    // The manager lists the downloaded books.
+    await tid('open-library-manager').click();
+    await tid('downloaded-books-card').waitFor();
+    const countText = await tid('downloaded-books-count').innerText();
+    assert.ok(/\d+ ספרים במכשיר/.test(countText), countText);
+    await shot('ondemand-manager');
+    step('library manager: the downloaded books card (count, update, remove)');
 
-    await tid('starter-upgrade-button').click();
+    // The index is cached on the device: the whole tree shows again with no network (the cache is what the next launch reads).
+    const cached = await page.evaluate(() => localStorage.getItem('kodeshread.booksIndex.v1'));
+    assert.ok(cached && JSON.parse(cached).books.length === bookIndex.books.length, 'books-index.json is cached for offline launches');
+    step('offline: the index is cached on the device (the next launch shows the whole tree without a network)');
+
     await tid('cloud-library-card').waitFor();
-    await page.goBack();
-    await tid('onboarding-card').waitFor();
-    step('the banner button leads to the manager\'s "הורד ספרייה מוכנה מהענן" card');
-
-    await tid('onboarding-download').click();
-    await tid('cloud-library-card').waitFor();
-    step('onboarding "הורד ספרייה מוכנה מהענן" opens the manager with the cloud card (no blind multi-GB download)');
+    step('the cloud library card (full / core download) stays one tap away in the manager');
 
     // First download, nothing installed: TWO clear choices with their exact sizes.
     await tid('cloud-download-core').waitFor({ timeout: 30000 });
@@ -710,7 +665,7 @@ try {
     step('ספריית יסוד: only core parts downloaded and installed, stage recorded as core');
 
     // הורד ספרייה מלאה (one tap): core -> extended in ONE flow with ONE progress bar; core is installed as soon as it is staged.
-    await page.evaluate(() => localStorage.setItem('kodeshread.librarySettings', JSON.stringify({ state: { manifestUrl: null, onboardingDismissed: false, starterOpen: true, installedCloud: null }, version: 1 })));
+    await page.evaluate(() => localStorage.setItem('kodeshread.librarySettings', JSON.stringify({ state: { manifestUrl: null, onboardingDismissed: false, installedCloud: null }, version: 1 })));
     cloudRequests = [];
     await page.evaluate(() => {
       globalThis.__seenProgress = [];
@@ -737,7 +692,7 @@ try {
     await page.waitForFunction(() => !document.querySelector('[data-testid="job-result"]'));
     step(`הורד ספרייה מלאה: core -> extended in one flow, one bar over ${fmt2(CB + EB)}, core installed first`);
     await page.goBack();
-    await tid('onboarding-card').waitFor();
+    await tid('open-library-manager').last().waitFor();
 
     // --- 3-screen first-launch onboarding (no library on the device here: the downloads above were mocked) ------------
     {
@@ -753,7 +708,7 @@ try {
       const jobDone = (timeout) => page.waitForFunction(() => !!globalThis.__kodeshreadJobs.getState().result, null, { timeout });
       const onHome = () => tid('open-library-manager').last().waitFor();
 
-      // Gate: a device that already has books (personal / starter books here) is never sent to the onboarding, even when
+      // Gate: a device that already has books (personal / downloaded books here) is never sent to the onboarding, even when
       // it was not seen yet. (The redirect itself for a truly empty device is covered in `npm test`: shouldShowOnboarding.)
       await page.evaluate(() => { globalThis.__KODESHREAD_SKIP_ONBOARDING__ = false; globalThis.__kodeshreadLibrarySettings.getState().setOnboardingSeen(true); globalThis.__kodeshreadLibrarySettings.getState().setOnboardingSeen(false); });
       await new Promise((r) => setTimeout(r, 600));
@@ -784,7 +739,7 @@ try {
       await page.waitForFunction(() => !document.querySelector('[data-testid="onboarding-skip"]'), null, { timeout: 10000 });
       assert.strictEqual(await tid('onboarding-next').count(), 0, 'no המשך / דלג on the action screen');
       const action = cleanOb(await tid('onboarding-action').innerText());
-      assert.ok(action.includes('בוחרים ספרייה ומתחילים ללמוד') && action.includes('כרגע לא מותקנת ספרייה על המכשיר.') && action.includes('ההורדה ממשיכה ברקע'));
+      assert.ok(action.includes('בוחרים איך מתחילים ללמוד') && action.includes('כרגע לא מותקן אף ספר על המכשיר.') && action.includes('כל ספר נפתח בלחיצה ויורד למכשיר במקום') && action.includes('ההורדה ממשיכה ברקע'));
       assert.ok(!/ספרי (ה)?דוגמה|מותקנים על המכשיר|כבר מותקנ/.test(action), 'no false claim of installed sample books');
       await tid('onboarding-download-core').waitFor({ timeout: 30000 });
       const CB2 = stages.core.pkg.totalZipBytes;
@@ -797,7 +752,7 @@ try {
       const coreBtn = cleanOb(await tid('onboarding-download-core').innerText());
       const fullBtn = cleanOb(await tid('onboarding-download-full').innerText());
       assert.ok(coreBtn.includes('הורד ספריית יסוד') && fullBtn.includes('הורד ספרייה מלאה'));
-      assert.ok(action.includes('תנ"ך, משנה, בבלי, משנה תורה ושולחן ערוך עם המפרשים העיקריים. אפשר להרחיב בכל שלב.') && action.includes('כל מאגר אוצריא בהורדה אחת.') && action.includes('אוריד מאוחר יותר'));
+      assert.ok(action.includes('תנ"ך, משנה, בבלי, משנה תורה ושולחן ערוך עם המפרשים העיקריים. אפשר להרחיב בכל שלב.') && action.includes('כל מאגר אוצריא בהורדה אחת.') && action.includes('התחל ללמוד: אוריד ספרים לפי הצורך'));
       await shot('onboarding-3');
       step('onboarding screens 1-3: copy, RTL dots / דלג position, swipe + button, sizes and book counts from the cloud manifest');
 
@@ -852,30 +807,18 @@ try {
       step('onboarding "דלג": completes and goes Home; re-openable from About ("מדריך פתיחה")');
     }
 
-    await tid('onboarding-import').click();
+    await tid('open-library-manager').last().click();
     await tid('library-manager').waitFor();
-    step('import choice opens the manager');
+    step('the manager (import / cloud library) opens from Home');
 
-    // Collapse once more right before the reload below: the preference must survive it (the web preview restores
-    // the sample library on reload, so the starter section itself is gone afterwards; the stored choice is not).
+    // The books read above left tabs / a search query behind; the catalog checks below start clean.
     await page.goBack();
-    await tid('starter-toggle').waitFor();
-    await tid('starter-toggle').click();
-    await tid('starter-books-collapsed').waitFor();
-    // The starter books read above left tabs / a search query behind; the catalog checks below start clean.
     await page.evaluate(() => ['kodeshread.tabs', 'kodeshread.search'].forEach((k) => localStorage.removeItem(k)));
     await page.goto(BASE + '/', { timeout: 180000 });
     const secRows = page.locator('[data-testid^="tree-sec-"]');
     await secRows.first().waitFor({ timeout: 180000 });
     assert.strictEqual(await tid('onboarding-card').count(), 0);
     step('web preview restores the sample library on reload');
-    assert.strictEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('kodeshread.librarySettings')).state.starterOpen), false, 'the collapsed preference survives a reload');
-    await page.evaluate(() => {
-      const k = 'kodeshread.librarySettings';
-      const v = JSON.parse(localStorage.getItem(k));
-      v.state.starterOpen = true;
-      localStorage.setItem(k, JSON.stringify(v));
-    });
     assert.strictEqual(await tid('library-daily').count() >= 1, true, 'the daily bar is part of the full-library home screen too');
 
     // --- Canonical catalog, RTL cascading columns --------------------------------------------

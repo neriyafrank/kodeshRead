@@ -84,3 +84,8 @@ export const useBookLibrary = create<BookLibraryState>()((set) => ({
       return { busy };
     }),
 }));
+
+// Web preview in development only: lets scripts/e2e-library.js read the cloud book index.
+if (typeof __DEV__ !== 'undefined' && __DEV__ && typeof document !== 'undefined') {
+  (globalThis as { __kodeshreadBookLibrary?: typeof useBookLibrary }).__kodeshreadBookLibrary = useBookLibrary;
+}
