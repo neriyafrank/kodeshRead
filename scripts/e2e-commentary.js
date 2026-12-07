@@ -1151,6 +1151,25 @@ try {
       step('"פתח בספר" (רש"י) -> another tab + "↩ בראשית"; Back returns to the בראשית tab at לט:ז, then the return stack is empty');
     }
 
+    // The Tur (real Otzaria excerpt): the drawer of a one-paragraph siman names the siman ("סימן א"), never the part
+    // ("אורח חיים", the old "parent of the verse" rule) nor a "סעיף א"; בית יוסף's siman-level notes are there.
+    {
+      await page.goto(BASE + '/', { timeout: 180000 });
+      await tid('quick-jump-input').last().waitFor({ timeout: 180000 });
+      await tid('quick-jump-input').last().fill('טור או"ח א');
+      await page.locator('[data-testid="quick-jump-result"]', { hasText: 'טור' }).first().click();
+      await page.waitForURL(/\/reader/);
+      await tid('para-8').waitFor({ timeout: 20000 });
+      assert.strictEqual(await page.locator('[data-testid="para-8"] [data-testid="verse-num-8"]').count(), 0, 'no margin "א"');
+      await tid('para-8').click();
+      await page.waitForFunction(() => [...document.querySelectorAll('[data-testid="commentary-group-name"]')].some((e) => e.innerText.includes('בית יוסף')), null, { timeout: 20000 });
+      const title = (await tid('commentary-title').innerText()).trim();
+      assert.ok(/·\s*סימן א$/.test(title) && !/אורח חיים|סעיף/.test(title), `drawer title: ${title}`);
+      const card = await tid('commentary-group').first().innerText();
+      assert.ok(card.includes('יהודה בן תימא') && !/סעיף א(?! )/.test(card.replace(/סעיף קטן/g, '')), `בית יוסף card: ${card.slice(0, 120)}`);
+      step(`Tur: the drawer of או"ח סימן א is titled "${title}" (no part, no "סעיף א"), בית יוסף on the siman`);
+    }
+
     const real = errors.filter((e) => !/favicon|DevTools|Download the React DevTools/.test(e));
     assert.deepStrictEqual(real, [], 'console errors');
     console.log('\nall commentary e2e checks passed');

@@ -69,7 +69,7 @@ export function TabStrip({ onOpenSwitcher }: Props) {
           .reverse()
           .map((t) => {
             const active = t.tabId === activeTabId;
-            const section = tabSubtitle(t.tocPath);
+            const section = tabSubtitle(t.tocPath, { title: t.bookTitle });
             return (
               <View
                 key={t.tabId}

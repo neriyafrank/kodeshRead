@@ -67,6 +67,7 @@ import {
 } from '../../../shared/reader';
 import { attachLinkCounts, fetchLinkCounts } from '../../../shared/commentary';
 import { lineHeightMultiplier, splitVerseMarker, verseGutterWidth } from '../../../shared/typography';
+import { redundantSeifLines } from '../../../shared/undividedSiman';
 import { formatCopy } from '../../../shared/copyFormat';
 import { markTerms } from '../../../shared/search';
 import { VERIFY_ATTEMPTS, createJumpController, isLanded, landingDelta, planJump } from '../../../shared/readerJump';
@@ -702,6 +703,10 @@ function BookReaderImpl({ tab }: Props) {
   };
 
   // Stable list callbacks: FlashList gets the same functions on every reader re-render (scroll saves, highlight, drawer).
+  // The Tur: the "(א)" of a siman's only paragraph numbers nothing (no se'ifim): no margin letter (shared/undividedSiman.js).
+  const winRows = win?.rows;
+  const soleSeif = useMemo(() => redundantSeifLines(winRows ?? [], { title: tab.bookTitle, categoryPath: bookIndex.books.get(bookId)?.categoryPath }, totalLines ?? 0), [winRows, tab.bookTitle, bookIndex, bookId, totalLines]);
+
   const itemType = useCallback((r: ReaderRow) => (r.is_heading ? 'h' : dividers?.has(r.line_index) ? 'd' : 'p'), [dividers]);
 
   const renderItem = useCallback(
@@ -711,6 +716,7 @@ function BookReaderImpl({ tab }: Props) {
         typo={typo}
         selected={item.line_index === selectedLine}
         divider={dividers?.get(item.line_index)}
+        soleSeif={soleSeif.has(item.line_index)}
         onPress={onPressRow}
         onLongPress={onLongPressRow}
         marked={copyMode.marked(String(item.line_index))}
@@ -720,7 +726,7 @@ function BookReaderImpl({ tab }: Props) {
       />
     ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [typo, highlight, selectedLine, onPressRow, onLongPressRow, dividers, copyMode.state],
+    [typo, highlight, selectedLine, onPressRow, onLongPressRow, dividers, soleSeif, copyMode.state],
   );
 
   // One stable footer element per state: a new element on every reader render (highlight, drawer, copy mode) let the list
@@ -851,6 +857,8 @@ interface RowProps {
   highlightTerms?: string[];
   /** Parsha / aliyah starting at this verse (Chumash). */
   divider?: LineDivider;
+  /** The row's "(א)" is the redundant paragraph number of an undivided siman (the Tur): no margin letter. */
+  soleSeif?: boolean;
 }
 
 /** Subtle centered marker above a verse: "פרשת וישלח" (with rules) and / or the aliyah ("שני"). */
@@ -908,17 +916,19 @@ function useTermGlow(nonce: number): number {
   return level;
 }
 
-const ParagraphView = memo(function ParagraphView({ row, typo, selected, onPress, onLongPress, marked, selectable, highlightNonce, highlightTerms, divider }: RowProps) {
+const ParagraphView = memo(function ParagraphView({ row, typo, selected, onPress, onLongPress, marked, selectable, highlightNonce, highlightTerms, divider, soleSeif }: RowProps) {
   const glow = useTermGlow(highlightNonce && highlightTerms?.length ? highlightNonce : 0);
   const glowing = glow > 0;
   const { html, verse } = useMemo(() => {
     const prepared = prepareDisplayText(row.display_text, { showNikkud: typo.showNikkud, showCantillation: typo.showCantillation });
     // "(א) ..." -> the verse number goes to the margin column, the text keeps a clean edge.
     const split = row.is_heading ? { marker: null, text: prepared } : splitVerseMarker(prepared);
+    // The Tur's lone "(א)": dropped from the text and from the margin (the siman heading above names the place).
+    if (soleSeif) split.marker = null;
     // The searched words are wrapped (letters + their niqqud / te'amim only) while they glow, then the row re-renders plain.
     const body = glowing && highlightTerms?.length ? markTerms(split.text, highlightTerms) : split.text;
     return { html: body, verse: split.marker };
-  }, [row.display_text, row.is_heading, typo.showNikkud, typo.showCantillation, glowing, highlightTerms]);
+  }, [row.display_text, row.is_heading, typo.showNikkud, typo.showCantillation, glowing, highlightTerms, soleSeif]);
   // Warm glow behind the searched words (the text colour is untouched, so stacked marks render as usual).
   const rgb = typo.palette.termGlow;
   const markStyle = useMemo(

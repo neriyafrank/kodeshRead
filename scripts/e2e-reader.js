@@ -1399,6 +1399,93 @@ try {
       step('render error: Hebrew error screen (folded details with the message, copy), נסה שוב recovers the Reader, חזור לספרייה goes Home');
     }
 
+    // --- the Tur: no redundant "סעיף א" (Quick Jump, margin, TOC) while the Shulchan Aruch keeps it ------------------
+    {
+      await page.goto(BASE + '/', { timeout: 180000 });
+      await tid('quick-jump-input').waitFor({ timeout: 180000 });
+      /** Quick Jump card text for `q` (the card of `title`), then opens it. */
+      const jumpTo = async (q, title) => {
+        if (/\/reader/.test(new URL(page.url()).pathname)) await readerHome();
+        await tid('quick-jump-input').waitFor();
+        await tid('quick-jump-input').fill(q);
+        await page.waitForFunction((t) => [...document.querySelectorAll('[data-testid="quick-jump-result"]')].some((e) => e.innerText.startsWith(t)), title, { timeout: 20000 });
+        const card = page.locator('[data-testid="quick-jump-result"]', { hasText: title }).first();
+        const text = (await card.innerText()).split('\n')[0];
+        await card.click();
+        await page.waitForURL(/\/reader/);
+        return text;
+      };
+      /** The visible row of `line`: its margin letter (null = none) and text. */
+      const rowOf = async (line) => {
+        await page.waitForFunction((l) => [...document.querySelectorAll(`[data-testid="para-${l}"]`)].some((e) => e.getBoundingClientRect().height > 0), line, { timeout: 15000 });
+        return page.evaluate((l) => {
+          const el = [...document.querySelectorAll(`[data-testid="para-${l}"]`)].filter((e) => e.getBoundingClientRect().height > 0)[0];
+          const m = el.querySelector(`[data-testid="verse-num-${l}"]`);
+          return { margin: m ? m.innerText.trim() : null, text: el.innerText.trim() };
+        }, line);
+      };
+      const savedTur = () => page.evaluate(() => JSON.parse(localStorage.getItem('kodeshread.tabs')).state.tabs.filter((x) => x.bookTitle === 'טור').map((x) => x.currentLineIndex));
+      const landedOn = async (line) => {
+        await page.waitForFunction((l) => JSON.parse(localStorage.getItem('kodeshread.tabs')).state.tabs.some((x) => x.bookTitle === 'טור' && x.currentLineIndex === l), line, { timeout: 8000 }).catch(() => undefined);
+        assert.deepStrictEqual(await savedTur(), [line]);
+      };
+
+      // Quick Jump: "טור או"ח א" and "טור או"ח א:א" are the same place (the siman), no "(א)" on the card.
+      const c1 = await jumpTo('טור או"ח א', 'טור');
+      assert.ok(/אורח חיים\s+‹\s+סימן א/.test(c1) && !/\(א\)/.test(c1), `card: ${c1}`);
+      await landedOn(7);
+      const r8 = await rowOf(8);
+      assert.strictEqual(r8.margin, null, 'או"ח סימן א: no margin "א" on the siman\'s only paragraph');
+      assert.ok(!/^\(א\)/.test(r8.text) && /יהודה בן תימא/.test(r8.text), `text without "(א)": ${r8.text.slice(0, 40)}`);
+      assert.ok((await crumb()).includes('סימן א') && !(await crumb()).includes('סעיף'), `tab subtitle: ${await crumb()}`);
+      const c2 = await jumpTo('טור או"ח ב:א', 'טור');
+      assert.ok(/סימן ב/.test(c2) && !/\(א\)/.test(c2), `card: ${c2}`);
+      await landedOn(9);
+      assert.strictEqual((await rowOf(10)).margin, null);
+      // A siman with several paragraphs keeps its letters; "(א)" there is a real first unit.
+      const c3 = await jumpTo('טור חו"מ א:ב', 'טור');
+      assert.ok(/חושן משפט\s+‹\s+סימן א\s+‹\s+\(ב\)/.test(c3), `card: ${c3}`);
+      await landedOn(29);
+      assert.deepStrictEqual([(await rowOf(28)).margin, (await rowOf(29)).margin, (await rowOf(31)).margin], ['א', 'ב', 'ד'], 'חו"מ סימן א: margin letters');
+      step('Tur: Quick Jump "טור או"ח א" = "טור או"ח א:א" (the siman, no "(א)"), no margin "א" on a one-paragraph siman, חו"מ (א)-(ד) kept');
+
+      // TOC: parts -> simanim; a one-paragraph siman has no "סעיף א" column (the tap opens it), חו"מ א lists its paragraphs.
+      await openToc(0);
+      const labels = (col) => page.evaluate((c) => [...[...document.querySelectorAll('[data-testid="toc-drawer"]')].pop().querySelectorAll(`[data-testid="toc-col-${c}"] [data-testid="toc-label"]`)].map((e) => e.innerText.trim()), col);
+      const tapLabel = async (col, text) => {
+        // (a branch row also holds its chevron: match the label itself)
+        await page.locator(`[data-testid="toc-col-${col}"] [data-testid="toc-label"]`, { hasText: new RegExp(`^\\s*${text}\\s*$`) }).last().click();
+        await page.waitForTimeout(400);
+      };
+      assert.deepStrictEqual(await labels(0), ['אורח חיים', 'יורה דעה', 'חושן משפט']);
+      await tapLabel(0, 'אורח חיים');
+      await tapLabel(1, 'סימן א – סימן ה');
+      assert.deepStrictEqual(await labels(2), ['סימן א', 'סימן ב', 'סימן ג', 'סימן ד', 'סימן ה']);
+      await tapLabel(2, 'סימן ג');
+      await page.waitForFunction(() => !document.querySelector('[data-testid="toc-col-0"]'), null, { timeout: 5000 }).catch(() => undefined);
+      assert.strictEqual(await page.locator('[data-testid^="toc-verse-"]').count(), 0, 'no "סעיף א" column');
+      await landedOn(11);
+      assert.strictEqual((await rowOf(12)).margin, null);
+      await openToc(0);
+      await tapLabel(0, 'חושן משפט');
+      await tapLabel(1, 'סימן א – סימן ב');
+      await tapLabel(2, 'סימן א');
+      const verses = await page.evaluate(() => [...document.querySelectorAll('[data-testid^="toc-verse-"]')].filter((e) => e.getBoundingClientRect().height > 0).map((e) => e.innerText.trim()));
+      assert.deepStrictEqual(verses, ['סעיף א', 'סעיף ב', 'סעיף ג', 'סעיף ד'], 'חו"מ סימן א keeps its units');
+      await tid('toc-close').click();
+      step('Tur TOC: אורח חיים › סימן ג opens the text directly (no lone "סעיף א"), חו"מ סימן א lists סעיף א-ד');
+
+      // The Shulchan Aruch keeps "סעיף א" everywhere.
+      const c4 = await jumpTo('שוע אוח א א', 'שולחן ערוך');
+      assert.ok(/סימן א\s+‹\s+\(א\)/.test(c4), `card: ${c4}`);
+      assert.strictEqual((await rowOf(2)).margin, 'א', 'Shulchan Aruch: margin "א" kept');
+      await openToc(0);
+      await page.locator('[data-testid="toc-col-0"] [data-testid^="toc-node-"]', { hasText: /^\s*סימן א\s*$/ }).last().click();
+      await page.locator('[data-testid^="toc-verse-"]', { hasText: /^סעיף א$/ }).last().waitFor({ timeout: 8000 });
+      await tid('toc-close').click();
+      step('Shulchan Aruch: card "סימן א ‹ (א)", margin "א", TOC "סעיף א" kept');
+    }
+
     // --- tablet: docked TOC stays open after a jump -------------------------------------------
     await page.setViewportSize({ width: 1180, height: 820 });
     await page.goto(BASE + '/reader', { timeout: 180000 }).catch(() => undefined);

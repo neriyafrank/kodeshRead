@@ -6,17 +6,19 @@
 
 const { normalizeHebrew } = require('./hebrew');
 const { bookMatchScore } = require('./hebrewTorahDict');
+const { stripSoleSeif } = require('./undividedSiman');
 
 /** "פרק א > פסוק ד" -> "פרק א › פסוק ד" (the last `max` levels). */
-function tabLocation(tocPath, max) {
+function tabLocation(tocPath, max, book) {
   if (!tocPath) return '';
-  const parts = String(tocPath).split(/\s*>\s*/).filter(Boolean);
+  // The Tur ({ title } of the tab's book): a trailing "סעיף א" under a siman is no location (shared/undividedSiman.js).
+  const parts = (book ? stripSoleSeif(tocPath, book) : String(tocPath)).split(/\s*>\s*/).filter(Boolean);
   return parts.slice(-(max || 2)).join(' › ');
 }
 
 /** Short subtitle for a tab pill: the innermost heading. */
-function tabSubtitle(tocPath) {
-  return tabLocation(tocPath, 1);
+function tabSubtitle(tocPath, book) {
+  return tabLocation(tocPath, 1, book);
 }
 
 const norm = (s) => normalizeHebrew(s || '', { keepPunctuation: false });

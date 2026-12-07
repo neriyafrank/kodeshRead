@@ -29,6 +29,7 @@ const tocCols = require('./tocColumns');
 const torah = require('./torahParshiot');
 const halacha = require('./halachaTopics');
 const tosefta = require('./toseftaEditions');
+const undividedSiman = require('./undividedSiman');
 
 const MAX_BOOK_CANDIDATES = 5;
 
@@ -460,6 +461,18 @@ async function resolveInBook(router, book, locTokens) {
   let i = 0;
   let marker = null;
   let toks = locTokens.slice();
+  // The Tur is ONE book with the four parts as its top headings: "טור או"ח א" / "טור אורח חיים א" opens the part first.
+  const undivided = undividedSiman.isUndividedSimanBook(book.title, book.categoryPath);
+  if (undivided && toks.length) {
+    const part = undividedSiman.turPartKey(toks.map((t) => t.key));
+    const hit = part ? await find(part.refKeys, 0, book.totalLines + 1, 0) : null;
+    if (hit) {
+      node = hit;
+      path.push(hit.title);
+      targetLine = hit.start_line;
+      i = part.consume;
+    }
+  }
   while (i < toks.length) {
     const start = node ? node.start_line : 0;
     const end = await end_(node);
@@ -515,6 +528,11 @@ async function resolveInBook(router, book, locTokens) {
       marker = used;
       targetLine = line;
       i += 1;
+      // The Tur: "(א)" of a siman without "(ב)" is its only paragraph, no se'if: "טור או"ח א:א" = "טור או"ח א" (the siman).
+      if (undivided && node && used === 'א' && (await findInlineMarker(db, book.id, 'ב', node.start_line, end)) == null) {
+        marker = undividedSiman.soleSeifMarker(marker, [{ key: 'א' }], book);
+        if (!marker) targetLine = node.start_line;
+      }
     }
     break;
   }

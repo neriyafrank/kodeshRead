@@ -577,6 +577,19 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > `removeClippedSubviews={false}`; one post-layout scroll to `tocScrollOffset` (0 when the row is visible at offset 0 / everything fits,
 > else clamped to [0, content - viewport]). Self-tested (`TOC columns: every row above the current chapter`, incl. a source guard), `e2e:reader`.
 
+> **Tur: no redundant `סעיף א` (`shared/undividedSiman.js`, no schema change, no rebuild):** Otzaria's `הלכה/טור/טור.txt` is ONE book
+> (`<h2>` = the four parts, an empty `<h3></h3>`, `<h4>סימן N</h4>`); 1,312 of its 1,704 simanim are a single paragraph opening with `(א)`,
+> a paragraph number (the Tur has no se'ifim) that the generic inline-unit rules showed as a lone `סעיף א`. `isUndividedSimanBook` (title
+> `טור` / `טור <part>` / `ארבעה טורים`, or a `טור` folder; never a commentary folder, `X על Y` or `טורי זהב`) drives: `tocInlineUnits`
+> (TocDrawer `versesFor`: no column for a lone `(א)`, the tap jumps to the siman), `redundantSeifLines` (BookReader `soleSeif`: no margin
+> letter / `(א)` on a siman's only paragraph; a window edge keeps it), Quick Jump (`turPartKey`: `או"ח` / `יו"ד` / `אה"ע` / `חו"מ` / full
+> names -> the part; `טור או"ח א` = `טור או"ח א:א` = the siman, `marker` null; a multi-paragraph siman keeps `(ב)` ...), `stripSoleSeif`
+> (drawer card labels, tab subtitles via `tabs.tabLocation(..., book)`), the drawer title (`CommentaryPane` `where`: the Tur shows the
+> leaf `סימן א`, not the part). Build: `createBookParser(title, { categoryPath })` -> `dropSoleSeifNodes` (an explicit sole `סעיף א`
+> heading under a סימן is no TOC node). The Shulchan Aruch (even a one-se'if siman) keeps `סעיף א`. Sample: real excerpts
+> `raw_library/sample/הלכה/טור/טור.txt` (id 18; `order.json` keeps שולחן ערוך 17 first) + `מפרשים/בית יוסף.txt` (19). Self-tested
+> (`tur:`), `e2e:reader` (Quick Jump, margin, TOC, SA regression), `e2e:commentary` (drawer title).
+
 > **Rambam (Mishneh Torah) navigation (no schema change, no rebuild):** audited against all 88 real Otzaria (Sivan22) Mishneh
 > Torah files (`<h2>פרק N</h2>`, byline `רמב"ם`, one `(א)` line per halacha; the הקדמה / מניין המצוות texts are separate books)
 > + 5 real commentaries: indexing, `ref_links` (1,652 / 1,652 units exact) and the TOC were correct; chapters resolve by `ref_key`
@@ -628,7 +641,7 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > `include_extra_books` (default true). Extra books are never core (`selectCoreBooks`): they ship in `extended_library.db`. Empty headings
 > (`<h2></h2>`, e.g. אורות התשובה) are left out of `toc_path` (`indexer.crumbOf`) and labelled in the TOC drawer by their sub-headings
 > (`tocColumns.buildTocTree` `labelUntitled`: `פרק א – פרק ג`, else `ללא כותרת`; display only). Sample fixture: the real
-> `raw_library/sample/extraBooks/.../אורות התשובה.txt` (id 18, section מחשבה ומוסר). Self-tested (`extra books:`), `e2e:library` / `e2e:search`.
+> `raw_library/sample/extraBooks/.../אורות התשובה.txt` (id 20, section מחשבה ומוסר). Self-tested (`extra books:`), `e2e:library` / `e2e:search`.
 
 > **Incremental (delta) library updates (no schema change):** `shared/libraryDelta.js` + `scripts/library-delta.js`. CI: `stabilize`
 > (after build-db, before validate / book pack / split) rewrites the full build with STABLE ids from the newest

@@ -43,7 +43,7 @@ export interface TextChunkReader {
 }
 
 /** Incremental line parser behind parseBook (only the TOC is retained). */
-export function createBookParser(fallbackTitle: string): {
+export function createBookParser(fallbackTitle: string, opts?: { categoryPath?: string }): {
   line(text: string): ParsedBook['paragraphs'][number] | null;
   finish(): Omit<ParsedBook, 'paragraphs'>;
 };
@@ -279,7 +279,7 @@ export function readMeta(db: WriterDb | { all: WriterDb['all'] }): Promise<Recor
 export function writeMeta(db: WriterDb, entries: Record<string, string | number>): Promise<void>;
 export function sanitizeDisplay(html: string): string;
 export function plainHeading(html: string): string;
-export function parseBook(raw: string, fallbackTitle: string): ParsedBook;
+export function parseBook(raw: string, fallbackTitle: string, opts?: { categoryPath?: string }): ParsedBook;
 export function sortEntries<T extends { name: string; isDir: boolean }>(entries: T[], localOrder?: string[] | null): T[];
 export function scanBooks<H>(fsa: FsAdapter<H>, root: H, rel?: string[]): Promise<{ dirs: string[][]; files: ScannedBook<H>[] }>;
 export function scanLinkFiles<H>(fsa: FsAdapter<H>, root: H, rel?: string[]): Promise<ScannedLinkFile<H>[]>;

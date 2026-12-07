@@ -230,8 +230,8 @@ async function libraryDeltaTests({ check, ROOT }) {
   const deltaOf = (kind) => r2.deltas.find((d) => d.kind === kind);
 
   await check('delta: stabilize keeps the sample library\'s book ids and every unchanged book\'s paragraph / TOC ids across builds', () => {
-    assert.deepStrictEqual(s1.stats, { kept: 0, added: 18, moved: 0, removed: 0 });
-    assert.deepStrictEqual(s2.stats, { kept: 16, added: 1, moved: 1, removed: 1 }, JSON.stringify(s2.stats));
+    assert.deepStrictEqual(s1.stats, { kept: 0, added: 20, moved: 0, removed: 0 });
+    assert.deepStrictEqual(s2.stats, { kept: 18, added: 1, moved: 1, removed: 1 }, JSON.stringify(s2.stats));
     const a = nodeDb(path.join(V1, 'full.db'), true);
     const b = nodeDb(path.join(V2, 'full.db'), true);
     try {
@@ -240,7 +240,7 @@ async function libraryDeltaTests({ check, ROOT }) {
       const books2 = rows(b, 'SELECT file_path AS k, id FROM books');
       let same = 0;
       for (const [k, v] of books2) if (books1.has(k)) assert.strictEqual(v, books1.get(k), `${k} kept its id`), same++;
-      assert.strictEqual(same, 17);
+      assert.strictEqual(same, 19);
       const newId = JSON.parse(books2.get('תנך/תורה/ספר חדש.txt')).id;
       assert.ok(newId > Math.max(...[...books1.values()].map((v) => JSON.parse(v).id)), 'the new book takes a fresh id (the removed one is never reused)');
       // Every paragraph of an unchanged book has the same id (search keyset order unchanged).

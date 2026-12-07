@@ -93,6 +93,7 @@ import { CommentatorPicker } from './CommentatorPicker';
 import { ParagraphToolbar, useCopyMode, useCopyToast } from './CopyToolbar';
 import { SlidersIcon } from '../Icons';
 import { RichText } from '../RichText';
+import { isUndividedSimanBook, stripSoleSeif } from '../../../shared/undividedSiman';
 
 type RankedGroup = Ranked<CommentaryGroup>;
 type ListRow =
@@ -229,7 +230,9 @@ interface Props {
 export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, hasPrev, hasNext, onPrev, onNext, onClose, onOpenEntry, onDragging, prefetchLines }: Props) {
   const c = useAppTheme();
   const s = useMemo(() => createStyles(c), [c]);
-  const { adapter } = useLibrary();
+  const { adapter, bookIndex } = useLibrary();
+  /** The book being read (the Tur: its simanim are undivided, no "סעיף א" in the labels; shared/undividedSiman.js). */
+  const readBook = { title: bookTitle, categoryPath: bookIndex.books.get(bookId)?.categoryPath };
   const ratio = useSettings((x) => x.commentaryRatio);
   const setCommentary = useSettings((x) => x.setCommentary);
   const fontSize = useSettings((x) => x.fontSize);
@@ -425,9 +428,11 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
   };
 
   const entrySize = Math.max(13, Math.round(fontSize * 0.88));
-  const crumbs = tocPath ? tocPath.split(' > ') : [];
-  // Compact location for the title row: the chapter / daf level (parent of the verse), else the leaf.
-  const where = crumbs.length ? crumbs[crumbs.length > 1 ? crumbs.length - 2 : 0] : `שורה ${line}`;
+  const crumbs = tocPath ? stripSoleSeif(tocPath, readBook).split(' > ') : [];
+  // Compact location for the title row: the chapter / daf level (parent of the verse), else the leaf. The Tur's leaf IS
+  // the siman (its "(א)" is no se'if): "סימן א", never the part ("אורח חיים") nor "סימן א · סעיף א".
+  const undivided = isUndividedSimanBook(bookTitle, readBook.categoryPath);
+  const where = crumbs.length ? crumbs[crumbs.length > 1 && !undivided ? crumbs.length - 2 : crumbs.length - 1] : `שורה ${line}`;
   const direct = counts.commentary + counts.targum;
   const titleParts = [
     direct || (!counts.parallel && !counts.quoting && !counts.reference) ? `מפרשים${direct ? ` (${direct})` : ''}` : '',
@@ -492,7 +497,7 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
 
   /** The commentary's own heading path ("דף ב. · שורה ה"); the book name is already visible. */
   const blockLabel = (g: RankedGroup) =>
-    g.isParallel && g.block ? g.block.refKey : g.block ? (g.entries[0]?.toc_path ?? g.block.refKey.replace(/\|/g, ' > ')).split(' > ').join(' · ') : '';
+    g.isParallel && g.block ? g.block.refKey : g.block ? (g.entries[0]?.toc_path ?? stripSoleSeif(g.block.refKey, readBook).replace(/\|/g, ' > ')).split(' > ').join(' · ') : '';
 
   const pinButton = (g: RankedGroup) => (
     <Pressable
@@ -514,7 +519,7 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
       hitSlop={6}
       style={g.isParallel ? s.openBtnParallel : s.openBtn}
       accessibilityRole="button"
-      accessibilityLabel={g.block ? `פתח את ${g.bookTitle} ב${g.block.refKey.split('|').join(' ')}` : `פתח את ${g.bookTitle} בכרטיסייה`}
+      accessibilityLabel={g.block ? `פתח את ${g.bookTitle} ב${stripSoleSeif(g.block.refKey, readBook).split('|').join(' ')}` : `פתח את ${g.bookTitle} בכרטיסייה`}
       testID={g.isParallel ? 'parallel-open' : g.isQuoting ? 'quoting-open' : g.isReference ? 'reference-open' : g.block ? 'commentary-open-block' : 'commentary-open-group'}
     >
       <Text style={g.isParallel ? s.openTextParallel : s.openText}>פתח בספר ↗</Text>

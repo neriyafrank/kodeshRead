@@ -191,7 +191,7 @@ function SwitcherBody({ onClose }: { onClose: () => void }) {
                 active={active}
                 title={item.bookTitle}
                 category={categoryOf(item)}
-                where={tabLocation(item.tocPath, 3)}
+                where={tabLocation(item.tocPath, 3, { title: item.bookTitle })}
                 onPress={() => pickTab(item)}
                 onRemove={() => closeTab(item.tabId)}
                 cardId={`tab-card-${item.bookId}`}
@@ -228,7 +228,7 @@ function SwitcherBody({ onClose }: { onClose: () => void }) {
                 active={false}
                 title={item.bookTitle}
                 category={bookId == null ? undefined : categoryOf({ bookId })}
-                where={bookId == null ? (cloudBookOf(item) != null ? 'לא מותקן · יורד בלחיצה ☁' : 'לא נמצא בספרייה') : tabLocation(item.tocPath, 3)}
+                where={bookId == null ? (cloudBookOf(item) != null ? 'לא מותקן · יורד בלחיצה ☁' : 'לא נמצא בספרייה') : tabLocation(item.tocPath, 3, { title: item.bookTitle })}
                 time={relativeTimeHe(item.ts, now)}
                 onPress={() => pickEntry(item)}
                 onRemove={() => removeEntry(item.bookId, item.line)}

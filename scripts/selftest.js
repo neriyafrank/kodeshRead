@@ -988,6 +988,110 @@ async function main() {
         rdb.close();
       }
     });
+    await check('tur: no redundant "סעיף א" in the Tur (TOC, reader margin, Quick Jump, labels, build) while the Shulchan Aruch keeps it', async () => {
+      // Real Otzaria Tur excerpt (raw_library/sample/הלכה/טור/טור.txt): `<h2>` parts, an empty `<h3></h3>`, `<h4>סימן N</h4>` +
+      // ONE "(א) ..." paragraph (או"ח א-ה, יו"ד א-ג), and חו"מ א / ב with (א)-(ד) / (א)-(ב). Plus a real בית יוסף excerpt.
+      const us = require('../shared/undividedSiman');
+      const toc = require('../shared/tocColumns');
+      const out = path.join(tmp, 'tur-sample.db');
+      const p = spawnSync(process.execPath, [path.join(__dirname, 'build-db.js'), '--source=sample', `--out=${out}`], { encoding: 'utf8' });
+      assert.strictEqual(p.status, 0, p.stderr);
+      const s = openDb(out);
+      try {
+        const books = await s.all("SELECT b.id, b.title, b.total_lines, c.path FROM books b JOIN categories c ON c.id = b.category_id WHERE c.path LIKE 'הלכה/%' ORDER BY b.id", []);
+        assert.deepStrictEqual(books.map((b) => [b.id, b.title, b.path]), [[17, 'שולחן ערוך, אורח חיים', 'הלכה/שולחן ערוך'], [18, 'טור', 'הלכה/טור'], [19, 'בית יוסף', 'הלכה/טור/מפרשים']]);
+        const [sa, tur, by] = books.map((b) => ({ id: b.id, title: b.title, categoryPath: b.path, totalLines: b.total_lines }));
+        // Which books: the Tur only (never its commentaries, טורי זהב, or the Shulchan Aruch).
+        assert.ok(us.isUndividedSimanBook(tur.title, tur.categoryPath));
+        for (const [t, c] of [['טור, אורח חיים', 'הלכה'], ['טור אבן העזר', 'הלכה/ארבעה טורים'], ['ארבעה טורים', 'הלכה'], ['חלק א', 'הלכה/טור']]) assert.ok(us.isUndividedSimanBook(t, c), t);
+        for (const [t, c] of [[by.title, by.categoryPath], [sa.title, sa.categoryPath], ['טורי זהב על שולחן ערוך אורח חיים', 'הלכה/שולחן ערוך/מפרשים/טורי זהב'], ['פרישה על טור אורח חיים', 'הלכה/טור'], ['ב"ח', 'הלכה/טור/מפרשים']]) assert.ok(!us.isUndividedSimanBook(t, c), t);
+
+        // 1. TOC: no "סעיף" node; a one-paragraph siman has no inline column (the tap opens the siman), a multi-paragraph one keeps it.
+        const nodes = await s.all('SELECT id, parent_id, level, title, ref_key, start_line FROM toc_nodes WHERE book_id = ? ORDER BY start_line', [tur.id]);
+        assert.ok(!nodes.some((n) => /סעיף/.test(n.title)), 'no seif nodes in the Tur TOC');
+        const tree = toc.buildTocTree(nodes);
+        assert.deepStrictEqual(tree.roots.map((n) => n.title), ['אורח חיים', 'יורה דעה', 'חושן משפט']);
+        const saTree = toc.buildTocTree(await s.all('SELECT id, parent_id, level, title, ref_key, start_line FROM toc_nodes WHERE book_id = ? ORDER BY start_line', [sa.id]));
+        // What TocDrawer's versesFor does for a selected leaf.
+        const units = async (book, node) =>
+          us.tocInlineUnits(await toc.fetchInlineVerses(s, book.id, node.start_line, toc.nodeEnd(book === tur ? tree : saTree, node, book.totalLines), refAlign.inlineUnitWord(node.title, book.categoryPath)), book);
+        const simanim = nodes.filter((n) => /^סימן /.test(n.title));
+        assert.strictEqual(simanim.length, 10);
+        for (const n of simanim.slice(0, 8)) assert.deepStrictEqual(await units(tur, n), [], `${n.title} @${n.start_line}: no lone סעיף א`);
+        const cm1 = await units(tur, simanim[8]);
+        assert.deepStrictEqual(cm1.map((v) => [v.title, v.line]), [['סעיף א', 28], ['סעיף ב', 29], ['סעיף ג', 30], ['סעיף ד', 31]], 'חו"מ א keeps its four paragraphs');
+        assert.deepStrictEqual((await units(tur, simanim[9])).map((v) => v.title), ['סעיף א', 'סעיף ב']);
+        const sa1 = await units(sa, saTree.roots[0]);
+        assert.deepStrictEqual(sa1.map((v) => v.title), ['סעיף א', 'סעיף ב'], 'Shulchan Aruch סימן א');
+        // A Shulchan Aruch siman of ONE se'if keeps its "סעיף א" row (only the Tur's "(א)" is no se'if).
+        assert.deepStrictEqual(us.tocInlineUnits([{ key: 'א', title: 'סעיף א', line: 5 }], sa), [{ key: 'א', title: 'סעיף א', line: 5 }]);
+        assert.deepStrictEqual(us.tocInlineUnits([{ key: 'א', title: 'סעיף א', line: 5 }], tur), []);
+        assert.deepStrictEqual(us.tocInlineUnits([{ key: 'ב', title: 'סעיף ב', line: 5 }], tur).length, 1, 'never a lone unit other than א');
+
+        // 2. Reader: no margin letter on a siman's only paragraph; every other "(א)" keeps it; a window edge never guesses.
+        const rows = await s.all('SELECT line_index, is_heading, display_text FROM paragraphs WHERE book_id = ? ORDER BY line_index', [tur.id]);
+        assert.deepStrictEqual([...us.redundantSeifLines(rows, tur, tur.totalLines)], [8, 10, 12, 14, 16, 20, 22, 24]);
+        assert.ok(!us.redundantSeifLines(rows, tur, tur.totalLines).has(28) && !us.redundantSeifLines(rows, tur, tur.totalLines).has(33), 'חו"מ (א) stays');
+        assert.deepStrictEqual([...us.redundantSeifLines(rows.filter((r) => r.line_index <= 8), tur, tur.totalLines)], [], 'next row outside the window: keep');
+        assert.strictEqual(require('../shared/typography').splitVerseMarker(rows.find((r) => r.line_index === 8).display_text).marker, 'א', 'the row itself is unchanged');
+        const saRows = await s.all('SELECT line_index, is_heading, display_text FROM paragraphs WHERE book_id = ? ORDER BY line_index', [sa.id]);
+        assert.strictEqual(us.redundantSeifLines(saRows, sa, sa.totalLines).size, 0, 'Shulchan Aruch: every margin letter stays');
+        const saOne = [{ line_index: 1, is_heading: 1, display_text: 'סימן א' }, { line_index: 2, is_heading: 0, display_text: '(א) סעיף יחיד' }, { line_index: 3, is_heading: 1, display_text: 'סימן ב' }];
+        assert.strictEqual(us.redundantSeifLines(saOne, sa, 9).size, 0, 'a one-se\'if Shulchan Aruch siman keeps "א"');
+
+        // 3. Quick Jump: the parts by name / abbreviation; "א" and "א:א" land on the same siman, no "(א)" marker.
+        const idx = await loadBookIndex(s);
+        const jump = async (q) => (await resolveReference(s, idx, q))[0];
+        for (const [q, line, path_, marker] of [
+          ['טור או"ח א', 7, 'אורח חיים > סימן א', null],
+          ['טור או"ח א:א', 7, 'אורח חיים > סימן א', null],
+          ['טור אוח א א', 7, 'אורח חיים > סימן א', null],
+          ['טור אורח חיים סימן ג סעיף א', 11, 'אורח חיים > סימן ג', null],
+          ['טור יו"ד ב', 21, 'יורה דעה > סימן ב', null],
+          ['טור יורה דעה ב:א', 21, 'יורה דעה > סימן ב', null],
+          ['טור חו"מ א', 27, 'חושן משפט > סימן א', null],
+          ['טור חו"מ א:א', 28, 'חושן משפט > סימן א', 'א'],
+          ['טור חו"מ א ג', 30, 'חושן משפט > סימן א', 'ג'],
+        ]) {
+          const r = await jump(q);
+          assert.ok(r && r.bookId === tur.id && r.complete, `${q}: ${JSON.stringify(r && { b: r.bookTitle, u: r.unmatched })}`);
+          assert.deepStrictEqual([r.targetLine, r.path.join(' > '), r.marker], [line, path_, marker], q);
+        }
+        for (const [q, line, marker] of [['שוע אוח א', 1, null], ['שוע אוח א א', 2, 'א'], ['שו"ע או"ח א:ב', 3, 'ב']]) {
+          const r = await jump(q);
+          assert.deepStrictEqual([r.bookId, r.targetLine, r.marker], [sa.id, line, marker], `${q}: the Shulchan Aruch keeps סעיף א`);
+        }
+
+        // 4. Labels: a trailing "סעיף א" goes only for the Tur; the drawer / tabs use it; ref_links rows are untouched.
+        assert.strictEqual(us.stripSoleSeif('אורח חיים|סימן א|סעיף א', tur), 'אורח חיים|סימן א');
+        assert.strictEqual(us.stripSoleSeif('אורח חיים > סימן א > סעיף א', tur), 'אורח חיים > סימן א');
+        assert.strictEqual(us.stripSoleSeif('אורח חיים > סימן א > סעיף ב', tur), 'אורח חיים > סימן א > סעיף ב');
+        assert.strictEqual(us.stripSoleSeif('סימן א > סעיף א', sa), 'סימן א > סעיף א');
+        const tabs = require('../shared/tabs');
+        assert.strictEqual(tabs.tabSubtitle('אורח חיים > סימן א > סעיף א', { title: 'טור' }), 'סימן א');
+        assert.strictEqual(tabs.tabSubtitle('סימן א > סעיף א', { title: sa.title }), 'סעיף א');
+        assert.strictEqual(tabs.tabLocation('אורח חיים > סימן א', 3, { title: 'טור' }), 'אורח חיים › סימן א');
+        const rl = await s.all('SELECT base_start, base_end, comm_start, ref_key FROM ref_links WHERE base_book_id = ? AND comm_book_id = ? ORDER BY comm_start', [tur.id, by.id]);
+        assert.deepStrictEqual(rl.map((r) => [r.base_start, r.base_end, r.ref_key]), [
+          [7, 8, 'אורח חיימ|סימן א|סעיף קטן א'], [7, 8, 'אורח חיימ|סימן א|סעיף קטן ב'], [7, 8, 'אורח חיימ|סימן א|סעיף קטן ג'],
+          [9, 10, 'אורח חיימ|סימן ב|סעיף קטן א'], [9, 10, 'אורח חיימ|סימן ב|סעיף קטן ב'],
+        ], 'בית יוסף aligns with the Tur\'s simanim');
+        const pane = fs.readFileSync(path.join(ROOT, 'src/components/reader/CommentaryPane.tsx'), 'utf8');
+        assert.ok(/isUndividedSimanBook\(bookTitle/.test(pane) && /stripSoleSeif\(tocPath, readBook\)/.test(pane), 'drawer title: the Tur shows the siman');
+        assert.ok(/tocInlineUnits\(await fetchInlineVerses/.test(fs.readFileSync(path.join(ROOT, 'src/components/reader/TocDrawer.tsx'), 'utf8')), 'TOC drawer filters the lone (א)');
+        assert.ok(/soleSeif=\{soleSeif\.has\(item\.line_index\)\}/.test(fs.readFileSync(path.join(ROOT, 'src/components/reader/BookReader.tsx'), 'utf8')), 'reader passes soleSeif');
+      } finally {
+        s.close();
+      }
+
+      // 5. Build: an explicit sole "<h5>סעיף א</h5>" under a Tur siman is no TOC node (children re-parented); the Shulchan
+      // Aruch's sole "סעיף א" heading stays; a Tur siman with סעיף א + ב keeps both.
+      const body = '<h2>אורח חיים</h2>\n<h3>סימן א</h3>\n<h4>סעיף א</h4>\n<h5>הגה</h5>\nטקסט\n<h3>סימן ב</h3>\n<h4>סעיף א</h4>\nא\n<h4>סעיף ב</h4>\nב\n';
+      const t = indexer.parseBook('<h1>טור</h1>\n' + body, 'טור').toc;
+      assert.deepStrictEqual(t.map((n) => [n.parentIdx, n.title]), [[null, 'אורח חיים'], [0, 'סימן א'], [1, 'הגה'], [0, 'סימן ב'], [3, 'סעיף א'], [3, 'סעיף ב']]);
+      assert.deepStrictEqual(indexer.parseBook('<h1>חלק א</h1>\n' + body, 'x', { categoryPath: 'הלכה/טור' }).toc.length, 6, 'by folder too');
+      assert.deepStrictEqual(indexer.parseBook('<h1>שולחן ערוך, אורח חיים</h1>\n' + body, 'x', { categoryPath: 'הלכה/שולחן ערוך' }).toc.length, 7, 'Shulchan Aruch unchanged');
+    });
     // Abbreviation-aware Quick Open + location parsing.
     const SIMAN_SHKH = 3 + 5 * 11;
     await check('quick open: שו"ע או"ח סי\' שכח', () => expectJump(db, index, "שו\"ע או\"ח סי' שכח", 'שולחן ערוך אורח חיים', SIMAN_SHKH, 'סימן שכח'));
@@ -1200,7 +1304,10 @@ async function main() {
       const shas = await search.countMatches(db, 'אמר', { cap: 100000, scope: { kind: 'category', path: 'תלמוד בבלי', name: 'בבלי' } });
       const shabbat = await search.countMatches(db, 'אמר', { cap: 100000, scope: { kind: 'book', bookId: SHABBAT, title: 'שבת' } });
       const none = await search.countMatches(db, 'אמר', { scope: { kind: 'category', path: 'תנ', name: 'x' } });
-      assert.strictEqual(all.count, tanach.count + shas.count, 'folders partition the library');
+      // הלכה: the Tur / בית יוסף excerpts (the Shulchan Aruch placeholder text has no "אמר").
+      const halacha = await search.countMatches(db, 'אמר', { cap: 100000, scope: { kind: 'category', path: 'הלכה', name: 'הלכה' } });
+      assert.ok(halacha.count > 0);
+      assert.strictEqual(all.count, tanach.count + shas.count + halacha.count, 'folders partition the library');
       const tanachMefarshim = await search.countMatches(db, 'אמר', { cap: 100000, scope: { kind: 'category', path: 'תנך/מפרשים', name: 'מפרשים' } });
       assert.ok(torah.count > 0 && tanachMefarshim.count > 0, `torah=${torah.count} mefarshim=${tanachMefarshim.count}`);
       assert.strictEqual(tanach.count, torah.count + tanachMefarshim.count, 'sub-folders via LIKE folder/%');
@@ -5866,7 +5973,7 @@ async function extraBooksTests() {
       dbNone.close();
     }
 
-    await check('extra books: the sample library ships a real extra book (אורות התשובה) after the 17 main books', async () => {
+    await check('extra books: the sample library ships a real extra book (אורות התשובה) after the 19 main books', async () => {
       const out = path.join(tmp, 'sample.db');
       const p = spawnSync(process.execPath, [path.join(__dirname, 'build-db.js'), '--source=sample', `--out=${out}`], { encoding: 'utf8' });
       assert.strictEqual(p.status, 0, p.stderr);
@@ -5874,17 +5981,17 @@ async function extraBooksTests() {
       const s = openDb(out);
       try {
         const rows = await s.all("SELECT b.id, b.title, c.path FROM books b JOIN categories c ON c.id = b.category_id WHERE b.title = 'אורות התשובה'", []);
-        assert.deepStrictEqual(rows.map((r) => [r.id, r.path]), [[18, 'מחשבת ישראל/מחברי זמננו/כתבי הרב קוק']]);
+        assert.deepStrictEqual(rows.map((r) => [r.id, r.path]), [[20, 'מחשבת ישראל/מחברי זמננו/כתבי הרב קוק']]);
         assert.ok(!(await s.all('SELECT path FROM categories', [])).some((r) => /extra/i.test(r.path)));
         // The real file has an empty `<h2></h2>` above its chapters: kept as a TOC row (line indexes unchanged), labelled by
         // its sub-headings in the drawer (tocColumns.buildTocTree), and left out of the paragraphs' breadcrumbs (toc_path).
-        const nodes = await s.all('SELECT id, parent_id, level, title, ref_key, start_line FROM toc_nodes WHERE book_id = 18 ORDER BY start_line', []);
+        const nodes = await s.all('SELECT id, parent_id, level, title, ref_key, start_line FROM toc_nodes WHERE book_id = 20 ORDER BY start_line', []);
         assert.deepStrictEqual(nodes.map((r) => r.title), ['הקדמה', 'פתיחה', '', 'פרק א', 'פרק ב', 'פרק ג']);
         const tree = require('../shared/tocColumns').buildTocTree(nodes);
         assert.deepStrictEqual(tree.roots.map((n) => n.title), ['הקדמה', 'פתיחה', 'פרק א – פרק ג']);
         assert.deepStrictEqual(require('../shared/tocColumns').nodeTrail(tree, nodes[4].id), ['פרק א – פרק ג', 'פרק ב']);
         assert.strictEqual(nodes[2].title, '', 'the rows themselves are not changed');
-        const crumbs = await s.all('SELECT line_index, toc_path FROM paragraphs WHERE book_id = 18 AND line_index IN (4, 16, 30) ORDER BY line_index', []);
+        const crumbs = await s.all('SELECT line_index, toc_path FROM paragraphs WHERE book_id = 20 AND line_index IN (4, 16, 30) ORDER BY line_index', []);
         assert.deepStrictEqual(crumbs.map((r) => [r.line_index, r.toc_path]), [[4, 'הקדמה'], [16, 'פרק א'], [30, 'פרק ג']]);
         const one = require('../shared/tocColumns').buildTocTree([{ id: 1, parent_id: null, level: 2, title: '\u200f ', start_line: 1 }]);
         assert.deepStrictEqual(one.roots.map((n) => n.title), ['ללא כותרת'], 'an empty heading without sub-headings');
@@ -8008,7 +8115,7 @@ async function cloudLibraryTests() {
       const coreTitles = core.map((b) => b.title);
       for (const t of ['בראשית', 'במדבר', 'אונקלוס על בראשית', 'רש"י על בראשית', 'רמב"ן על בראשית', 'אבן עזרא על בראשית', 'משנה שבת', 'שבת', 'רש"י על שבת', 'תוספות על שבת']) assert.ok(coreTitles.includes(t), `core has ${t}`);
       // + the sample's extra book (extraBooks/אוצריא: אורות התשובה): extra books are never foundational, always the extension.
-      assert.deepStrictEqual(ext.map((b) => b.title).sort(), ['גור אריה על בראשית', 'דעת זקנים על בראשית', 'מלבים על בראשית', 'ספורנו על בראשית', 'אורות התשובה'].sort());
+      assert.deepStrictEqual(ext.map((b) => b.title).sort(), ['גור אריה על בראשית', 'דעת זקנים על בראשית', 'מלבים על בראשית', 'ספורנו על בראשית', 'טור', 'בית יוסף', 'אורות התשובה'].sort());
     });
 
     await check('two-stage: core alone works; with extended attached, books / search / commentaries merge seamlessly (== the full library)', async () => {

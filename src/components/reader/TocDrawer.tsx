@@ -36,6 +36,7 @@ import { ActivityIndicator, FlatList, Pressable, ScrollView, StyleSheet, Text, T
 import { normalizeHebrew } from '../../../shared/hebrew';
 import { groupTocTree } from '../../../shared/halachaTopics';
 import { inlineUnitWord } from '../../../shared/refAlign';
+import { tocInlineUnits } from '../../../shared/undividedSiman';
 import {
   buildTocTree,
   fetchInlineVerses,
@@ -325,7 +326,8 @@ function TocColumnsView({ bookId, tree, total, currentLine, cap, onFitWidth, onJ
   const c = useAppTheme();
   const s = useThemedStyles(createStyles);
   const { adapter, bookIndex } = useLibrary();
-  const categoryPath = bookIndex.books.get(bookId)?.categoryPath;
+  const bookRec = bookIndex.books.get(bookId);
+  const categoryPath = bookRec?.categoryPath;
   const [path, setPath] = useState<number[]>(() => pathForLine(tree, currentLine));
   const [verses, setVerses] = useState<{ nodeId: number; list: InlineVerse[] } | null>(null);
   const [query, setQuery] = useState('');
@@ -337,7 +339,9 @@ function TocColumnsView({ bookId, tree, total, currentLine, cap, onFitWidth, onJ
 
   // Inline verses of a selected leaf division (e.g. a Tanach chapter without verse headings).
   // Named like the book does: פסוק (Tanach), סעיף (a סימן / כלל of a halacha book), משנה...
-  const versesFor = async (node: TocNode) => fetchInlineVerses(adapter, bookId, node.start_line, nodeEnd(tree, node, total), inlineUnitWord(node.title, categoryPath));
+  // The Tur's lone "(א)" (a siman of one paragraph) is no סעיף: no column, a tap on the siman opens its text.
+  const versesFor = async (node: TocNode) =>
+    tocInlineUnits(await fetchInlineVerses(adapter, bookId, node.start_line, nodeEnd(tree, node, total), inlineUnitWord(node.title, categoryPath)), bookRec);
   useEffect(() => {
     if (!deepest || hasChildren(tree, deepest.id) || verses?.nodeId === deepest.id) return;
     let alive = true;

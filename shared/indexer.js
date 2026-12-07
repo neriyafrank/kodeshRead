@@ -20,6 +20,7 @@ const { normalizeHebrew, extractRefKey, generateBookAliases, aliasKey, decodeEnt
 const refAlign = require('./refAlign');
 const { createLineSplitter } = require('./bookStream');
 const linkCategories = require('./linkCategories');
+const undividedSiman = require('./undividedSiman');
 
 /**
  * Bump when the schema or the parsing rules change (stored in meta.script_version).
@@ -453,7 +454,8 @@ const HEADING_RE = /^\s*<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>\s*(.*)$/i;
  * link indices valid. Headings are paragraphs too (is_heading = level). Only the TOC is retained,
  * so a book can be streamed line by line without ever holding its text.
  */
-function createBookParser(fallbackTitle) {
+function createBookParser(fallbackTitle, opts) {
+  const categoryPath = (opts && opts.categoryPath) || '';
   const toc = []; // { parentIdx, level, title, refKey, refPath, startLine }
   const stack = []; // open headings: { level, tocIdx, title, labels }
   let title = null;
@@ -505,14 +507,16 @@ function createBookParser(fallbackTitle) {
       });
     },
     finish() {
-      return { title: title || fallbackTitle, toc, totalLines: lastParagraphLine };
+      const bookTitle = title || fallbackTitle;
+      // The Tur (undivided simanim): an explicit sole "סעיף א" heading under a סימן is no TOC entry (shared/undividedSiman.js).
+      return { title: bookTitle, toc: undividedSiman.dropSoleSeifNodes(toc, { title: bookTitle, categoryPath }), totalLines: lastParagraphLine };
     },
   };
 }
 
 /** Parse a whole Otzaria .txt book held in memory (the PC build, tests): createBookParser over its lines. */
-function parseBook(raw, fallbackTitle) {
-  const parser = createBookParser(fallbackTitle);
+function parseBook(raw, fallbackTitle, opts) {
+  const parser = createBookParser(fallbackTitle, opts);
   const splitter = createLineSplitter({ maxLineChars: Infinity });
   const paragraphs = [];
   for (const line of splitter.push(raw).concat(splitter.end())) {
@@ -1004,7 +1008,7 @@ async function createBookWriter(db, opts) {
     const firstParaId = paraId + 1;
     // The row comes first (paragraphs reference it); title / aliases / size are set at the end.
     await db.run('INSERT INTO books (id, category_id, title, aliases, file_path, total_lines, is_complete) VALUES (?, ?, ?, ?, ?, 0, 0)', [id, categoryId, fallback, '||', relPath]);
-    const parser = createBookParser(fallback);
+    const parser = createBookParser(fallback, { categoryPath: dirParts.join('/') });
     const splitter = createLineSplitter({ maxLineChars: o.maxLineChars });
     let head = '';
     let batch = [];
