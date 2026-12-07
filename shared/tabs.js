@@ -7,12 +7,15 @@
 const { normalizeHebrew } = require('./hebrew');
 const { bookMatchScore } = require('./hebrewTorahDict');
 const { stripSoleSeif } = require('./undividedSiman');
+const { partIndexOf } = require('./bookParts');
 
 /** "פרק א > פסוק ד" -> "פרק א › פסוק ד" (the last `max` levels). */
 function tabLocation(tocPath, max, book) {
   if (!tocPath) return '';
   // The Tur ({ title } of the tab's book): a trailing "סעיף א" under a siman is no location (shared/undividedSiman.js).
   const parts = (book ? stripSoleSeif(tocPath, book) : String(tocPath)).split(/\s*>\s*/).filter(Boolean);
+  // A tab of one Tur part ({ part }, shared/bookParts.js) is titled "טור יורה דעה": its crumbs start below the part.
+  if (book && book.part && parts.length > 1 && partIndexOf(parts[0]) >= 0 && partIndexOf(parts[0]) === partIndexOf(book.part)) parts.shift();
   return parts.slice(-(max || 2)).join(' › ');
 }
 

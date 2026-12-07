@@ -13,6 +13,7 @@ import { createJSONStorage, persist } from 'zustand/middleware';
 
 import { openBookState, requestJumpState } from '../../shared/readerJump';
 import { useHistory } from './historyStore';
+import { partForOpen, partStart } from '../services/bookParts';
 
 export interface ReaderTab {
   tabId: string;
@@ -24,6 +25,11 @@ export interface ReaderTab {
   lineOffset: number;
   /** Last time the tab was opened or activated (ms), for "recent first" ordering. */
   lastUsed?: number;
+  /**
+   * One part of the one-book Tur ("יורה דעה", shared/bookParts.js): the tab reads only that part (window + TOC) and is
+   * shown as "טור יורה דעה". null / missing = the whole book. `bookTitle` stays the book's real title.
+   */
+  part?: string | null;
 }
 
 export interface JumpRequest {
@@ -45,7 +51,7 @@ interface TabsState {
   activeTabId: string | null;
   pendingJump: JumpRequest | null;
   /** Opens (or re-uses) a tab for the book and jumps to `line`. Returns the tab id. */
-  openBook: (book: { bookId: number; bookTitle: string }, opts?: { line?: number; highlight?: boolean; highlightEnd?: number; terms?: string[]; newTab?: boolean }) => string;
+  openBook: (book: { bookId: number; bookTitle: string; part?: string | null }, opts?: { line?: number; highlight?: boolean; highlightEnd?: number; terms?: string[]; newTab?: boolean }) => string;
   activate: (tabId: string) => void;
   closeTab: (tabId: string) => void;
   /** Keeps only `tabId` (and activates it). */
@@ -58,6 +64,8 @@ interface TabsState {
   requestJump: (tabId: string, line: number, highlight?: boolean) => void;
   consumeJump: (nonce: number) => void;
   updatePosition: (tabId: string, pos: { currentLineIndex: number; tocPath: string | null; lineOffset: number }) => void;
+  /** The reader settled which part of the one-book Tur this tab reads (a jump into another part moves the tab there). */
+  setTabPart: (tabId: string, part: string | null) => void;
 }
 
 /** Closed tabs go to the top of `היסטוריה` (book + final reading location); the most recently used ends up first. */
@@ -78,10 +86,12 @@ export const useTabs = create<TabsState>()(
       activeTabId: null,
       pendingJump: null,
 
-      openBook: ({ bookId, bookTitle }, opts = {}) => {
+      openBook: ({ bookId, bookTitle, part }, opts = {}) => {
+        // The Tur's parts are tabs of their own: the part named by the caller, else the one holding the target line.
+        const resolved = partForOpen(bookId, opts.line, part);
         // Every request gets a fresh nonce (the same book / the same line again is still a new jump); an existing tab's
         // saved line is preset to the target (shared/readerJump.js).
-        const next = openBookState(get(), { bookId, bookTitle }, opts, { nonce: ++nonce, tabId: newTabId(), now: Date.now() }, MAX_TABS);
+        const next = openBookState(get(), { bookId, bookTitle, part: resolved, startLine: partStart(bookId, resolved) }, opts, { nonce: ++nonce, tabId: newTabId(), now: Date.now() }, MAX_TABS);
         set({ tabs: next.tabs, activeTabId: next.activeTabId, pendingJump: next.pendingJump });
         // `היסטוריה` holds closed tabs only: a book that is open again leaves it.
         useHistory.getState().forget(bookId);
@@ -143,6 +153,13 @@ export const useTabs = create<TabsState>()(
       requestJump: (tabId, line, highlight = true) => set((s) => requestJumpState(s, tabId, line, highlight, ++nonce)),
 
       consumeJump: (n) => set((s) => (s.pendingJump?.nonce === n ? { pendingJump: null } : s)),
+
+      setTabPart: (tabId, part) =>
+        set((s) => {
+          const t = s.tabs.find((x) => x.tabId === tabId);
+          if (!t || (t.part ?? null) === (part ?? null)) return s;
+          return { tabs: s.tabs.map((x) => (x.tabId === tabId ? { ...x, part } : x)) };
+        }),
 
       updatePosition: (tabId, pos) =>
         set((s) => {

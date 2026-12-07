@@ -128,7 +128,7 @@ export default function LibraryScreen() {
       {layout.tree ? (
         <View style={s.tree}>
           <LibraryColumns
-            onOpenBook={(id, title) => openBook(id, title)}
+            onOpenBook={(id, title, o) => void openBookDownloading(id, title, { line: o?.line, part: o?.part, highlight: o?.line != null })}
             header={showOnboarding ? <OnboardingCard hasUserBooks={userBookCount > 0} /> : undefined}
             emptyText={showOnboarding || onDemand ? '' : undefined}
           />

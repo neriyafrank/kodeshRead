@@ -1043,6 +1043,96 @@ try {
     await page.waitForFunction(() => !document.querySelector('[data-testid="library-results"]'));
     step('extra books: אורות התשובה (extraBooks) in מחשבה ומוסר › ... › כתבי הרב קוק; filter -> reader; labelled TOC -> פרק ב');
 
+    // --- ארבעה טורים: the one-book Tur as its four parts; level-1 TOC expand buttons ---------------------------------
+    const tidL = (id) => tid(id).last(); // expo-router web can keep a hidden copy of a screen underneath
+    if (await tidL('library-crumb-root').count()) await tidL('library-crumb-root').click();
+    await sec('הלכה', '[data-testid="library-column-0"]').click();
+    await sec('ארבעה טורים', '[data-testid="library-column-1"]').click();
+    await tidL('library-column-2').waitFor();
+    const partRows = page.locator('[data-testid="library-column-2"] [data-testid^="tree-part-18-"]');
+    assert.deepStrictEqual((await partRows.allInnerTexts()).map((t) => t.split('\n')[0].trim()), ['טור אורח חיים', 'טור יורה דעה', 'טור אבן העזר', 'טור חושן משפט']);
+    assert.strictEqual(await tidL('tree-book-18').count(), 0, 'no combined "טור" row');
+    assert.strictEqual(await page.locator('[data-testid="library-column-2"] [data-testid^="tree-comm-18-p"]').count(), 4, 'each part: the Tur\'s commentaries');
+    const ydToggle = tidL('tree-toc-toggle-18-p1');
+    await ydToggle.waitFor({ timeout: 10000 });
+    assert.deepStrictEqual([await ydToggle.getAttribute('aria-label'), await ydToggle.getAttribute('aria-expanded')], ['הרחב תוכן עניינים', 'false']);
+    assert.ok(!(await tidL('tree-part-18-1').evaluate((title) => !!title.querySelector('[data-testid^="tree-toc-toggle-"]'))), 'the button is not inside the title\'s press target');
+    await ydToggle.click();
+    await tidL('tree-toc-item-18-p1-19').waitFor({ timeout: 10000 });
+    const ydItems = page.locator('[data-testid^="tree-toc-item-18-p1-"]');
+    assert.deepStrictEqual((await ydItems.allInnerTexts()).map((t) => t.trim()), ['סימן א', 'סימן ב', 'סימן ג'], 'טור יורה דעה: its simanim directly');
+    assert.deepStrictEqual([await ydToggle.getAttribute('aria-label'), await ydToggle.getAttribute('aria-expanded')], ['כווץ תוכן עניינים', 'true']);
+    { // indented under the book row, inside the column
+      const [row, item] = [await tidL('tree-part-18-1').boundingBox(), await tidL('tree-toc-item-18-p1-19').boundingBox()];
+      assert.ok(item.y > row.y, 'below the book row');
+      const textRight = await tidL('tree-toc-item-18-p1-19').evaluate((el) => { const r = document.createRange(); r.selectNodeContents(el); return r.getBoundingClientRect().right; });
+      const titleRight = await tidL('tree-part-18-1').evaluate((el) => { const r = document.createRange(); r.selectNodeContents(el); return r.getBoundingClientRect().right; });
+      assert.ok(textRight < titleRight - 4, `indented (${Math.round(textRight)} < ${Math.round(titleRight)})`);
+    }
+    await shot('tur-parts-toc');
+    await ydToggle.click();
+    await page.waitForFunction(() => !document.querySelector('[data-testid^="tree-toc-item-18-p1-"]'), null, { timeout: 5000 });
+    assert.strictEqual(await ydToggle.getAttribute('aria-label'), 'הרחב תוכן עניינים');
+    step('ארבעה טורים: טור אורח חיים / יורה דעה / אבן העזר / חושן משפט; ▾ lists טור יורה דעה\'s simanim, ▴ folds them');
+
+    // A level-1 entry opens the reader at its line, in the part's own tab; the book row opens the part at its start.
+    await ydToggle.click();
+    await tidL('tree-toc-item-18-p1-21').click();
+    await page.waitForURL(/\/reader/);
+    await tidL('para-21').waitFor({ timeout: 20000 });
+    await page.waitForFunction(() => { const st = JSON.parse(localStorage.getItem('kodeshread.tabs')).state; const t = st.tabs.find((x) => x.tabId === st.activeTabId); return t && t.currentLineIndex === 21; }, null, { timeout: 10000 });
+    const turTab = () => page.evaluate(() => { const st = JSON.parse(localStorage.getItem('kodeshread.tabs')).state; const t = st.tabs.find((x) => x.tabId === st.activeTabId); return [t.bookId, t.bookTitle, t.part, t.currentLineIndex]; });
+    assert.deepStrictEqual(await turTab(), [18, 'טור', 'יורה דעה', 21]);
+    assert.ok((await page.locator('[data-testid^="tab-"][aria-selected="true"]').last().innerText()).includes('טור יורה דעה'));
+    assert.strictEqual(await page.locator('[data-testid="para-16"]').count(), 0, 'nothing of אורח חיים in the יורה דעה tab');
+    await tidL('toc-button').click();
+    await tidL('toc-col-0').waitFor();
+    await page.waitForTimeout(400);
+    assert.deepStrictEqual((await page.locator('[data-testid="toc-col-0"] [data-testid="toc-label"]').allInnerTexts()).map((t) => t.trim()), ['סימן א', 'סימן ב', 'סימן ג'], 'the reader TOC is the part\'s');
+    await tidL('toc-close').click();
+    await page.goBack();
+    await tidL('tree-part-18-3').waitFor({ timeout: 20000 });
+    await tidL('tree-part-18-3').click();
+    await page.waitForURL(/\/reader/);
+    await tidL('para-33').waitFor({ timeout: 20000 });
+    await page.waitForFunction(() => { const st = JSON.parse(localStorage.getItem('kodeshread.tabs')).state; const t = st.tabs.find((x) => x.tabId === st.activeTabId); return t && t.part === 'חושן משפט'; }, null, { timeout: 10000 });
+    assert.deepStrictEqual((await turTab()).slice(2), ['חושן משפט', 33], 'טור חושן משפט opens at its first line');
+    assert.strictEqual(await page.locator('[data-testid="para-32"]').count(), 0, 'nothing of אבן העזר above it');
+    await page.goBack();
+    await tidL('library-column-2').waitFor({ timeout: 20000 });
+    step('a level-1 entry opens טור יורה דעה at סימן ב (scoped window + TOC); the טור חושן משפט row opens at its start');
+
+    // Other books: ▾ next to a book with a TOC (a tractate: its dapim), none for a book without one / with a single heading.
+    await tidL('library-crumb-root').click();
+    await sec('תנ"ך', '[data-testid="library-column-0"]').click();
+    await sec('תורה', '[data-testid="library-column-1"]').click();
+    await tidL('tree-toc-toggle-1').waitFor({ timeout: 10000 });
+    await tidL('tree-toc-toggle-1').click();
+    await page.locator('[data-testid^="tree-toc-item-1-"]').first().waitFor({ timeout: 10000 });
+    const gen = (await page.locator('[data-testid^="tree-toc-item-1-"]').allInnerTexts()).map((t) => t.trim());
+    assert.deepStrictEqual(gen.slice(0, 2), ['פרק א', 'פרק ב'], `בראשית: ${gen.slice(0, 3)}`);
+    assert.ok(gen.length >= 20, `virtualized rows of the 50 chapters (${gen.length})`);
+    await tidL('tree-comm-1').click();
+    await tidL('library-column-3').waitFor();
+    await tidL('tree-toc-toggle-4').waitFor({ timeout: 10000 }); // רש"י על בראשית: several chapters
+    assert.strictEqual(await tidL('tree-toc-toggle-5').count(), 0, 'גור אריה (one TOC heading): no button');
+    await tidL('tree-toc-toggle-1').click(); // fold בראשית again
+    await page.waitForFunction(() => !document.querySelector('[data-testid^="tree-toc-item-1-"]'), null, { timeout: 5000 });
+    await tidL('library-crumb-root').click();
+    await sec('תלמוד בבלי', '[data-testid="library-column-0"]').click();
+    await tidL('tree-toc-toggle-13').waitFor({ timeout: 10000 });
+    await tidL('tree-toc-toggle-13').click();
+    await page.locator('[data-testid^="tree-toc-item-13-"]').first().waitFor({ timeout: 10000 });
+    assert.ok(/^דף ב/.test((await page.locator('[data-testid^="tree-toc-item-13-"]').first().innerText()).trim()), 'ראש השנה: its dapim');
+    await page.locator('[data-testid^="tree-toc-item-13-"]').nth(1).click();
+    await page.waitForURL(/\/reader/);
+    await page.waitForFunction(() => { const st = JSON.parse(localStorage.getItem('kodeshread.tabs')).state; const t = st.tabs.find((x) => x.tabId === st.activeTabId); return t && t.bookId === 13 && t.currentLineIndex > 1; }, null, { timeout: 10000 });
+    await page.goBack();
+    await tidL('library-crumb-root').waitFor({ timeout: 20000 });
+    await tidL('library-crumb-root').click();
+    await page.waitForFunction(() => !document.querySelector('[data-testid="library-column-1"]'));
+    step('level-1 TOC on every book: בראשית פרקים, ראש השנה דפים (tap -> reader at the daf), no button without a TOC');
+
     // --- One tree: a base book's commentaries open from its `מפרשים (N)` pill ------------------------------------
     if (await tid('library-crumb-root').count()) await tid('library-crumb-root').click();
     await sec('תנ"ך').click();

@@ -10,6 +10,7 @@ import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-na
 
 import { relativeTimeHe, resolveEntryBook } from '../../../shared/readingHistory';
 import { filterTabs, tabLocation } from '../../../shared/tabs';
+import { partBookTitle } from '../../../shared/bookParts';
 import { useLibrary } from '../../db/LibraryContext';
 import { useOpenBook } from '../../services/openBook';
 import { useBookLibrary } from '../../state/bookLibraryStore';
@@ -189,14 +190,14 @@ function SwitcherBody({ onClose }: { onClose: () => void }) {
                 s={s}
                 accent={c.accent}
                 active={active}
-                title={item.bookTitle}
+                title={partBookTitle(item.bookTitle, item.part)}
                 category={categoryOf(item)}
-                where={tabLocation(item.tocPath, 3, { title: item.bookTitle })}
+                where={tabLocation(item.tocPath, 3, { title: item.bookTitle, part: item.part })}
                 onPress={() => pickTab(item)}
                 onRemove={() => closeTab(item.tabId)}
                 cardId={`tab-card-${item.bookId}`}
                 removeId={`tab-card-close-${item.bookId}`}
-                removeLabel={`סגור ${item.bookTitle}`}
+                removeLabel={`סגור ${partBookTitle(item.bookTitle, item.part)}`}
               />
             );
           }}

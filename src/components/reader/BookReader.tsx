@@ -68,6 +68,7 @@ import {
 import { attachLinkCounts, fetchLinkCounts } from '../../../shared/commentary';
 import { lineHeightMultiplier, splitVerseMarker, verseGutterWidth } from '../../../shared/typography';
 import { redundantSeifLines } from '../../../shared/undividedSiman';
+import { fetchBookParts, isCombinedTur, partByTitle, partForLine, type BookPart } from '../../../shared/bookParts';
 import { formatCopy } from '../../../shared/copyFormat';
 import { markTerms } from '../../../shared/search';
 import { VERIFY_ATTEMPTS, createJumpController, isLanded, landingDelta, planJump } from '../../../shared/readerJump';
@@ -142,7 +143,10 @@ interface Props {
  * (tabsStore.updatePosition, a few times a second while reading), but the reader keeps that position in a ref and
  * reads the saved one only on mount (it is keyed by tab id).
  */
-export const BookReader = memo(BookReaderImpl, (a, b) => a.tab.tabId === b.tab.tabId && a.tab.bookId === b.tab.bookId && a.tab.bookTitle === b.tab.bookTitle);
+export const BookReader = memo(
+  BookReaderImpl,
+  (a, b) => a.tab.tabId === b.tab.tabId && a.tab.bookId === b.tab.bookId && a.tab.bookTitle === b.tab.bookTitle && (a.tab.part ?? null) === (b.tab.part ?? null),
+);
 
 function BookReaderImpl({ tab }: Props) {
   const { adapter, generation, bookIndex } = useLibrary();
@@ -160,14 +164,21 @@ function BookReaderImpl({ tab }: Props) {
   const openBook = useTabs((s) => s.openBook);
   const commentaryRatio = useSettings((s) => s.commentaryRatio);
   const consumeJump = useTabs((s) => s.consumeJump);
+  const setTabPart = useTabs((s) => s.setTabPart);
   const pendingJump = useTabs((s) => (s.pendingJump?.tabId === tab.tabId ? s.pendingJump : null));
 
   const { tabId, bookId } = tab;
   const { height: windowHeight } = useWindowDimensions();
+  // The one-book Tur reads one part per tab (shared/bookParts.js): the window, its edges and jumps stay in the part's
+  // lines [firstLine, totalLines]. The reader is keyed by the part: a jump into another part re-mounts it there.
+  const bookMeta = bookIndex.books.get(bookId);
+  const combinedTur = isCombinedTur(bookMeta?.title ?? tab.bookTitle, bookMeta?.categoryPath);
+  const firstLine = useRef(1);
+  const parts = useRef<BookPart[]>([]);
   // Zero-delay open: a search result whose window was prefetched renders on the very first frame.
   const [boot] = useState(() => {
     const pj = useTabs.getState().pendingJump;
-    if (!focused || !pj || pj.tabId !== tabId) return null;
+    if (!focused || !pj || pj.tabId !== tabId || combinedTur) return null;
     const hit = takePrefetched<ReaderRow>(adapter, generation, bookId, pj.line);
     return hit ? { pj, hit } : null;
   });
@@ -301,7 +312,8 @@ function BookReaderImpl({ tab }: Props) {
     async (token: number, target: number, total: number, lineOffset: number) => {
       // A prefetched window (search result) opens without a query; the reader extends it while scrolling.
       const hit = takePrefetched<ReaderRow>(adapter, generation, bookId, target);
-      const range = hit ? hit.range : windowAround(target, total);
+      target = Math.max(firstLine.current, Math.min(target, total));
+      const range = hit ? hit.range : windowAround(target, total, undefined, firstLine.current);
       const rows = hit ? hit.rows : await loadRows(range.from, range.to);
       if (!jumps.isCurrent(token)) return null;
       let idx = indexOfLine(rows, target);
@@ -335,7 +347,7 @@ function BookReaderImpl({ tab }: Props) {
       const w = winRef.current;
       // Search results re-centre (a fresh list mounted at the target is exact on every platform); in-window scrolls only
       // when the target can reach the reading line there.
-      const plan = planJump({ line, total, rows: w?.rows, range: w?.range, recenter: !!opts?.recenter, listReady: !!listRef.current });
+      const plan = planJump({ line, total, first: firstLine.current, rows: w?.rows, range: w?.range, recenter: !!opts?.recenter, listReady: !!listRef.current });
       let landed: number | null;
       try {
         if (plan.kind === 'scroll' && w && listRef.current) {
@@ -365,10 +377,16 @@ function BookReaderImpl({ tab }: Props) {
   /** Runs one jump request (consumed first, so it runs exactly once). */
   const runJump = useCallback(
     (pj: JumpRequest) => {
+      // A target in another part of the Tur: the tab moves to that part (the re-mounted reader consumes the request).
+      const total = totalLines ?? 0;
+      if (parts.current.length && (pj.line < firstLine.current || pj.line > total)) {
+        const other = partForLine(parts.current, pj.line);
+        if (other && other.title !== (tab.part ?? null)) return setTabPart(tabId, other.title);
+      }
       consumeJump(pj.nonce);
       void jumpTo(pj.line, pj.highlight, pj.terms, pj.highlightEnd, { recenter: !!pj.terms?.length, nonce: pj.nonce }).catch((e) => console.error(e));
     },
-    [consumeJump, jumpTo],
+    [consumeJump, jumpTo, totalLines, tab.part, tabId, setTabPart],
   );
 
   // Initial load: book size, then the window around the pending jump or saved position.
@@ -398,18 +416,42 @@ function BookReaderImpl({ tab }: Props) {
           : await adapter.forBook(bookId).all<{ total_lines: number }>('SELECT total_lines FROM books WHERE id = ?', [bookId]);
         if (!alive) return;
         if (!book) throw new Error('הספר לא נמצא');
-        setTotalLines(book.total_lines);
+        let last = book.total_lines;
         const pj = useTabs.getState().pendingJump;
+        const ownJump = !!pj && pj.tabId === tabId && focusedRef.current;
+        if (combinedTur && bookMeta) {
+          // Which part this tab reads: the pending target's (a default "start" request of a part tab stays in it), else the
+          // tab's own part, else the part of its saved line.
+          const found = await fetchBookParts(adapter, { id: bookId, title: bookMeta.title, categoryPath: bookMeta.categoryPath, totalLines: book.total_lines });
+          if (!alive) return;
+          if (found.length) {
+            parts.current = found;
+            const own = tab.part ? partByTitle(found, tab.part) : null;
+            const savedLine = useTabs.getState().tabs.find((t) => t.tabId === tabId)?.currentLineIndex ?? 1;
+            const inOwn = (l: number) => !!own && l >= own.start && l <= own.end;
+            const part =
+              ownJump && pj ? (inOwn(pj.line) || (own && pj.line === 1) ? own : partForLine(found, pj.line)) : (own ?? partForLine(found, savedLine));
+            if (part && part.title !== (tab.part ?? null)) {
+              setTabPart(tabId, part.title); // re-mounts this reader on that part (the request stays pending)
+              return;
+            }
+            if (part) {
+              firstLine.current = part.start;
+              last = part.end;
+            }
+          }
+        }
+        setTotalLines(last);
         const token = jumps.begin();
-        if (pj && pj.tabId === tabId && focusedRef.current) {
+        if (ownJump && pj) {
           consumeJump(pj.nonce);
-          const landed = await loadAround(token, pj.line, book.total_lines, 0);
+          const landed = await loadAround(token, pj.line, last, 0);
           if (alive && landed != null && pj.highlight) setHighlight({ line: landed, end: pj.highlightEnd != null && pj.highlightEnd > landed ? pj.highlightEnd : undefined, nonce: pj.nonce, terms: pj.terms });
         } else {
           // The saved position (preset to the target by a request this covered reader has not consumed yet: the request
           // itself still runs once the reader is focused).
           const saved = useTabs.getState().tabs.find((t) => t.tabId === tabId);
-          await loadAround(token, saved?.currentLineIndex ?? 1, book.total_lines, saved?.lineOffset ?? 0);
+          await loadAround(token, saved?.currentLineIndex ?? firstLine.current, last, saved?.lineOffset ?? 0);
         }
       } catch (e) {
         console.error(e);
@@ -493,7 +535,7 @@ function BookReaderImpl({ tab }: Props) {
         for (let guard = 0; guard < 20; guard++) {
           const w = winRef.current;
           if (!w || w.epoch !== epoch) return;
-          const chunk = nextChunk(w.range, direction, total);
+          const chunk = nextChunk(w.range, direction, total, undefined, firstLine.current);
           if (!chunk) return;
           const rows = await loadRows(chunk.from, chunk.to);
           if (epochRef.current !== epoch || !winRef.current) return;
@@ -738,11 +780,11 @@ function BookReaderImpl({ tab }: Props) {
       atEnd ? (
         // Extra room so even the book's last line can be scrolled up to the reading line (a TOC / Quick Jump target at the
         // very end lands on the reading line like any other).
-        <Text style={[styles.end, { color: palette.textMuted, paddingBottom: endRoom }]}>— סוף הספר —</Text>
+        <Text style={[styles.end, { color: palette.textMuted, paddingBottom: endRoom }]}>{tab.part ? `— סוף ${tab.part} —` : '— סוף הספר —'}</Text>
       ) : (
         <View style={styles.moreRoom} />
       ),
-    [atEnd, endRoom, palette.textMuted],
+    [atEnd, endRoom, palette.textMuted, tab.part],
   );
 
   return (

@@ -12,6 +12,8 @@ export type JumpPlan = { kind: 'scroll'; target: number; index: number; line: nu
 export function planJump(args: {
   line: number;
   total: number | null | undefined;
+  /** First line of a scoped reader (one Tur part), default 1. */
+  first?: number;
   rows: { line_index: number }[] | null | undefined;
   range: { from: number; to: number } | null | undefined;
   recenter?: boolean;
@@ -48,6 +50,7 @@ export interface JumpTab {
   tocPath: string | null;
   lineOffset: number;
   lastUsed?: number;
+  part?: string | null;
 }
 export interface JumpRequestState {
   tabId: string;
@@ -59,7 +62,7 @@ export interface JumpRequestState {
 }
 export function openBookState<T extends JumpTab>(
   state: { tabs: T[]; activeTabId: string | null },
-  book: { bookId: number; bookTitle: string },
+  book: { bookId: number; bookTitle: string; part?: string | null; startLine?: number },
   opts: { line?: number; highlight?: boolean; highlightEnd?: number; terms?: string[]; newTab?: boolean } | undefined,
   ids: { nonce: number; tabId: string; now: number },
   maxTabs?: number,

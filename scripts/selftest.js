@@ -1010,17 +1010,17 @@ async function main() {
         const nodes = await s.all('SELECT id, parent_id, level, title, ref_key, start_line FROM toc_nodes WHERE book_id = ? ORDER BY start_line', [tur.id]);
         assert.ok(!nodes.some((n) => /סעיף/.test(n.title)), 'no seif nodes in the Tur TOC');
         const tree = toc.buildTocTree(nodes);
-        assert.deepStrictEqual(tree.roots.map((n) => n.title), ['אורח חיים', 'יורה דעה', 'חושן משפט']);
+        assert.deepStrictEqual(tree.roots.map((n) => n.title), ['אורח חיים', 'יורה דעה', 'אבן העזר', 'חושן משפט']);
         const saTree = toc.buildTocTree(await s.all('SELECT id, parent_id, level, title, ref_key, start_line FROM toc_nodes WHERE book_id = ? ORDER BY start_line', [sa.id]));
         // What TocDrawer's versesFor does for a selected leaf.
         const units = async (book, node) =>
           us.tocInlineUnits(await toc.fetchInlineVerses(s, book.id, node.start_line, toc.nodeEnd(book === tur ? tree : saTree, node, book.totalLines), refAlign.inlineUnitWord(node.title, book.categoryPath)), book);
         const simanim = nodes.filter((n) => /^סימן /.test(n.title));
-        assert.strictEqual(simanim.length, 10);
-        for (const n of simanim.slice(0, 8)) assert.deepStrictEqual(await units(tur, n), [], `${n.title} @${n.start_line}: no lone סעיף א`);
-        const cm1 = await units(tur, simanim[8]);
-        assert.deepStrictEqual(cm1.map((v) => [v.title, v.line]), [['סעיף א', 28], ['סעיף ב', 29], ['סעיף ג', 30], ['סעיף ד', 31]], 'חו"מ א keeps its four paragraphs');
-        assert.deepStrictEqual((await units(tur, simanim[9])).map((v) => v.title), ['סעיף א', 'סעיף ב']);
+        assert.strictEqual(simanim.length, 12);
+        for (const n of simanim.slice(0, 10)) assert.deepStrictEqual(await units(tur, n), [], `${n.title} @${n.start_line}: no lone סעיף א`);
+        const cm1 = await units(tur, simanim[10]);
+        assert.deepStrictEqual(cm1.map((v) => [v.title, v.line]), [['סעיף א', 36], ['סעיף ב', 37], ['סעיף ג', 38], ['סעיף ד', 39]], 'חו"מ א keeps its four paragraphs');
+        assert.deepStrictEqual((await units(tur, simanim[11])).map((v) => v.title), ['סעיף א', 'סעיף ב']);
         const sa1 = await units(sa, saTree.roots[0]);
         assert.deepStrictEqual(sa1.map((v) => v.title), ['סעיף א', 'סעיף ב'], 'Shulchan Aruch סימן א');
         // A Shulchan Aruch siman of ONE se'if keeps its "סעיף א" row (only the Tur's "(א)" is no se'if).
@@ -1030,8 +1030,8 @@ async function main() {
 
         // 2. Reader: no margin letter on a siman's only paragraph; every other "(א)" keeps it; a window edge never guesses.
         const rows = await s.all('SELECT line_index, is_heading, display_text FROM paragraphs WHERE book_id = ? ORDER BY line_index', [tur.id]);
-        assert.deepStrictEqual([...us.redundantSeifLines(rows, tur, tur.totalLines)], [8, 10, 12, 14, 16, 20, 22, 24]);
-        assert.ok(!us.redundantSeifLines(rows, tur, tur.totalLines).has(28) && !us.redundantSeifLines(rows, tur, tur.totalLines).has(33), 'חו"מ (א) stays');
+        assert.deepStrictEqual([...us.redundantSeifLines(rows, tur, tur.totalLines)], [8, 10, 12, 14, 16, 20, 22, 24, 30, 32]);
+        assert.ok(!us.redundantSeifLines(rows, tur, tur.totalLines).has(36) && !us.redundantSeifLines(rows, tur, tur.totalLines).has(41), 'חו"מ (א) stays');
         assert.deepStrictEqual([...us.redundantSeifLines(rows.filter((r) => r.line_index <= 8), tur, tur.totalLines)], [], 'next row outside the window: keep');
         assert.strictEqual(require('../shared/typography').splitVerseMarker(rows.find((r) => r.line_index === 8).display_text).marker, 'א', 'the row itself is unchanged');
         const saRows = await s.all('SELECT line_index, is_heading, display_text FROM paragraphs WHERE book_id = ? ORDER BY line_index', [sa.id]);
@@ -1049,9 +1049,10 @@ async function main() {
           ['טור אורח חיים סימן ג סעיף א', 11, 'אורח חיים > סימן ג', null],
           ['טור יו"ד ב', 21, 'יורה דעה > סימן ב', null],
           ['טור יורה דעה ב:א', 21, 'יורה דעה > סימן ב', null],
-          ['טור חו"מ א', 27, 'חושן משפט > סימן א', null],
-          ['טור חו"מ א:א', 28, 'חושן משפט > סימן א', 'א'],
-          ['טור חו"מ א ג', 30, 'חושן משפט > סימן א', 'ג'],
+          ['טור חו"מ א', 35, 'חושן משפט > סימן א', null],
+          ['טור אה"ע ב', 31, 'אבן העזר > סימן ב', null],
+          ['טור חו"מ א:א', 36, 'חושן משפט > סימן א', 'א'],
+          ['טור חו"מ א ג', 38, 'חושן משפט > סימן א', 'ג'],
         ]) {
           const r = await jump(q);
           assert.ok(r && r.bookId === tur.id && r.complete, `${q}: ${JSON.stringify(r && { b: r.bookTitle, u: r.unmatched })}`);
@@ -1091,6 +1092,133 @@ async function main() {
       assert.deepStrictEqual(t.map((n) => [n.parentIdx, n.title]), [[null, 'אורח חיים'], [0, 'סימן א'], [1, 'הגה'], [0, 'סימן ב'], [3, 'סעיף א'], [3, 'סעיף ב']]);
       assert.deepStrictEqual(indexer.parseBook('<h1>חלק א</h1>\n' + body, 'x', { categoryPath: 'הלכה/טור' }).toc.length, 6, 'by folder too');
       assert.deepStrictEqual(indexer.parseBook('<h1>שולחן ערוך, אורח חיים</h1>\n' + body, 'x', { categoryPath: 'הלכה/שולחן ערוך' }).toc.length, 7, 'Shulchan Aruch unchanged');
+    });
+    await check('tur parts: the one-book Tur surfaces as its four parts (Library, tabs, reader window, TOC, Quick Jump) and the Library lists a level-1 TOC', async () => {
+      const bp = require('../shared/bookParts');
+      const ltoc = require('../shared/libraryToc');
+      const lcat = require('../shared/libraryCatalog');
+      const rj = require('../shared/readerJump');
+      const tabsJs = require('../shared/tabs');
+      const s = openDb(path.join(tmp, 'tur-sample.db')); // built by the "tur:" check above
+      try {
+        const tur = { id: 18, title: 'טור', categoryPath: 'הלכה/טור', totalLines: (await s.all('SELECT total_lines FROM books WHERE id = 18', []))[0].total_lines };
+        // Which books: the combined Tur only (a part book of a split library is an ordinary book; never a commentary).
+        assert.ok(bp.isCombinedTur('טור', 'הלכה/טור') && bp.isCombinedTur('ארבעה טורים', 'הלכה'));
+        for (const [t, c] of [['טור יורה דעה', 'הלכה/טור'], ['טור, חושן משפט', 'הלכה'], ['בית יוסף', 'הלכה/טור/מפרשים'], ['שולחן ערוך, אורח חיים', 'הלכה/שולחן ערוך']]) assert.ok(!bp.isCombinedTur(t, c), t);
+        assert.deepStrictEqual(['טור אורח חיים', 'טור, יורה דעה', 'אבן העזר', 'ספר חושן משפט', 'חשן משפט', 'טור', 'בית יוסף'].map(bp.partIndexOf), [0, 1, 2, 3, 3, -1, -1]);
+        assert.strictEqual(bp.partBookTitle('טור', 'יורה דעה'), 'טור יורה דעה');
+        assert.strictEqual(bp.partBookTitle('ארבעה טורים', 'אבן העזר'), 'טור אבן העזר');
+        assert.strictEqual(bp.partBookTitle('טור', null), 'טור');
+
+        // 1. Parts = the book's top-level part headings, each to the line before the next one (no rebuild, one query).
+        const parts = await bp.fetchBookParts(s, tur);
+        assert.deepStrictEqual(parts.map((p) => [p.title, p.start, p.end]), [['אורח חיים', 3, 16], ['יורה דעה', 17, 24], ['אבן העזר', 25, 32], ['חושן משפט', 33, tur.totalLines]]);
+        assert.strictEqual(await bp.fetchBookParts(s, tur), await bp.fetchBookParts(s, tur), 'cached per router');
+        assert.deepStrictEqual(bp.knownParts(s, 18), parts);
+        assert.deepStrictEqual(await bp.fetchBookParts(s, { id: 19, title: 'בית יוסף', categoryPath: 'הלכה/טור/מפרשים', totalLines: 9 }), [], 'not the Tur');
+        assert.deepStrictEqual([1, 3, 16, 17, 30, 40].map((l) => bp.partForLine(parts, l).title), ['אורח חיים', 'אורח חיים', 'אורח חיים', 'יורה דעה', 'אבן העזר', 'חושן משפט']);
+        assert.strictEqual(bp.partByTitle(parts, 'טור יורה דעה').start, 17);
+        assert.strictEqual(bp.clampToPart(parts[1], 3), 17);
+        assert.strictEqual(bp.clampToPart(parts[1], 99), 24);
+        assert.deepStrictEqual(bp.partsFromNodes([{ id: 1, parent_id: null, level: 2, title: 'אורח חיים', start_line: 1 }], 9), [], 'one part = no parts');
+
+        // 2. Reader TOC of a part: its simanim directly (no part heading, no empty <h3></h3> wrapper), real ids / lines.
+        const nodes = await s.all('SELECT id, parent_id, level, title, ref_key, start_line FROM toc_nodes WHERE book_id = 18 ORDER BY start_line, level', []);
+        const yd = bp.scopeTocNodes(nodes, parts[1]);
+        assert.deepStrictEqual(yd.map((n) => [n.title, n.start_line, n.parent_id]), [['סימן א', 19, null], ['סימן ב', 21, null], ['סימן ג', 23, null]]);
+        const oc = require('../shared/tocColumns').buildTocTree(bp.scopeTocNodes(nodes, parts[0]));
+        assert.deepStrictEqual(oc.roots.map((n) => n.title), ['הקדמה', 'סימן א', 'סימן ב', 'סימן ג', 'סימן ד', 'סימן ה']);
+        assert.ok(!bp.scopeTocNodes(nodes, parts[3]).some((n) => n.start_line < 33), 'nothing of another part');
+        const drawer = fs.readFileSync(path.join(ROOT, 'src/components/reader/TocDrawer.tsx'), 'utf8');
+        assert.ok(/scopeTocNodes\(list, scope\)/.test(drawer) && /tocKey\(bookId, part\)/.test(drawer), 'TocDrawer scopes the tab\'s part');
+
+        // 3. Reader window: bounded below by the part's first line, above by its last.
+        assert.deepStrictEqual(reader.windowAround(17, 24, 400, 17), { from: 17, to: 24 });
+        assert.deepStrictEqual(reader.windowAround(3, 24, 400, 17), { from: 17, to: 24 }, 'a target before the part is clamped into it');
+        assert.strictEqual(reader.nextChunk({ from: 17, to: 24 }, 'backward', 24, 100, 17), null, 'never above the part');
+        assert.strictEqual(reader.nextChunk({ from: 17, to: 24 }, 'forward', 24, 100, 17), null, 'never below the part');
+        assert.deepStrictEqual(reader.nextChunk({ from: 40, to: 50 }, 'backward', 99, 100, 17), { from: 17, to: 39 });
+        assert.deepStrictEqual(reader.windowAround(5, 30), { from: 1, to: 30 }, 'unscoped books unchanged');
+        assert.strictEqual(rj.planJump({ line: 3, total: 24, first: 17, rows: [], range: null }).target, 17);
+        const br = fs.readFileSync(path.join(ROOT, 'src/components/reader/BookReader.tsx'), 'utf8');
+        assert.ok(/nextChunk\(w\.range, direction, total, undefined, firstLine\.current\)/.test(br) && /setTabPart\(tabId, other\.title\)/.test(br), 'reader scoped + part switch');
+        assert.ok(/key=\{`\$\{activeTab\.tabId\}:\$\{activeTab\.bookId\}:\$\{activeTab\.part \?\? ''\}`\}/.test(fs.readFileSync(path.join(ROOT, 'src/app/reader.tsx'), 'utf8')), 'reader re-mounts per part');
+
+        // 4. Tabs: one tab per part (a part request never re-uses another part's tab); a new part tab starts at the part.
+        const ids = (n) => ({ nonce: n, tabId: 't' + n, now: n });
+        let st = { tabs: [], activeTabId: null };
+        st = rj.openBookState(st, { bookId: 18, bookTitle: 'טור', part: 'יורה דעה', startLine: 17 }, {}, ids(1));
+        assert.deepStrictEqual([st.tabs[0].part, st.tabs[0].currentLineIndex, st.pendingJump.line], ['יורה דעה', 17, 17]);
+        st = rj.openBookState(st, { bookId: 18, bookTitle: 'טור', part: 'חושן משפט', startLine: 33 }, { line: 36 }, ids(2));
+        assert.deepStrictEqual(st.tabs.map((t) => t.part), ['יורה דעה', 'חושן משפט']);
+        st = rj.openBookState(st, { bookId: 18, bookTitle: 'טור', part: 'יורה דעה' }, {}, ids(3));
+        assert.deepStrictEqual([st.tabs.length, st.activeTabId, st.pendingJump], [2, 't1', null], 'the YD tab again, where it was');
+        st = rj.openBookState(st, { bookId: 18, bookTitle: 'טור' }, { line: 21 }, ids(4));
+        assert.strictEqual(st.activeTabId, 't1', 'no part given: any tab of the book');
+        assert.strictEqual(tabsJs.tabLocation('יורה דעה > סימן ב', 3, { title: 'טור', part: 'יורה דעה' }), 'סימן ב', 'the part title is the tab title');
+        assert.strictEqual(tabsJs.tabLocation('יורה דעה > סימן ב', 3, { title: 'טור' }), 'יורה דעה › סימן ב');
+        const tabsStore = fs.readFileSync(path.join(ROOT, 'src/state/tabsStore.ts'), 'utf8');
+        assert.ok(/partForOpen\(bookId, opts\.line, part\)/.test(tabsStore), 'links / search / history / Quick Jump open the part of their line');
+
+        // 5. Library: הלכה › ארבעה טורים lists the four parts (same book id, the Tur's commentaries); the filter finds a part;
+        // the search scope tree keeps ONE book.
+        const categories = await s.all('SELECT id, parent_id, name, path FROM categories', []);
+        const books = await s.all('SELECT id, category_id, title, aliases FROM books', []);
+        const catalog = lcat.buildLibraryCatalog({ categories, books });
+        const find = (list, name) => list.find((n) => n.name === name);
+        const turim = find(find(lcat.homeSections(catalog), 'הלכה').children, 'ארבעה טורים');
+        assert.deepStrictEqual(turim.children.map((n) => [n.title, n.bookId, n.part, n.id]), [
+          ['טור אורח חיים', 18, 'אורח חיים', 'book:18:p0'],
+          ['טור יורה דעה', 18, 'יורה דעה', 'book:18:p1'],
+          ['טור אבן העזר', 18, 'אבן העזר', 'book:18:p2'],
+          ['טור חושן משפט', 18, 'חושן משפט', 'book:18:p3'],
+        ]);
+        assert.ok(turim.children.every((n) => n.bookTitle === 'טור' && n.commentaryCount === 1), 'בית יוסף under every part');
+        assert.strictEqual(lcat.homeSections(catalog), lcat.homeSections(catalog), 'memoized');
+        const scopeTree = find(find(catalog.sections, 'הלכה').children, 'ארבעה טורים');
+        assert.deepStrictEqual(scopeTree.children.map((n) => n.title), ['טור'], 'search scope: one book');
+        const hits = (q) => lcat.filterHome(catalog, q).map((h) => (h.kind === 'node' ? h.node.title : `${h.commentary.title} @ ${h.where}`));
+        assert.deepStrictEqual(hits('טור יו"ד'), ['טור יורה דעה']);
+        assert.strictEqual(hits('בית יוסף').length, 1, 'a commentary of the four parts is listed once');
+        const split = lcat.buildLibraryCatalog({
+          categories: [{ id: 1, parent_id: null, name: 'הלכה', path: 'הלכה' }, { id: 2, parent_id: 1, name: 'טור', path: 'הלכה/טור' }],
+          books: ['טור חושן משפט', 'טור אורח חיים', 'טור יורה דעה', 'טור אבן העזר'].map((title, i) => ({ id: i + 1, category_id: 2, title, aliases: '' })),
+        });
+        const splitTurim = find(find(lcat.homeSections(split), 'הלכה').children, 'ארבעה טורים');
+        assert.deepStrictEqual(splitTurim.children.map((n) => [n.title, n.part]), [['טור אורח חיים', undefined], ['טור יורה דעה', undefined], ['טור אבן העזר', undefined], ['טור חושן משפט', undefined]], 'an already split Tur: four ordinary books, in part order');
+
+        // 6. Library level-1 TOC: presence (>= 2 TOC rows, one batched query, cached), entries per book / part.
+        const all = (await s.all('SELECT id FROM books', [])).map((r) => r.id);
+        let queries = 0;
+        const counted = { all: (sql, p) => (queries++, s.all(sql, p)) };
+        const present = await ltoc.tocPresence(counted, all);
+        assert.strictEqual(queries, 1, 'one statement for the whole column');
+        assert.ok(present.has(18) && present.has(17) && present.has(12));
+        for (const id of all) {
+          const n = (await s.all('SELECT COUNT(*) AS n FROM toc_nodes WHERE book_id = ?', [id]))[0].n;
+          assert.strictEqual(present.has(id), n >= 2, `book ${id}: ${n} TOC rows`);
+        }
+        await ltoc.tocPresence(counted, all);
+        assert.strictEqual(queries, 1, 'known ids are not queried again');
+        assert.strictEqual(ltoc.knownPresence(counted, 18), true);
+        const l1 = (id, part) => ltoc.fetchLevel1(counted, { id, totalLines: 1e6 }, part);
+        assert.deepStrictEqual((await l1(18)).map((e) => e.title), ['אורח חיים', 'יורה דעה', 'אבן העזר', 'חושן משפט'], 'the whole book: its parts');
+        assert.deepStrictEqual((await l1(18, 'יורה דעה')).map((e) => [e.title, e.line]), [['סימן א', 19], ['סימן ב', 21], ['סימן ג', 23]], 'טור יורה דעה: its simanim directly');
+        assert.deepStrictEqual((await l1(18, 'אורח חיים')).map((e) => e.title), ['הקדמה', 'סימן א', 'סימן ב', 'סימן ג', 'סימן ד', 'סימן ה']);
+        const before = queries;
+        await l1(18, 'יורה דעה');
+        assert.strictEqual(queries, before, 'cached');
+        assert.deepStrictEqual((await l1(15)).slice(0, 2).map((e) => e.title), ['דף ב.', 'דף ב:'], 'a tractate: its dapim');
+        // A lone root (the book's own title) is skipped; a single entry / none hides the button.
+        const lone = [{ id: 1, parent_id: null, level: 1, title: 'ספר', start_line: 1 }, { id: 2, parent_id: 1, level: 2, title: 'פרק א', start_line: 2 }, { id: 3, parent_id: 1, level: 2, title: 'פרק ב', start_line: 5 }];
+        assert.deepStrictEqual(bp.level1Nodes(lone).map((e) => e.title), ['פרק א', 'פרק ב']);
+        assert.ok(!ltoc.hasLevel1(bp.level1Nodes(lone.slice(0, 1))) && !ltoc.hasLevel1([]) && ltoc.hasLevel1(bp.level1Nodes(lone)));
+        const cols = fs.readFileSync(path.join(ROOT, 'src/components/LibraryColumns.tsx'), 'utf8');
+        assert.ok(/'כווץ תוכן עניינים' : 'הרחב תוכן עניינים'/.test(cols) && /tree-toc-toggle-\$\{t\.testKey\}/.test(cols) && /tree-toc-item-\$\{t\.testKey\}-\$\{row\.line\}/.test(cols), 'toggle + items');
+        assert.ok(/tree-part-\$\{bookId\}-\$\{n\.partIndex \?\? 0\}/.test(cols), 'part rows have their own testID');
+      } finally {
+        s.close();
+      }
     });
     // Abbreviation-aware Quick Open + location parsing.
     const SIMAN_SHKH = 3 + 5 * 11;
@@ -1606,7 +1734,7 @@ async function auditFixTests() {
     const pick = sheet.slice(sheet.indexOf('const pickEntry'), sheet.indexOf('const segBtn'));
     assert.ok(pick.includes('resolveEntryBook(e, bookIndex.books)') && pick.includes('setMissing(') && /openBook\(\{ bookId, /.test(pick) && !pick.includes('bookId: e.bookId'), pick);
     assert.ok(sheet.includes('testID="history-missing"') && sheet.includes('לא נמצא בספרייה'));
-    assert.ok(src('src/app/reader.tsx').includes('key={`${activeTab.tabId}:${activeTab.bookId}`}'), 'a remapped tab re-mounts its reader');
+    assert.ok(src('src/app/reader.tsx').includes('key={`${activeTab.tabId}:${activeTab.bookId}:${activeTab.part ?? \'\'}`}'), 'a remapped tab re-mounts its reader');
   });
 
   await check('android permissions: app.json blocks SYSTEM_ALERT_WINDOW / VIBRATE / legacy storage; the library download + foreground-service permissions stay', () => {
@@ -2169,7 +2297,7 @@ async function readerJumpTests() {
     assert.ok(/openBook\(\{ bookId: t\.bookId[^\n]*\{ line: t\.line \?\? 1, highlight: true \}/.test(src('src/services/dailyLearningNav.ts')), 'daily study jumps to its line');
     assert.strictEqual((src('src/app/reader.tsx').match(/requestJump\(activeTab\.tabId, line, true\)/g) || []).length, 2, 'TOC (drawer + docked) requests a jump');
     const r = src('src/components/reader/BookReader.tsx');
-    assert.ok(r.includes('createJumpController()') && r.includes('const token = jumps.begin();') && r.includes('planJump({ line, total, rows: w?.rows, range: w?.range'), 'jumpTo: token + plan');
+    assert.ok(r.includes('createJumpController()') && r.includes('const token = jumps.begin();') && r.includes('planJump({ line, total, first: firstLine.current, rows: w?.rows, range: w?.range'), 'jumpTo: token + plan');
     assert.ok(r.includes('if (!jumps.isCurrent(token)) return null;'), 'a superseded window load commits nothing');
     assert.ok(r.includes('if (!jumps.verifying(token)) return;') && r.includes('isLanded(delta)'), 'verification is token-bound and exact');
     assert.ok(r.includes('list.scrollToOffset({ offset: Math.max(0, scrollY + delta), animated: false })'), 'corrections by exact offset (scrollToIndex is clamped short of the footer at the book end)');

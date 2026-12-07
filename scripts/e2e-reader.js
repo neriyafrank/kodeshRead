@@ -1424,32 +1424,42 @@ try {
           return { margin: m ? m.innerText.trim() : null, text: el.innerText.trim() };
         }, line);
       };
-      const savedTur = () => page.evaluate(() => JSON.parse(localStorage.getItem('kodeshread.tabs')).state.tabs.filter((x) => x.bookTitle === 'טור').map((x) => x.currentLineIndex));
-      const landedOn = async (line) => {
-        await page.waitForFunction((l) => JSON.parse(localStorage.getItem('kodeshread.tabs')).state.tabs.some((x) => x.bookTitle === 'טור' && x.currentLineIndex === l), line, { timeout: 8000 }).catch(() => undefined);
-        assert.deepStrictEqual(await savedTur(), [line]);
+      /** The four parts of the one-book Tur are tabs of their own (shared/bookParts.js): the ACTIVE tab must be the part's. */
+      const activeTur = () =>
+        page.evaluate(() => {
+          const st = JSON.parse(localStorage.getItem('kodeshread.tabs')).state;
+          const t = st.tabs.find((x) => x.tabId === st.activeTabId);
+          return t && t.bookTitle === 'טור' ? { part: t.part, line: t.currentLineIndex } : null;
+        });
+      const landedOn = async (line, part) => {
+        await page
+          .waitForFunction(([l, p]) => { const st = JSON.parse(localStorage.getItem('kodeshread.tabs')).state; const t = st.tabs.find((x) => x.tabId === st.activeTabId); return t && t.currentLineIndex === l && t.part === p; }, [line, part], { timeout: 8000 })
+          .catch(() => undefined);
+        assert.deepStrictEqual(await activeTur(), { part, line });
       };
+      const turParts = () => page.evaluate(() => JSON.parse(localStorage.getItem('kodeshread.tabs')).state.tabs.filter((x) => x.bookTitle === 'טור').map((x) => x.part));
 
-      // Quick Jump: "טור או"ח א" and "טור או"ח א:א" are the same place (the siman), no "(א)" on the card.
+      // Quick Jump: "טור או"ח א" and "טור או"ח א:א" are the same place (the siman), no "(א)" on the card; it opens the
+      // `טור אורח חיים` tab (the part of its line).
       const c1 = await jumpTo('טור או"ח א', 'טור');
       assert.ok(/אורח חיים\s+‹\s+סימן א/.test(c1) && !/\(א\)/.test(c1), `card: ${c1}`);
-      await landedOn(7);
+      await landedOn(7, 'אורח חיים');
       const r8 = await rowOf(8);
       assert.strictEqual(r8.margin, null, 'או"ח סימן א: no margin "א" on the siman\'s only paragraph');
       assert.ok(!/^\(א\)/.test(r8.text) && /יהודה בן תימא/.test(r8.text), `text without "(א)": ${r8.text.slice(0, 40)}`);
-      assert.ok((await crumb()).includes('סימן א') && !(await crumb()).includes('סעיף'), `tab subtitle: ${await crumb()}`);
+      assert.ok((await crumb()).includes('טור אורח חיים') && (await crumb()).includes('סימן א') && !(await crumb()).includes('סעיף'), `tab: ${await crumb()}`);
       const c2 = await jumpTo('טור או"ח ב:א', 'טור');
       assert.ok(/סימן ב/.test(c2) && !/\(א\)/.test(c2), `card: ${c2}`);
-      await landedOn(9);
+      await landedOn(9, 'אורח חיים');
       assert.strictEqual((await rowOf(10)).margin, null);
-      // A siman with several paragraphs keeps its letters; "(א)" there is a real first unit.
-      const c3 = await jumpTo('טור חו"מ א:ב', 'טור');
-      assert.ok(/חושן משפט\s+‹\s+סימן א\s+‹\s+\(ב\)/.test(c3), `card: ${c3}`);
-      await landedOn(29);
-      assert.deepStrictEqual([(await rowOf(28)).margin, (await rowOf(29)).margin, (await rowOf(31)).margin], ['א', 'ב', 'ד'], 'חו"מ סימן א: margin letters');
-      step('Tur: Quick Jump "טור או"ח א" = "טור או"ח א:א" (the siman, no "(א)"), no margin "א" on a one-paragraph siman, חו"מ (א)-(ד) kept');
+      assert.deepStrictEqual(await turParts(), ['אורח חיים'], 'the same part: the same tab');
+      // The reader holds ONLY the part: its window ends at the part's last line (no יורה דעה row), with the part's end mark.
+      await page.locator('[data-testid="para-16"]').last().scrollIntoViewIfNeeded();
+      await page.getByText('— סוף אורח חיים —').last().waitFor({ timeout: 8000 });
+      assert.strictEqual(await page.locator('[data-testid="para-17"]').count(), 0, 'no row of יורה דעה in the אורח חיים tab');
+      step('Tur parts: Quick Jump "טור או"ח א" = "טור או"ח א:א" (the siman, no "(א)") in the `טור אורח חיים` tab, which ends at its part; no margin "א" on a one-paragraph siman');
 
-      // TOC: parts -> simanim; a one-paragraph siman has no "סעיף א" column (the tap opens it), חו"מ א lists its paragraphs.
+      // TOC of a part: its own simanim at the top level (no parts, no empty wrapper); a one-paragraph siman has no "סעיף א" column.
       await openToc(0);
       const labels = (col) => page.evaluate((c) => [...[...document.querySelectorAll('[data-testid="toc-drawer"]')].pop().querySelectorAll(`[data-testid="toc-col-${c}"] [data-testid="toc-label"]`)].map((e) => e.innerText.trim()), col);
       const tapLabel = async (col, text) => {
@@ -1457,23 +1467,34 @@ try {
         await page.locator(`[data-testid="toc-col-${col}"] [data-testid="toc-label"]`, { hasText: new RegExp(`^\\s*${text}\\s*$`) }).last().click();
         await page.waitForTimeout(400);
       };
-      assert.deepStrictEqual(await labels(0), ['אורח חיים', 'יורה דעה', 'חושן משפט']);
-      await tapLabel(0, 'אורח חיים');
-      await tapLabel(1, 'סימן א – סימן ה');
-      assert.deepStrictEqual(await labels(2), ['סימן א', 'סימן ב', 'סימן ג', 'סימן ד', 'סימן ה']);
-      await tapLabel(2, 'סימן ג');
+      assert.ok((await tid('toc-drawer').innerText()).includes('טור אורח חיים'), 'drawer title: the part');
+      assert.deepStrictEqual(await labels(0), ['הקדמה', 'סימן א', 'סימן ב', 'סימן ג', 'סימן ד', 'סימן ה']);
+      await tapLabel(0, 'סימן ג');
       await page.waitForFunction(() => !document.querySelector('[data-testid="toc-col-0"]'), null, { timeout: 5000 }).catch(() => undefined);
       assert.strictEqual(await page.locator('[data-testid^="toc-verse-"]').count(), 0, 'no "סעיף א" column');
-      await landedOn(11);
+      await landedOn(11, 'אורח חיים');
       assert.strictEqual((await rowOf(12)).margin, null);
+      step('Tur part TOC: `טור אורח חיים` lists הקדמה, סימן א-ה directly; סימן ג opens the text (no lone "סעיף א")');
+
+      // Another part: its own tab, its own TOC. A siman with several paragraphs keeps its letters.
+      const c3 = await jumpTo('טור חו"מ א:ב', 'טור');
+      assert.ok(/חושן משפט\s+‹\s+סימן א\s+‹\s+\(ב\)/.test(c3), `card: ${c3}`);
+      await landedOn(37, 'חושן משפט');
+      assert.deepStrictEqual([(await rowOf(36)).margin, (await rowOf(37)).margin, (await rowOf(39)).margin], ['א', 'ב', 'ד'], 'חו"מ סימן א: margin letters');
+      assert.deepStrictEqual(await turParts(), ['אורח חיים', 'חושן משפט']);
+      assert.ok((await crumb()).includes('טור חושן משפט'), `tab: ${await crumb()}`);
       await openToc(0);
-      await tapLabel(0, 'חושן משפט');
-      await tapLabel(1, 'סימן א – סימן ב');
-      await tapLabel(2, 'סימן א');
+      assert.deepStrictEqual(await labels(0), ['סימן א', 'סימן ב']);
+      await tapLabel(0, 'סימן א');
       const verses = await page.evaluate(() => [...document.querySelectorAll('[data-testid^="toc-verse-"]')].filter((e) => e.getBoundingClientRect().height > 0).map((e) => e.innerText.trim()));
       assert.deepStrictEqual(verses, ['סעיף א', 'סעיף ב', 'סעיף ג', 'סעיף ד'], 'חו"מ סימן א keeps its units');
       await tid('toc-close').click();
-      step('Tur TOC: אורח חיים › סימן ג opens the text directly (no lone "סעיף א"), חו"מ סימן א lists סעיף א-ד');
+      for (const [q, line, part] of [['טור יו"ד ב', 21, 'יורה דעה'], ['טור אה"ע א', 29, 'אבן העזר']]) {
+        await jumpTo(q, 'טור');
+        await landedOn(line, part);
+      }
+      assert.deepStrictEqual(await turParts(), ['אורח חיים', 'חושן משפט', 'יורה דעה', 'אבן העזר']);
+      step('Tur parts: `טור חושן משפט` tab (TOC סימן א-ב, סעיף א-ד kept), טור יו"ד ב / טור אה"ע א open their parts');
 
       // The Shulchan Aruch keeps "סעיף א" everywhere.
       const c4 = await jumpTo('שוע אוח א א', 'שולחן ערוך');

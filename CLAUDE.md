@@ -590,6 +590,26 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > `raw_library/sample/הלכה/טור/טור.txt` (id 18; `order.json` keeps שולחן ערוך 17 first) + `מפרשים/בית יוסף.txt` (19). Self-tested
 > (`tur:`), `e2e:reader` (Quick Jump, margin, TOC, SA regression), `e2e:commentary` (drawer title).
 
+> **Tur parts as books + Library level-1 TOC (no schema change, no rebuild):** `shared/bookParts.js`: the one-book Tur
+> (`isCombinedTur`: `isUndividedSimanBook` without a part in the title) is surfaced as `טור אורח חיים` / `טור יורה דעה` / `טור אבן העזר` /
+> `טור חושן משפט`. Parts = its top-level part headings (`partsFromNodes`, each to the line before the next; `fetchBookParts` = one query per
+> library generation, `knownParts` sync). `libraryCatalog.homeSections` (memoized) expands the Tur leaf into 4 part leaves (same `bookId`,
+> `part` / `partIndex` / `bookTitle`, id `book:<id>:p<i>`, the Tur's commentaries); `catalog.sections` (search ScopeSheet) keeps one book;
+> a library whose Tur is already split keeps four ordinary books (placed by `partIndexOf`, `CATALOG_VERSION` 3). Tabs: `ReaderTab.part`
+> (`bookTitle` stays `טור`; shown as `partBookTitle`), `openBookState` matches tabs by part, `tabsStore.openBook` picks the part of the
+> target line (`src/services/bookParts.ts` `partForOpen`, filled in `LibraryContext.publish`; a new part tab without a target starts at the
+> part, `startLine`), so search / links / history / Quick Jump / bookmarks open the right part with REAL book ids + lines. Reader: keyed by
+> part; window bounded to `[part.start, part.end]` (`windowAround` / `nextChunk` `firstLine`, `planJump` `first`), a jump outside the part
+> moves the tab there (`setTabPart`, the re-mounted reader consumes the request), end mark `— סוף <part> —`. `TocDrawer` `part`:
+> `scopeTocNodes` (descendants only, part heading + empty `<h3></h3>` wrapper dropped), cache key `<id>:<part>`, title `טור <part>`,
+> topics grouped by the part title. `tabs.tabLocation(..., { part })` drops the part crumb. Library level-1 TOC (`shared/libraryToc.js`):
+> `tocPresence` (>= 2 TOC rows; one batched `LIMIT 1 OFFSET 1` probe per database for the rows a column shows, cached per router),
+> `fetchLevel1` (`bookParts.level1Nodes`: empty wrappers / a lone root skipped; per part; LRU 200 per router), `hasLevel1` (>= 2 entries).
+> `LibraryColumns`: `tree-toc-toggle-<id>` / `-<id>-p<i>` (`▾` / `▴`, `הרחב תוכן עניינים` / `כווץ תוכן עניינים`, `aria-expanded`, beside
+> the title's press target; installed books only, hidden while picking), entries = extra virtualized rows `tree-toc-item-<key>-<line>`
+> (indented, tap = `onOpenBook(id, title, { part, line })`), part rows `tree-part-<id>-<i>` (pill `tree-comm-<id>-p<i>`). Sample: the Tur
+> excerpt now has all four parts (או"ח 3-16, יו"ד 17-24, אה"ע 25-32, חו"מ 33-42). Self-tested (`tur parts:`), `e2e:library`, `e2e:reader`.
+
 > **Rambam (Mishneh Torah) navigation (no schema change, no rebuild):** audited against all 88 real Otzaria (Sivan22) Mishneh
 > Torah files (`<h2>פרק N</h2>`, byline `רמב"ם`, one `(א)` line per halacha; the הקדמה / מניין המצוות texts are separate books)
 > + 5 real commentaries: indexing, `ref_links` (1,652 / 1,652 units exact) and the TOC were correct; chapters resolve by `ref_key`

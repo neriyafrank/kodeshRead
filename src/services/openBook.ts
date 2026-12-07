@@ -15,6 +15,8 @@ export interface OpenBookOptions {
   highlight?: boolean;
   /** Stay where you are (no navigation to the reader): the caller shows the book itself. */
   noNavigate?: boolean;
+  /** One part of the one-book Tur ("יורה דעה"): the tab reads only that part (shared/bookParts.js). */
+  part?: string | null;
 }
 
 /** `open(bookId, title, opts)` -> true when the book was opened. A failed download tells the user why. */
@@ -47,7 +49,7 @@ export function useOpenBook() {
           return false;
         }
       }
-      openInTab({ bookId, bookTitle: title }, { line: o.line, highlight: o.highlight });
+      openInTab({ bookId, bookTitle: title, part: o.part }, { line: o.line, highlight: o.highlight });
       if (!o.noNavigate) nav.open('/reader');
       return true;
     },

@@ -70,25 +70,28 @@ const CHUNK_SIZE = 200;
 const MAX_WINDOW = 800;
 
 /** Line range [from, to] of ~WINDOW_SIZE lines around `target`, clamped to the book. */
-function windowAround(target, totalLines, size) {
+function windowAround(target, totalLines, size, firstLine) {
   const n = size || WINDOW_SIZE;
-  const total = Math.max(1, totalLines | 0);
-  const t = Math.min(Math.max(1, target | 0), total);
-  let from = Math.max(1, t - Math.floor(n * 0.35));
+  // `firstLine`: the lower bound of a scoped reader (one part of the one-book Tur, shared/bookParts.js), default 1.
+  const first = Math.max(1, firstLine | 0 || 1);
+  const total = Math.max(first, totalLines | 0);
+  const t = Math.min(Math.max(first, target | 0), total);
+  let from = Math.max(first, t - Math.floor(n * 0.35));
   let to = Math.min(total, from + n - 1);
-  from = Math.max(1, Math.min(from, to - n + 1));
+  from = Math.max(first, Math.min(from, to - n + 1));
   return { from, to };
 }
 
 /** Next range to fetch when scrolling `direction` ('forward' | 'backward'), or null at the book edge. */
-function nextChunk(range, direction, totalLines, chunk) {
+function nextChunk(range, direction, totalLines, chunk, firstLine) {
   const c = chunk || CHUNK_SIZE;
+  const first = Math.max(1, firstLine | 0 || 1);
   if (direction === 'forward') {
     if (range.to >= totalLines) return null;
     return { from: range.to + 1, to: Math.min(totalLines, range.to + c) };
   }
-  if (range.from <= 1) return null;
-  return { from: Math.max(1, range.from - c), to: range.from - 1 };
+  if (range.from <= first) return null;
+  return { from: Math.max(first, range.from - c), to: range.from - 1 };
 }
 
 /**

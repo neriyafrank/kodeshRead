@@ -20,6 +20,11 @@ export interface CatalogNode {
   role?: BookRole;
   /** Parallel family of a standalone parallel work ('turim' | 'shas' | 'parasha'), else null. */
   parallelFamily?: ParallelFamily | null;
+  /** One part of the one-book Tur (homeSections, shared/bookParts.js): the part title ("יורה דעה"); `title` = "טור יורה דעה". */
+  part?: string;
+  partIndex?: number;
+  /** The real book title of a part leaf ("טור"). */
+  bookTitle?: string;
 }
 
 export type BookRole = 'base' | 'parallel' | 'commentary' | 'targum';

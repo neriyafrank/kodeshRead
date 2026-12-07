@@ -33,6 +33,7 @@ const commentaryRank = require('./commentaryRank');
 const bookRoles = require('./bookRoles');
 const parallelWorks = require('./parallelWorks');
 const tosefta = require('./toseftaEditions');
+const bookParts = require('./bookParts');
 
 const USER_ID_BASE = 1000000000;
 const USER_ROOT_KEY = aliasKey('הספרים שלי');
@@ -242,7 +243,11 @@ function placeBook(b, member) {
       if (dirs[2] && T(dirs[2]) === T('הקדמה')) return { levels: top('halacha', rl, lv('הקדמה', EARLY)), order: 0 };
       return { levels: top('halacha', rl, lv(MORE_SECTION, LATE)), order: 0 };
     }
-    if (sub === T('טור')) return { levels: top('halacha', lv('ארבעה טורים', 1)), order: 0 };
+    if (sub === T('טור')) {
+      // A Tur split into four books ("טור, אורח חיים" ...) sorts by part; the one-book Tur shows its parts (homeSections).
+      const part = bookParts.partIndexOf(b.title);
+      return { levels: top('halacha', lv('ארבעה טורים', 1)), order: part >= 0 ? part : 0 };
+    }
     if (sub === T('שולחן ערוך')) {
       const part = ak.replace(/^שולחנ ערוכ /, '').trim();
       const i = SA_INDEX.get(part);
@@ -326,7 +331,7 @@ function splitBooks(data) {
  * Bumped whenever the catalog's DERIVED output could change for the same books (pairing, roles, placement,
  * ranking rules): a cached snapshot (shared/catalogCache.js) of another version is ignored and rebuilt.
  */
-const CATALOG_VERSION = 2;
+const CATALOG_VERSION = 3;
 
 /** Everything cheap that follows from the classified books (no sorting, no pairing). */
 function derive(state) {
@@ -715,8 +720,53 @@ function treeBookIds(nodes) {
  * "מפרשים כלליים" (commentaries that name no single base book). A base book's own commentaries open from its row.
  */
 function homeSections(catalog) {
+  if (!catalog) return [];
+  const hit = homeMemo.get(catalog);
+  if (hit) return hit;
   const general = (catalog.commentarySections || []).filter((n) => n.kind === 'section' && n.name === GENERAL_COMMENTARIES);
-  return general.length ? catalog.sections.concat(general) : catalog.sections;
+  const out = withBookParts(general.length ? catalog.sections.concat(general) : catalog.sections);
+  homeMemo.set(catalog, out);
+  return out;
+}
+const homeMemo = new WeakMap();
+
+/**
+ * The one-book Tur becomes its four parts (shared/bookParts.js): `טור אורח חיים` ... `טור חושן משפט`, each a book leaf of the
+ * same book id with `part` (the part title) / `partIndex`, its own node id (`book:<id>:p<i>`) and the Tur's commentaries.
+ * Sections above count the parts as books. Other trees (the search scope picker) keep the one book.
+ */
+function withBookParts(nodes) {
+  const partLeaves = (n) =>
+    bookParts.PART_TITLES.map((part, i) => ({
+      ...n,
+      id: `${n.id}:p${i}`,
+      name: bookParts.partBookTitle(n.title, part),
+      title: bookParts.partBookTitle(n.title, part),
+      bookTitle: n.title,
+      part,
+      partIndex: i,
+      order: n.order + i / 10,
+    }));
+  /** The same array when nothing below changed (unchanged sections keep their identity). */
+  const rec = (list) => {
+    let any = false;
+    const out = [];
+    for (const n of list) {
+      if (n.kind === 'section') {
+        const kids = rec(n.children || []);
+        if (kids === n.children) out.push(n);
+        else {
+          any = true;
+          out.push({ ...n, children: kids, count: kids.reduce((a, c) => a + c.count, 0) });
+        }
+      } else if (n.kind === 'book' && !n.part && bookParts.isCombinedTur(n.title, n.categoryPath)) {
+        any = true;
+        out.push(...partLeaves(n));
+      } else out.push(n);
+    }
+    return any ? out : list;
+  };
+  return rec(nodes);
 }
 
 /**
@@ -735,10 +785,12 @@ function filterHome(catalog, query) {
     }
   };
   walk(filterTree(homeSections(catalog), query), []);
+  const seenBase = new Set();
   const bases = (list, where) => {
     for (const n of list) {
       if (n.kind === 'section') bases(n.children || [], where.concat(n.name));
-      else if (n.kind === 'book' && n.bookId != null && n.commentaryCount) {
+      else if (n.kind === 'book' && n.bookId != null && n.commentaryCount && !seenBase.has(n.bookId)) {
+        seenBase.add(n.bookId);
         let at = null;
         for (const c of catalog.commentariesOf(n.bookId)) {
           if (!match(c.title, c.categoryPath) && !match(c.name, c.categoryPath)) continue;
@@ -748,7 +800,7 @@ function filterHome(catalog, query) {
       }
     }
   };
-  bases(catalog.sections, []);
+  bases(homeSections(catalog), []);
   return out;
 }
 

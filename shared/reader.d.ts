@@ -29,8 +29,8 @@ export function needsRtlMark(text: string): boolean;
 export function collapseDuplicateLeadingMarker(text: string): string;
 export function prepareDisplayText(html: string, opts?: { showNikkud?: boolean; showNiqqud?: boolean; showCantillation?: boolean }): string;
 export function stripCantillation(text: string): string;
-export function windowAround(target: number, totalLines: number, size?: number): LineRange;
-export function nextChunk(range: LineRange, direction: 'forward' | 'backward', totalLines: number, chunk?: number): LineRange | null;
+export function windowAround(target: number, totalLines: number, size?: number, firstLine?: number): LineRange;
+export function nextChunk(range: LineRange, direction: 'forward' | 'backward', totalLines: number, chunk?: number, firstLine?: number): LineRange | null;
 export function mergeChunk<T extends { line_index: number }>(
   rows: T[],
   range: LineRange,

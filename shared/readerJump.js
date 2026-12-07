@@ -61,8 +61,9 @@ function rowIndexAtOrAfter(rows, line) {
  * How to reach `line`: `{ kind: 'scroll', target, index, line }` (inside the loaded window, `line` = the row it lands
  * on) or `{ kind: 'load', target }` (re-centre the window on `target`).
  */
-function planJump({ line, total, rows, range, recenter = false, listReady = true, roomBelow = JUMP_ROOM_BELOW, roomAbove = JUMP_ROOM_ABOVE }) {
-  const target = clampLine(line, total);
+function planJump({ line, total, first = 1, rows, range, recenter = false, listReady = true, roomBelow = JUMP_ROOM_BELOW, roomAbove = JUMP_ROOM_ABOVE }) {
+  // `first`: a scoped reader's first line (one part of the one-book Tur); targets are clamped into [first, total].
+  const target = Math.max(first, clampLine(line, total));
   const load = { kind: 'load', target };
   if (recenter || !listReady || !Array.isArray(rows) || !rows.length || !range) return load;
   if (target < range.from || target > range.to) return load;
@@ -70,7 +71,7 @@ function planJump({ line, total, rows, range, recenter = false, listReady = true
   if (index < 0) return load;
   const atBookEnd = Number.isFinite(total) && range.to >= total;
   if (rows.length - 1 - index < roomBelow && !atBookEnd) return load;
-  if (index < roomAbove && range.from > 1) return load;
+  if (index < roomAbove && range.from > first) return load;
   return { kind: 'scroll', target, index, line: rows[index].line_index };
 }
 
@@ -163,7 +164,10 @@ function openBookState(state, book, opts, ids, maxTabs) {
   const tabs = state.tabs || [];
   const explicit = o.line != null;
   const line = Math.max(1, Math.floor(Number(o.line) || 1));
-  const existing = o.newTab ? undefined : tabs.find((t) => t.bookId === book.bookId);
+  // The Tur's parts (shared/bookParts.js) are tabs of their own; `book.part` undefined = any tab of the book.
+  const wantPart = book.part === undefined ? undefined : book.part || null;
+  const samePart = (t) => wantPart === undefined || (t.part || null) === wantPart;
+  const existing = o.newTab ? undefined : tabs.find((t) => t.bookId === book.bookId && samePart(t));
   const tabId = existing ? existing.tabId : ids.tabId;
   const now = ids.now;
   let next;
@@ -171,7 +175,11 @@ function openBookState(state, book, opts, ids, maxTabs) {
     // An explicit target presets the saved line (the reader re-confirms the exact row + heading once it lands).
     next = tabs.map((t) => (t.tabId === tabId ? { ...t, lastUsed: now, ...(explicit ? { currentLineIndex: line, lineOffset: 0 } : null) } : t));
   } else {
-    next = [...tabs, { tabId, bookId: book.bookId, bookTitle: book.bookTitle, currentLineIndex: line, tocPath: null, lineOffset: 0, lastUsed: now }];
+    // A new tab of one Tur part opened without a target starts at the part (`book.startLine`).
+    const startAt = explicit || !(book.startLine > 0) ? line : Math.floor(book.startLine);
+    const tab = { tabId, bookId: book.bookId, bookTitle: book.bookTitle, currentLineIndex: startAt, tocPath: null, lineOffset: 0, lastUsed: now };
+    if (wantPart) tab.part = wantPart;
+    next = [...tabs, tab];
     if (maxTabs && next.length > maxTabs) {
       // Drop the least recently used inactive tab.
       const candidates = next.filter((t) => t.tabId !== state.activeTabId && t.tabId !== tabId);
@@ -185,7 +193,7 @@ function openBookState(state, book, opts, ids, maxTabs) {
     ? null
     : {
         tabId,
-        line,
+        line: !existing && !explicit && book.startLine > 0 ? Math.floor(book.startLine) : line,
         highlight: !!o.highlight,
         highlightEnd: o.highlightEnd,
         terms: o.terms && o.terms.length ? o.terms : undefined,

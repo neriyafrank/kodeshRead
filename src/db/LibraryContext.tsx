@@ -12,6 +12,7 @@ import { createRouter, EXTENDED_ID_BASE, USER_ID_BASE, USER_ROOT_NAME, type Libr
 import { openTimings, perfLog, runAfterRender } from '../lib/perf';
 import { safeSleep } from '../lib/safeSleep';
 import { setHistoryBooks } from '../state/historyStore';
+import { setPartsLibrary } from '../services/bookParts';
 import { useReaderReturns } from '../state/readerReturnStore';
 import { useSearch } from '../state/searchStore';
 import { useTabs, type ReaderTab } from '../state/tabsStore';
@@ -267,6 +268,8 @@ export function LibraryProvider({ fallback, children }: ProviderProps) {
     pruneStaleReferences(lib.bookIndex);
     // Reading history keeps book ids of the library it was recorded in: re-point them (title + folder) at this one.
     setHistoryBooks(lib.bookIndex.books);
+    // The one-book Tur's parts (`טור יורה דעה` tabs): known before the first jump into it.
+    setPartsLibrary(lib.adapter, lib.bookIndex.books);
     // Return steps hold ids of the previous library: a new one starts without them.
     useReaderReturns.getState().clear();
     setState({ status: 'ready', library: lib });

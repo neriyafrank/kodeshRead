@@ -13,6 +13,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View, type LayoutChangeEvent, type ScrollViewInstance } from 'react-native';
 
 import { tabSubtitle } from '../../../shared/tabs';
+import { partBookTitle } from '../../../shared/bookParts';
 import { alignRight, nativeDir, setWebDir } from '../../lib/direction';
 import { useTabs, type ReaderTab } from '../../state/tabsStore';
 import { radius, spacing, useThemedStyles, type Palette } from '../../theme';
@@ -69,7 +70,7 @@ export function TabStrip({ onOpenSwitcher }: Props) {
           .reverse()
           .map((t) => {
             const active = t.tabId === activeTabId;
-            const section = tabSubtitle(t.tocPath, { title: t.bookTitle });
+            const section = tabSubtitle(t.tocPath, { title: t.bookTitle, part: t.part });
             return (
               <View
                 key={t.tabId}
@@ -88,7 +89,7 @@ export function TabStrip({ onOpenSwitcher }: Props) {
                   testID={`tab-${t.bookId}`}
                 >
                   <Text style={[s.tabTitle, active && s.tabTitleActive]} numberOfLines={1}>
-                    {t.bookTitle}
+                    {partBookTitle(t.bookTitle, t.part)}
                   </Text>
                   {section ? (
                     <Text style={[s.tabSection, active && s.tabSectionActive]} numberOfLines={1}>
@@ -137,7 +138,7 @@ function TabMenu({ tab, onClose }: { tab: ReaderTab | null; onClose: () => void 
   return (
     <BottomSheet visible={!!tab} onClose={onClose} testID="tab-menu">
       <Text style={s.menuTitle} numberOfLines={1}>
-        {tab?.bookTitle}
+        {tab ? partBookTitle(tab.bookTitle, tab.part) : null}
       </Text>
       {actions.map((a) => (
         <Pressable

@@ -22,6 +22,7 @@ import { TocDrawer } from '../components/reader/TocDrawer';
 import { useBookVocalization } from '../db/useBookVocalization';
 import { VocalizationToggles } from '../components/reader/VocalizationToggles';
 import { peekReturn } from '../../shared/readerReturn';
+import { partBookTitle } from '../../shared/bookParts';
 import { returnToPreviousSource, useReaderReturns } from '../state/readerReturnStore';
 import { selectActiveTab, useTabs } from '../state/tabsStore';
 import { radius, spacing, useThemedStyles, type Palette } from '../theme';
@@ -61,7 +62,7 @@ export default function ReaderWorkspace() {
 
   return (
     <View style={s.screen}>
-      <Stack.Screen options={{ headerShown: false, title: activeTab?.bookTitle ?? 'קורא' }} />
+      <Stack.Screen options={{ headerShown: false, title: activeTab ? partBookTitle(activeTab.bookTitle, activeTab.part) : 'קורא' }} />
       <View style={[s.toolbar, { paddingTop: insets.top + 2 }]}>
         <Pressable onPress={goLibrary} hitSlop={8} style={s.iconBtn} accessibilityRole="button" accessibilityLabel="דף הבית" testID="reader-home">
           <HomeIcon size={19} />
@@ -131,13 +132,14 @@ export default function ReaderWorkspace() {
               visible={tocOpen}
               bookId={activeTab.bookId}
               bookTitle={activeTab.bookTitle}
+              part={activeTab.part}
               currentLine={activeTab.currentLineIndex}
               onClose={() => setTocOpen(false)}
               onSelect={(line) => requestJump(activeTab.tabId, line, true)}
             />
           ) : null}
           <View style={s.flex}>
-            <BookReader key={`${activeTab.tabId}:${activeTab.bookId}`} tab={activeTab} />
+            <BookReader key={`${activeTab.tabId}:${activeTab.bookId}:${activeTab.part ?? ''}`} tab={activeTab} />
           </View>
         </View>
       ) : (
@@ -154,6 +156,7 @@ export default function ReaderWorkspace() {
           visible={tocOpen}
           bookId={activeTab.bookId}
           bookTitle={activeTab.bookTitle}
+          part={activeTab.part}
           currentLine={activeTab.currentLineIndex}
           onClose={() => setTocOpen(false)}
           onSelect={(line) => {

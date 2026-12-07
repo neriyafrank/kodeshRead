@@ -37,6 +37,7 @@ import { normalizeHebrew } from '../../../shared/hebrew';
 import { groupTocTree } from '../../../shared/halachaTopics';
 import { inlineUnitWord } from '../../../shared/refAlign';
 import { tocInlineUnits } from '../../../shared/undividedSiman';
+import { partBookTitle, partByTitle, partsFromNodes, scopeTocNodes } from '../../../shared/bookParts';
 import {
   buildTocTree,
   fetchInlineVerses,
@@ -81,6 +82,8 @@ interface Props {
   visible: boolean;
   bookId: number;
   bookTitle: string;
+  /** One part of the one-book Tur (the tab's part, shared/bookParts.js): only that part's TOC, its lines as the range. */
+  part?: string | null;
   currentLine: number;
   onClose: () => void;
   onSelect: (line: number) => void;
@@ -88,8 +91,8 @@ interface Props {
   docked?: boolean;
 }
 
-type TocData = { bookId: number; tree: TocTree<TocNode>; grouped: TocTree<TocNode> | null; total: number };
-const tocKey = (bookId: number) => String(bookId);
+type TocData = { bookId: number; part: string | null; tree: TocTree<TocNode>; grouped: TocTree<TocNode> | null; total: number };
+const tocKey = (bookId: number, part?: string | null) => (part ? `${bookId}:${part}` : String(bookId));
 
 const ROW_H = 44;
 /** Narrowest drawer / panel: keeps the title, filter box and close button usable. */
@@ -132,7 +135,8 @@ export function TocDrawer({ visible, docked, onClose, ...rest }: Props) {
 
 type PanelProps = Omit<Props, 'visible'> & { cap: number; onFitWidth: (w: number) => void };
 
-function TocPanel({ bookId, bookTitle, currentLine, onClose, onSelect, cap, onFitWidth, docked }: PanelProps) {
+function TocPanel({ bookId, bookTitle, part: tabPart, currentLine, onClose, onSelect, cap, onFitWidth, docked }: PanelProps) {
+  const part = tabPart || null;
   const s = useThemedStyles(createStyles);
   const { adapter, bookIndex } = useLibrary();
   const chumash = useChumashBook(bookId, bookTitle);
@@ -147,37 +151,41 @@ function TocPanel({ bookId, bookTitle, currentLine, onClose, onSelect, cap, onFi
   };
   // Cached per library generation (src/services/readerCaches.ts): re-opening the drawer renders the tree at once.
   const [loaded, setLoaded] = useState<TocData | null>(null);
-  const data = (tocCache.peek(adapter, tocKey(bookId)) as TocData | undefined) ?? loaded;
+  const data = (tocCache.peek(adapter, tocKey(bookId, part)) as TocData | undefined) ?? loaded;
 
   useEffect(() => {
-    if (tocCache.peek(adapter, tocKey(bookId))) return;
+    if (tocCache.peek(adapter, tocKey(bookId, part))) return;
     let alive = true;
     const known = bookIndex.books.get(bookId);
     tocCache
-      .get(adapter, tocKey(bookId), async (): Promise<TocData> => {
+      .get(adapter, tocKey(bookId, part), async (): Promise<TocData> => {
         const a = adapter.forBook(bookId);
         const [list, b] = await Promise.all([
           a.all<TocNode>('SELECT id, parent_id, level, title, ref_key, start_line FROM toc_nodes WHERE book_id = ? ORDER BY start_line, level', [bookId]),
           // The line count is in the in-memory book index; the query is only a fallback.
           known ? Promise.resolve([{ total_lines: known.totalLines }]) : a.all<{ total_lines: number }>('SELECT total_lines FROM books WHERE id = ?', [bookId]),
         ]);
-        const tree = buildTocTree(list);
+        let total = b[0]?.total_lines ?? 0;
+        // A Tur part: its own rows only (the part heading / empty wrapper gone), its last line as the end.
+        const scope = part ? partByTitle(partsFromNodes(list, total), part) : null;
+        if (scope) total = scope.end;
+        const tree = buildTocTree(scope ? scopeTocNodes(list, scope) : list);
         // Shulchan Aruch / Tur with topic data: a second, grouped view (הלכות topics -> simanim); null = plain TOC only.
-        const grouped = groupTocTree(tree, { title: bookTitle, categoryPath: known?.categoryPath });
-        return { bookId, tree, grouped: grouped !== tree ? grouped : null, total: b[0]?.total_lines ?? 0 };
+        const grouped = groupTocTree(tree, { title: scope ? partBookTitle(bookTitle, scope.title) : bookTitle, categoryPath: known?.categoryPath });
+        return { bookId, part, tree, grouped: grouped !== tree ? grouped : null, total };
       })
       .then(
         (next) => alive && setLoaded(next as TocData),
         // A failed read shows the empty state instead of an endless spinner (and is retried on the next open).
-        () => alive && setLoaded({ bookId, tree: buildTocTree<TocNode>([]), grouped: null, total: 0 }),
+        () => alive && setLoaded({ bookId, part, tree: buildTocTree<TocNode>([]), grouped: null, total: 0 }),
       );
     return () => {
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bookId, adapter]);
+  }, [bookId, part, adapter]);
 
-  const ready = data?.bookId === bookId ? data : null;
+  const ready = data?.bookId === bookId && data.part === part ? data : null;
   // One segmented switch for both kinds of book: Chumash (פרקים | פרשות) and Shulchan Aruch / Tur with topic data (סימנים | קבצי הלכות).
   const topicsMode = !!ready?.grouped && halachaMode === 'topics';
   const modeOptions: { options: readonly (readonly [string, string])[]; active: string; set: (m: string) => void } | null = chumash
@@ -191,7 +199,7 @@ function TocPanel({ bookId, bookTitle, currentLine, onClose, onSelect, cap, onFi
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={s.kicker}>תוכן עניינים</Text>
           <Text style={s.title} numberOfLines={1}>
-            {bookTitle}
+            {partBookTitle(bookTitle, part)}
           </Text>
         </View>
         <Pressable onPress={onClose} hitSlop={10} accessibilityLabel="סגור תוכן עניינים" style={s.close} testID="toc-close">
@@ -229,7 +237,7 @@ function TocPanel({ bookId, bookTitle, currentLine, onClose, onSelect, cap, onFi
         <Text style={s.empty} testID="toc-empty">אין תוכן עניינים לספר זה</Text>
       ) : (
         <TocColumnsView
-          key={`${bookId}-${topicsMode ? 'topics' : 'flat'}`}
+          key={`${bookId}-${part ?? ''}-${topicsMode ? 'topics' : 'flat'}`}
           bookId={bookId}
           tree={topicsMode && ready.grouped ? ready.grouped : ready.tree}
           total={ready.total}
