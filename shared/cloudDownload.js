@@ -94,6 +94,8 @@ function describeFailure(code, i) {
     case 'checksum':
       return `${file} פגום (SHA-256 לא תואם) גם אחרי ${i.attempts || 1} הורדות.`;
     case 'size':
+      if (i.file === 'database') return `מסד הנתונים שחולץ אינו בגודל הצפוי (${fmtInt(i.bytes)} במקום ${fmtInt(i.expected)} בתים): הנתונים שהורדו נפגמו בדרך. ״המשך הורדה״ יוריד את החבילה בחלקים שכל אחד מהם נבדק.`;
+      if (i.serverBytes == null) return `גודל ${file} שונה מהצפוי (${fmtInt(i.bytes)} במקום ${fmtInt(i.expected)} בתים). נסו שוב.`;
       return `גודל ${file} בשרת שונה מהצפוי (${fmtInt(i.serverBytes)} במקום ${fmtInt(i.expected)} בתים). ייתכן שהספרייה בענן עודכנה — רעננו את המסך ונסו שוב.`;
     case 'range':
       return `השרת אינו מאפשר להמשיך את הורדת ${file} מאותה נקודה (Range)${i.reason ? `: ${i.reason}` : ''}.`;

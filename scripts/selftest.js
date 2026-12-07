@@ -2474,6 +2474,30 @@ async function streamingDownloadTests() {
     bad({ expectedBytes: 1.5 }, /non-negative/);
   });
 
+  await check('streaming: a stream that failed on its DATA falls back to the verified parts pipeline (never streamed again)', () => {
+    // The device report: the extended DB decoded 1 byte past its exact size (8,251,523,073 / 8,251,523,072), i.e. bytes
+    // damaged in transit tripped the decoder before part-02's SHA-256 was known.
+    const overrun = sd.streamErrorFrom({ ok: false, code: 'size', source: 'database', bytes: 8251523073, expected: 8251523072, host: 'release-assets.githubusercontent.com', message: 'the extracted database is larger than expected' });
+    assert.ok(sd.isStreamIntegrityError(overrun));
+    assert.ok(/נפגמו בדרך/.test(overrun.message) && !/\?/.test(overrun.message) && /8,251,523,073/.test(overrun.message), overrun.message);
+    assert.ok(/^CLOUD_DOWNLOAD_SIZE · database · 8,251,523,073 \/ 8,251,523,072 bytes/.test(overrun.diagnostic), overrun.diagnostic);
+    assert.ok(sd.isStreamIntegrityError(sd.streamErrorFrom({ ok: false, code: 'format', message: 'the archive is corrupt: CRC-32 mismatch' })));
+    assert.ok(sd.isStreamIntegrityError(sd.streamErrorFrom({ ok: false, code: 'checksum', source: 'extended_library.db.zip.part-02' })));
+    // Not data damage: the server's part size (a republished release), network, http, disk, cancel.
+    for (const r of [{ code: 'size', source: 'extended_library.db.zip.part-02', serverBytes: 5 }, { code: 'network' }, { code: 'http', httpStatus: 404 }, { code: 'disk' }, { code: 'range' }]) {
+      assert.ok(!sd.isStreamIntegrityError(sd.streamErrorFrom({ ok: false, ...r })), r.code);
+    }
+    assert.ok(!sd.isStreamIntegrityError(null) && !sd.isStreamIntegrityError(new Error('x')));
+    assert.strictEqual(sd.chooseCloudStrategy({ platform: 'android', streaming: true, resumableBytes: 0, streamFailed: true }), 'resumable');
+    assert.strictEqual(sd.chooseCloudStrategy({ platform: 'android', streaming: true, resumableBytes: 0, streamFailed: false }), 'streaming');
+    const cloud = fs.readFileSync(path.join(ROOT, 'src/services/cloudLibrary.ts'), 'utf8');
+    const body = cloud.slice(cloud.indexOf('async function downloadPackageTo('), cloud.indexOf('const partOf ='));
+    assert.ok(/streamFailed: streaming && \(await streamFailedOf\(io\)\)\.includes\(pkg\.fullZipSha256\)/.test(body), 'the strategy reads the recorded failure');
+    assert.ok(/isStreamIntegrityError\(e\)/.test(body) && /streamFailed: \[\.\.\.new Set/.test(body) && /hasRoomForParts\(pkg\)/.test(body), 'the failure is recorded and the package falls through to the parts pipeline');
+    assert.ok(body.indexOf('isStreamIntegrityError(e)') < body.indexOf('stageCloudLibrary('), 'the fallback runs in the same flow');
+    assert.ok(/streamFailed \}\);/.test(cloud) || /deltaFailed: failed, streamFailed/.test(cloud), 'kept across the flows of this release');
+  });
+
   await check('streaming: fallback choice (Android module -> streaming; resumable bytes, iOS, web, Expo Go -> the existing pipeline)', () => {
     assert.strictEqual(sd.chooseCloudStrategy({ platform: 'android', streaming: true, resumableBytes: 0 }), 'streaming');
     assert.strictEqual(sd.chooseCloudStrategy({ platform: 'android', streaming: true, resumableBytes: 1 }), 'resumable', 'a paused parts download of this release is finished, not thrown away');
