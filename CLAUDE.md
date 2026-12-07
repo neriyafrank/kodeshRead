@@ -605,9 +605,12 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > topics grouped by the part title. `tabs.tabLocation(..., { part })` drops the part crumb. Library level-1 TOC (`shared/libraryToc.js`):
 > `tocPresence` (>= 2 TOC rows; one batched `LIMIT 1 OFFSET 1` probe per database for the rows a column shows, cached per router),
 > `fetchLevel1` (`bookParts.level1Nodes`: empty wrappers / a lone root skipped; per part; LRU 200 per router), `hasLevel1` (>= 2 entries).
-> `LibraryColumns`: `tree-toc-toggle-<id>` / `-<id>-p<i>` (`▾` / `▴`, `הרחב תוכן עניינים` / `כווץ תוכן עניינים`, `aria-expanded`, beside
-> the title's press target; installed books only, hidden while picking), entries = extra virtualized rows `tree-toc-item-<key>-<line>`
-> (indented, tap = `onOpenBook(id, title, { part, line })`), part rows `tree-part-<id>-<i>` (pill `tree-comm-<id>-p<i>`). Sample: the Tur
+> `LibraryColumns`: a `תוכן` pill (a11y `תוכן עניינים`) `tree-toc-toggle-<id>` / `-<id>-p<i>` = the `מפרשים (N)` pill's look and behaviour, beside it
+> under the title (`הרחב תוכן עניינים` / `כווץ תוכן עניינים`, `aria-expanded`; book rows and commentary rows, installed books only, hidden
+> while picking): it opens the entries in the NEXT column (path id `toc:<id>` / `toc:<id>-p<i>`, persisted like any column, title
+> `תוכן עניינים: <book>`, `tree-open-base-<id>` first, then `tree-toc-item-<key>-<line>` = `onOpenBook(id, title, { part, line })`); a second
+> tap closes it, `מפרשים` replaces it; from a filter result = the tree at that book with its TOC open. Part rows `tree-part-<id>-<i>` (pill
+> `tree-comm-<id>-p<i>`). Sample: the Tur
 > excerpt now has all four parts (או"ח 3-16, יו"ד 17-24, אה"ע 25-32, חו"מ 33-42). Self-tested (`tur parts:`), `e2e:library`, `e2e:reader`.
 
 > **Rambam (Mishneh Torah) navigation (no schema change, no rebuild):** audited against all 88 real Otzaria (Sivan22) Mishneh

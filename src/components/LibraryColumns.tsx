@@ -10,6 +10,10 @@
  * רמב"ן, ...) under a "פתח את X" row. A live filter (abbreviation aware: שו"ע או"ח, ב"ק, רש"י) flattens the tree into a
  * result list of books, then commentaries (libraryCatalog.filterHome).
  *
+ * Beside `מפרשים (N)` a book with a table of contents (a commentary row too) has a `תוכן עניינים` pill that works the same
+ * way: the first level of its TOC (shared/libraryToc.js, loaded on first open, cached per library generation) opens in the
+ * next column; an entry opens the reader at its line. The one-book Tur shows as its four parts (shared/bookParts.js).
+ *
  * Tapping a section highlights it and opens its contents in the next column to its LEFT; tapping a
  * section in an earlier column replaces everything to its left. Columns scroll vertically on their
  * own (FlatList); the strip scrolls horizontally, laid out LTR with the columns in reverse order
@@ -43,7 +47,7 @@ type Row =
   | { kind: 'book'; key: string; node: CatalogNode }
   | { kind: 'commentary'; key: string; bookId: number; title: string; name: string; tier: string; leaf: boolean }
   | { kind: 'open-base'; key: string; bookId: number; title: string; bookTitle?: string; part?: string }
-  /** One level-1 TOC entry of an expanded book (shown right under it). */
+  /** One level-1 TOC entry of a book (its `תוכן עניינים` column). */
   | { kind: 'toc'; key: string; target: TocTarget; title: string; line: number }
   | { kind: 'toc-status'; key: string; target: TocTarget; state: 'loading' | 'error' };
 
@@ -59,7 +63,12 @@ interface TocTarget {
   testKey: string;
 }
 
-type TocData = Level1Entry[] | 'loading' | 'error';
+type TocData = Level1Entry[] | 'error';
+
+/** Path id of a book's `תוכן עניינים` column (next to the `מפרשים` one: `book:<id>`). */
+const TOC_PREFIX = 'toc:';
+const tocPathId = (t: TocTarget) => TOC_PREFIX + t.testKey;
+const rowTitle = (r: Row) => (r.kind === 'book' ? (r.node.title ?? r.node.name) : r.kind === 'commentary' ? r.title : '');
 
 function tocTargetOf(row: Row): TocTarget | null {
   if (row.kind === 'book') {
@@ -84,6 +93,8 @@ interface Column {
   parent: string | null;
   title: string;
   rows: Row[];
+  /** A book's level-1 TOC column: its rows come from the lazily loaded entries. */
+  toc?: TocTarget;
 }
 
 const rowOf = (n: CatalogNode): Row => (n.kind === 'section' ? { kind: 'section', key: n.id, node: n } : n.kind === 'commentary' ? leafRow(n) : { kind: 'book', key: n.id, node: n });
@@ -133,9 +144,22 @@ function buildColumns(catalog: LibraryCatalog, saved: string[]): { columns: Colu
   const tree = homeSections(catalog);
   const columns: Column[] = [{ depth: 0, parent: null, title: 'ספרייה', rows: tree.map(rowOf) }];
   const path: string[] = [];
-  let nodes = tree;
+  let nodes: CatalogNode[] | null = tree;
   for (const id of saved) {
-    const node = nodes.find((n) => n.id === id);
+    // A book's `תוכן עניינים` pill (a book of the last column, a commentary included): its TOC column, the deepest one.
+    if (id.startsWith(TOC_PREFIX)) {
+      const row = columns[columns.length - 1].rows.find((r) => {
+        const t = tocTargetOf(r);
+        return !!t && tocPathId(t) === id;
+      });
+      const t = row ? tocTargetOf(row) : null;
+      if (!row || !t) break;
+      path.push(id);
+      const rows: Row[] = [{ kind: 'open-base', key: 'open-' + id, bookId: t.bookId, title: rowTitle(row), bookTitle: t.bookTitle, part: t.part }];
+      columns.push({ depth: path.length, parent: id, title: `תוכן עניינים: ${rowTitle(row)}`, rows, toc: t });
+      break;
+    }
+    const node: CatalogNode | undefined = nodes ? nodes.find((n) => n.id === id) : undefined;
     if (!node) break;
     if (node.kind === 'section' && node.children) {
       path.push(id);
@@ -146,7 +170,7 @@ function buildColumns(catalog: LibraryCatalog, saved: string[]): { columns: Colu
       const rows: Row[] = [{ kind: 'open-base', key: 'open-' + node.id, bookId: node.bookId, title: node.title ?? node.name, bookTitle: node.bookTitle, part: node.part }];
       for (const c of catalog.commentariesOf(node.bookId)) rows.push(commRow(c, 'c' + c.bookId));
       columns.push({ depth: path.length, parent: id, title: `מפרשים על ${node.title ?? node.name}`, rows });
-      break;
+      nodes = null; // only a commentary's `תוכן עניינים` can follow
     } else break;
   }
   return { columns, path };
@@ -178,21 +202,18 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
   const [filter, setFilter] = useState('');
   const [width, setWidth] = useState(0);
   const scrollRef = useRef<ScrollViewInstance>(null);
-  // Level-1 TOC: expanded rows (row keys), loaded entries (per book / part, this library generation), presence probes.
+  // Level-1 TOC entries (per book / part), tagged with the library generation they belong to.
   const router = lib.adapter;
-  // Tagged with the library generation it belongs to: a new generation starts collapsed with nothing loaded.
-  const [tocState, setTocState] = useState<{ owner: unknown; expanded: ReadonlySet<string>; data: ReadonlyMap<string, TocData> }>(() => ({
-    owner: router,
-    expanded: new Set(),
-    data: new Map(),
-  }));
-  const live = tocState.owner === router;
-  const expanded = useMemo(() => (live ? tocState.expanded : new Set<string>()), [live, tocState.expanded]);
-  const tocData = useMemo(() => (live ? tocState.data : new Map<string, TocData>()), [live, tocState.data]);
-  const setExpanded = useCallback((next: ReadonlySet<string>) => setTocState((st) => ({ owner: router, expanded: next, data: st.owner === router ? st.data : new Map() })), [router]);
+  const [tocState, setTocState] = useState<{ owner: unknown; data: ReadonlyMap<string, TocData> }>(() => ({ owner: router, data: new Map() }));
+  const tocData = useMemo(() => (tocState.owner === router ? tocState.data : new Map<string, TocData>()), [tocState, router]);
   const setEntry = useCallback(
-    (key: string, value: TocData) =>
-      setTocState((st) => (st.owner === router ? { ...st, data: new Map(st.data).set(key, value) } : st)),
+    (key: string, value: TocData | null) =>
+      setTocState((st) => {
+        const data = new Map(st.owner === router ? st.data : []);
+        if (value) data.set(key, value);
+        else data.delete(key);
+        return { owner: router, data };
+      }),
     [router],
   );
   const [presenceVersion, bumpPresence] = useReducer((x: number) => x + 1, 0);
@@ -239,54 +260,38 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
     };
   }, [probeIds, router]);
 
-  /** The expand button shows for an installed book with a TOC worth listing (not a lone root / a single entry). */
+  /** The `תוכן עניינים` pill shows for an installed book with a TOC worth listing (not a lone root / a single entry). */
   const canExpand = (t: TocTarget | null): t is TocTarget => {
     if (!t || picking || !lib.bookIndex.books.has(t.bookId) || !knownPresence(router, t.bookId)) return false;
     const d = tocData.get(t.key);
     return !Array.isArray(d) || hasLevel1(d);
   };
 
-  const toggleToc = useCallback(
-    (rowKey: string, t: TocTarget) => {
-      if (expanded.has(rowKey)) {
-        const next = new Set(expanded);
-        next.delete(rowKey);
-        return setExpanded(next);
-      }
-      setExpanded(new Set(expanded).add(rowKey));
-      const have = tocData.get(t.key);
-      if (Array.isArray(have) || have === 'loading') return;
-      const book = lib.bookIndex.books.get(t.bookId);
-      setEntry(t.key, 'loading');
-      fetchLevel1(router, { id: t.bookId, totalLines: book?.totalLines ?? 0 }, t.part)
-        .then((entries) => setEntry(t.key, entries))
-        .catch((e) => {
-          console.warn('level-1 toc failed', e);
-          setEntry(t.key, 'error');
-        });
-    },
-    [expanded, tocData, lib.bookIndex, router, setExpanded, setEntry],
-  );
+  // The open TOC column loads its book's entries once (cached per library generation in shared/libraryToc.js).
+  const tocTarget = columns[columns.length - 1]?.toc ?? null;
+  const tocLoaded = tocTarget ? tocData.has(tocTarget.key) : true;
+  useEffect(() => {
+    if (!tocTarget || tocLoaded) return;
+    let alive = true;
+    fetchLevel1(router, { id: tocTarget.bookId, totalLines: lib.bookIndex.books.get(tocTarget.bookId)?.totalLines ?? 0 }, tocTarget.part)
+      .then((entries) => alive && setEntry(tocTarget.key, entries))
+      .catch((e) => {
+        console.warn('level-1 toc failed', e);
+        if (alive) setEntry(tocTarget.key, 'error');
+      });
+    return () => {
+      alive = false;
+    };
+  }, [tocTarget, tocLoaded, router, lib.bookIndex, setEntry]);
 
-  /** A column's rows with the entries of its expanded books inserted right under them. */
-  const withToc = useCallback(
-    (rows: Row[]): Row[] => {
-      if (!expanded.size) return rows;
-      const out: Row[] = [];
-      for (const r of rows) {
-        out.push(r);
-        if (!expanded.has(r.key)) continue;
-        const t = tocTargetOf(r);
-        if (!t) continue;
-        const d = tocData.get(t.key);
-        if (Array.isArray(d)) {
-          if (hasLevel1(d)) for (const e of d) out.push({ kind: 'toc', key: `${r.key}~${e.id}`, target: t, title: e.title, line: e.line });
-        } else out.push({ kind: 'toc-status', key: `${r.key}~status`, target: t, state: d === 'error' ? 'error' : 'loading' });
-      }
-      return out;
-    },
-    [expanded, tocData],
-  );
+  /** A column's rows (a TOC column: its loaded entries, or a loading / error row). */
+  const rowsOf = (col: Column): Row[] => {
+    const t = col.toc;
+    if (!t) return col.rows;
+    const d = tocData.get(t.key);
+    if (Array.isArray(d)) return hasLevel1(d) ? [...col.rows, ...d.map((e): Row => ({ kind: 'toc', key: `t${e.id}`, target: t, title: e.title, line: e.line }))] : col.rows;
+    return [...col.rows, { kind: 'toc-status', key: 'status', target: t, state: d === 'error' ? 'error' : 'loading' }];
+  };
 
   const select = useCallback(
     (depth: number, id: string) => {
@@ -308,7 +313,7 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
 
   const nameOf = (id: string) => {
     const col = columns.find((c) => c.parent === id);
-    return col ? col.title.replace(/^מפרשים על /, '') : id;
+    return col ? col.title.replace(/^(?:מפרשים על |תוכן עניינים: )/, '') : id;
   };
 
   /** Right-hand marker of a book: busy spinner, failure, or the cloud mark + size of a book that is not installed yet. */
@@ -334,22 +339,39 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
     );
   };
 
-  /** `▾` / `▴` next to a book: its level-1 TOC under the row. Never inside the title's press target. */
-  const tocToggle = (row: Row) => {
+  /**
+   * `תוכן עניינים` pill beside `מפרשים (N)`, and working like it: the book's level-1 TOC opens in the next column (tap again =
+   * closed); from a filter result, the tree at that book with its TOC open. Never inside the title's press target.
+   */
+  const isTocOpen = (row: Row, depth: number) => {
     const t = tocTargetOf(row);
-    if (!canExpand(t)) return null;
-    const open = expanded.has(row.key);
+    return !!t && path[depth] === tocPathId(t);
+  };
+  const tocPill = (row: Row, depth: number, where?: string) => {
+    const t = tocTargetOf(row);
+    if (!canExpand(t) || (where != null && row.kind !== 'book')) return null;
+    const id = tocPathId(t);
+    const open = where == null && isTocOpen(row, depth);
     return (
       <Pressable
-        onPress={() => toggleToc(row.key, t)}
-        hitSlop={8}
-        style={({ pressed }) => [s.tocToggle, open && s.tocToggleOn, pressed && s.pressed]}
+        onPress={() => {
+          if (tocData.get(t.key) === 'error') setEntry(t.key, null); // retry
+          if (where != null && row.kind === 'book') {
+            setFilter('');
+            setPath([...(paths.get(row.node.id) ?? [row.node.id]).slice(0, -1), id]);
+          } else select(depth, id);
+        }}
+        hitSlop={6}
+        style={({ pressed }) => [s.commPill, open && s.commPillOn, pressed && s.pressed]}
         accessibilityRole="button"
-        accessibilityLabel={open ? 'כווץ תוכן עניינים' : 'הרחב תוכן עניינים'}
         aria-expanded={open}
+        accessibilityLabel={open ? 'כווץ תוכן עניינים' : 'הרחב תוכן עניינים'}
         testID={`tree-toc-toggle-${t.testKey}`}
       >
-        <Text style={[s.tocToggleText, open && s.tocToggleTextOn]}>{open ? '▴' : '▾'}</Text>
+        {/* "תוכן": both pills fit side by side in a phone's 2-column width (the accessibility label says it in full). */}
+        <Text style={[s.commPillText, open && s.commPillTextOn]} numberOfLines={1}>
+          תוכן
+        </Text>
       </Pressable>
     );
   };
@@ -360,19 +382,20 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
       return (
         <Pressable
           onPress={() => onOpenBook(t.bookId, t.bookTitle, { part: t.part, line: row.line })}
-          style={({ pressed }) => [s.tocItem, pressed && s.pressed]}
+          style={({ pressed }) => [s.row, pressed && s.pressed]}
           accessibilityRole="link"
           testID={`tree-toc-item-${t.testKey}-${row.line}`}
         >
           <Text style={s.tocItemText} numberOfLines={2}>
             {row.title}
           </Text>
+          <Text style={s.chevron}>{LEFT_CHEVRON}</Text>
         </Pressable>
       );
     }
     if (row.kind === 'toc-status') {
       return (
-        <View style={s.tocItem} testID={`tree-toc-status-${row.target.testKey}`}>
+        <View style={s.row} testID={`tree-toc-status-${row.target.testKey}`}>
           {row.state === 'loading' ? <ActivityIndicator size="small" color={colors.accent} /> : <Text style={s.where}>לא ניתן לטעון את תוכן העניינים</Text>}
         </View>
       );
@@ -405,10 +428,12 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
       const bookId = n.bookId ?? 0;
       const cc = n.commentaryCount ?? 0;
       const active = where == null && path[depth] === n.id;
-      // Title on the full row width; the `מפרשים (N)` pill of a book with commentaries sits on its own line below it.
+      const toc = tocPill(row, depth, where);
+      const tocOpen = where == null && isTocOpen(row, depth);
+      // Title on the full row width; the `מפרשים (N)` and `תוכן עניינים` pills sit side by side on their own line below it.
       return (
-        <View style={[s.bookRow, active && s.rowActive]}>
-          {active ? <View style={s.activeBar} /> : null}
+        <View style={[s.bookRow, (active || tocOpen) && s.rowActive]}>
+          {active || tocOpen ? <View style={s.activeBar} /> : null}
           <View style={s.bookLine}>
             {check([bookId], n.part ? `pick-part-${bookId}-${n.partIndex ?? 0}` : `pick-book-${bookId}`)}
             <Pressable
@@ -431,8 +456,9 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
               </View>
               {marker(bookId)}
             </Pressable>
-            {tocToggle(row)}
           </View>
+          {cc > 0 || toc ? (
+            <View style={s.pills}>
           {cc > 0 ? (
             // The book's commentaries, together, in the next column (from a filter result: the tree at that book).
             <Pressable
@@ -454,6 +480,9 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
               </Text>
             </Pressable>
           ) : null}
+              {toc}
+            </View>
+          ) : null}
         </View>
       );
     }
@@ -472,8 +501,12 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
         </Pressable>
       );
     }
+    const toc = tocPill(row, depth, where);
+    const tocOpen = where == null && isTocOpen(row, depth);
     return (
-      <View style={s.row}>
+      <View style={[s.bookRow, tocOpen && s.rowActive]}>
+        {tocOpen ? <View style={s.activeBar} /> : null}
+        <View style={s.bookLine}>
       <Pressable
         onPress={() => (picking ? toggle([row.bookId]) : onOpenBook(row.bookId, row.title))}
         style={({ pressed }) => [s.rowMain, pressed && s.pressed]}
@@ -504,7 +537,8 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
           </Text>
         ) : null}
       </Pressable>
-      {tocToggle(row)}
+        </View>
+        {toc ? <View style={s.pills}>{toc}</View> : null}
       </View>
     );
   };
@@ -515,13 +549,18 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
         {col.title}
       </Text>
       <FlatList
-        data={withToc(col.rows)}
+        data={rowsOf(col)}
         extraData={presenceVersion}
         keyExtractor={(r) => r.key}
         initialNumToRender={24}
         windowSize={7}
         keyboardShouldPersistTaps="handled"
         ListEmptyComponent={<Text style={s.emptyCol}>אין ספרים בתיקייה זו</Text>}
+        ListFooterComponent={
+          col.toc && Array.isArray(tocData.get(col.toc.key)) && !hasLevel1(tocData.get(col.toc.key) as Level1Entry[]) ? (
+            <Text style={s.emptyCol}>אין תוכן עניינים לספר זה</Text>
+          ) : undefined
+        }
         renderItem={({ item }) => renderRow(item, col.depth)}
       />
     </View>
@@ -539,13 +578,6 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
     );
     if (r.failed.length) notify('חלק מהספרים לא ירדו', `${r.failed.length} ספרים נכשלו: ${r.failed[0].message}`);
   };
-
-  const resultRows = useMemo(() => {
-    if (!results || !expanded.size) return results;
-    const out: { row: Row; where?: string }[] = [];
-    for (const r of results) for (const x of withToc([r.row])) out.push(x === r.row ? r : { row: x });
-    return out;
-  }, [results, expanded, withToc]);
 
   const libraryEmpty = !!catalog && !catalog.sections.length && !catalog.commentarySections.length;
 
@@ -612,7 +644,7 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
           )
         ) : results ? (
           <FlatList
-            data={resultRows ?? []}
+            data={results}
             extraData={presenceVersion}
             keyExtractor={(r) => r.row.key}
             keyboardShouldPersistTaps="handled"
@@ -621,7 +653,7 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
                 לא נמצאו ספרים
               </Text>
             }
-            renderItem={({ item }) => renderRow(item.row, 0, item.row.kind === 'toc' || item.row.kind === 'toc-status' ? undefined : item.where || 'ספרייה')}
+            renderItem={({ item }) => renderRow(item.row, 0, item.where || 'ספרייה')}
             testID="library-results"
           />
         ) : colWidth ? (
@@ -685,13 +717,12 @@ const createStyles = (c: Palette) =>
     bookRow: { minHeight: 48, paddingStart: spacing.md, paddingEnd: spacing.sm, paddingVertical: 6, gap: 4, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.border },
     bookLine: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
     // Under the title, at the row's RTL start (the column is RTL on every platform: setWebDir / nativeDir), past the book icon.
+    pills: { flexDirection: 'row', flexWrap: 'wrap', alignSelf: 'flex-start', gap: 6, marginStart: 24 },
     commPill: {
-      alignSelf: 'flex-start',
-      marginStart: 26,
       borderRadius: 999,
       borderWidth: 1,
       borderColor: c.accent,
-      paddingHorizontal: 10,
+      paddingHorizontal: 8,
       paddingVertical: 2,
       minHeight: 26,
       justifyContent: 'center',
@@ -699,22 +730,7 @@ const createStyles = (c: Palette) =>
     commPillOn: { backgroundColor: c.accent },
     commPillText: { fontSize: 12, fontWeight: '700', color: c.accent, ...alignRight },
     commPillTextOn: { color: c.surface },
-    tocToggle: { minWidth: 36, minHeight: 36, alignItems: 'center', justifyContent: 'center', borderRadius: radius.md },
-    tocToggleOn: { backgroundColor: c.surfaceMuted },
-    tocToggleText: { fontSize: 16, color: c.textMuted },
-    tocToggleTextOn: { color: c.accent },
-    // Indented under the book row's title (past its icon), one tap = the reader at the entry's line. The inset is the same
-    // on both sides: `start` is the right edge on Android (forceRTL) but the left one in the LTR web document.
-    tocItem: {
-      minHeight: 40,
-      justifyContent: 'center',
-      paddingHorizontal: spacing.md * 2 + 22,
-      paddingVertical: 4,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: c.border,
-      backgroundColor: c.surface,
-    },
-    tocItemText: { fontSize: 14, color: c.text, ...alignRight },
+    tocItemText: { flex: 1, fontSize: 15, color: c.text, ...alignRight },
     activeBar: { position: 'absolute', start: 0, top: 0, bottom: 0, width: 3, backgroundColor: c.accent },
     pressed: { opacity: 0.7 },
     catName: { flex: 1, fontSize: 16, fontWeight: '600', color: c.text, ...alignRight },
