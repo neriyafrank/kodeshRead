@@ -271,8 +271,7 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > (section 18), `e2e:search` / `e2e:reader`.
 
 > **Canonical library catalog & multi-select scope:** `shared/libraryCatalog.js` (pure JS, no schema change) is the
-> single tree behind the Library screen (`LibraryColumns.tsx`: `ספרי בסיס` | `מפרשים לפי ספר`, live filter, inline
-> `מפרשים (N)` pill) and the search Scope Picker (`ScopeSheet.tsx`, multi-select). `is_commentary` is derived: a book
+> single tree behind the Library screen (`LibraryColumns.tsx`, see "One Home tree" below) and the search Scope Picker (`ScopeSheet.tsx`, multi-select). `is_commentary` is derived: a book
 > paired by `shared/pairing.js` (same pairing as the `ref_links` phase) with a base book is a commentary and is grouped
 > under its root base book in `shared/commentaryRank.js` order (תרגומים / ראשונים / אחרונים together); corpus-wide or
 > unpaired commentary-folder books go to "מפרשים כלליים". Base books use the traditional order (תנ"ך, משנה + תוספתא,
@@ -469,6 +468,21 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > refreshes the book index; onboarding screen 3 says so when books were already downloaded (`subtitleSome`). Self-tested (`on-demand: download
 > by corpus`, incl. the partition of `otzaria_index_only.txt`), `e2e:library` (no duplicate rows, הלכה parent, status, בבלי download, remove,
 > onboarding shortcut).
+
+> **One Home tree & nothing-to-download state (no schema change):** the Home library has NO `ספרי בסיס` | `מפרשים לפי ספר` switch
+> (`useLibraryUi.catalogMode` is gone, store v2 drops it; `catalogPath` keeps the same section ids). `libraryCatalog.homeSections` = the base
+> sections + `מפרשים כלליים`; a book row opens the book on tap, and a book with commentaries has a `מפרשים (N)` pill on its own line under the
+> title (`tree-comm-<id>`, `aria-expanded`) that opens the next column: `tree-open-base-<id>` + every commentary in rank order
+> (`tree-commentary-<id>`). `libraryCatalog.filterHome` = the live filter: matching books (tree order), then the commentaries of every base book
+> whose title or commentator name matches (`רש"י` -> each רש"י under its base book); a result's pill leaves the filter for the tree at that book.
+> Every book on the device = `bookPack.allBooksInstalled(index, installed)` -> `BookAvailability.allInstalled` (index loaded, every index book in
+> any database). Then: Home hides the toolbar (`pick-toggle` / `download-all` / `open-corpus-download`, PickBar; a running selection closes);
+> `CloudLibraryCard` shows `cloud-all-installed` (`✓ כל הספרים במכשיר`, + the version line when current) instead of the core / full / expand /
+> `הורד שוב` buttons (also for a full package at the cloud version); updates (`cloud-download-update-*`) and `בדוק עדכונים` stay;
+> `DownloadedBooksCard` drops `downloaded-all`; `CorpusDownloadCard` becomes `מאגרים במכשיר` (no levels, no download, level `all`: tick to
+> remove) and disappears when no book was downloaded one by one. Self-tested (`home tree` in the catalog checks, `allBooksInstalled` in
+> `on-demand: download-all strategy`, UI source guards), `e2e:library` (pill -> commentaries, filter, everything downloaded -> no buttons ->
+> remove -> buttons back).
 
 > **APK on GitHub Actions:** `.github/workflows/build-android-apk.yml` (workflow_dispatch, `publish_release` input) builds the
 > arm64 APK on `ubuntu-latest` without EAS (`db:ensure` -> `expo prebuild` -> `assembleRelease` -> `keren-zavit-<short-sha>.apk`,

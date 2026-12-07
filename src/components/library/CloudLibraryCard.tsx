@@ -20,8 +20,18 @@ import { formatBytes, packageOf, planPackages, type CloudManifest } from '../../
 import { useLibrary } from '../../db/LibraryContext';
 import { isWeb } from '../../db/library';
 import { alignRight, isolateLtr } from '../../lib/direction';
-import { countPartsOnDisk, defaultCloudManifestUrl, deltaPlanBytes, fetchCloudManifest, isPreviewCloudDownload, pendingCloudDownload, storageVerdict, type PendingCloudDownload } from '../../services/cloudLibrary';
+import {
+  countPartsOnDisk,
+  defaultCloudManifestUrl,
+  deltaPlanBytes,
+  fetchCloudManifest,
+  isPreviewCloudDownload,
+  pendingCloudDownload,
+  storageVerdict,
+  type PendingCloudDownload,
+} from '../../services/cloudLibrary';
 import { loadBookIndex } from '../../services/bookLibrary';
+import { useBookAvailability } from '../../services/bookAvailability';
 import { useLibraryActions } from '../../services/libraryActions';
 import { useLibraryJobs } from '../../state/libraryJobs';
 import { useLibrarySettings } from '../../state/libraryStore';
@@ -110,6 +120,11 @@ export function CloudLibraryCard({ cloud }: { cloud: CloudManifestState }) {
   const manifest = state.status === 'ready' ? state.manifest : null;
   const installed = libraryState({ coreInfo: lib.core?.info ?? null, extendedInfo: lib.extended?.info ?? null, recorded });
   const action = manifest ? libraryAction({ state: installed, manifest }) : null;
+  const allBooks = useBookAvailability().allInstalled;
+  // Every book is already on the device (the full package, or every book downloaded one by one): no download buttons,
+  // only updates (a newer cloud build) and "בדוק עדכונים".
+  const everything = allBooks || (installed.stage === 'full' && action?.mode === 'current');
+  const offers = !!action && (action.mode === 'update' || !everything);
   const canDownload = !busy && (!isWeb || isPreviewCloudDownload());
 
   const start = (plan: Plan) => {
@@ -131,7 +146,6 @@ export function CloudLibraryCard({ cloud }: { cloud: CloudManifestState }) {
     confirmAnyway('לבטל את ההורדה?', 'כל מה שירד עד עכשיו יימחק.', 'בטל הורדה', () => {
       void actions.discardCloudDownload().then(() => setPending(null));
     });
-
 
   /** "בדוק עדכונים": the cloud manifest (packages) and, with on-demand books, the book index (their updates). */
   const checkAll = () => {
@@ -171,11 +185,13 @@ export function CloudLibraryCard({ cloud }: { cloud: CloudManifestState }) {
           ) : null}
         </View>
         <Text style={s.body}>
-          {installed.stage === 'none'
-            ? lib.onDemand
-              ? 'כל ספר בספרייה יורד בלחיצה. כדי ללמוד בלי אינטרנט אפשר להוריד מראש חבילה מוכנה (ספריית יסוד קטנה או את כל הספרייה), או לבחור מאגרים בכרטיס שלמטה.'
-              : 'הורידו ספרייה מוכנה: אפשר להתחיל בספריית יסוד קטנה ולהרחיב בכל שלב.'
-            : 'ההורדה ניתנת להפסקה והמשך: חלקים שכבר ירדו לא יורדים שוב.'}
+          {everything
+            ? 'כל ספרי הספרייה נמצאים במכשיר וזמינים בלי חיבור לאינטרנט. ״בדוק עדכונים״ בודק אם יצאה גרסה חדשה.'
+            : installed.stage === 'none'
+              ? lib.onDemand
+                ? 'כל ספר בספרייה יורד בלחיצה. כדי ללמוד בלי אינטרנט אפשר להוריד מראש חבילה מוכנה (ספריית יסוד קטנה או את כל הספרייה), או לבחור מאגרים בכרטיס שלמטה.'
+                : 'הורידו ספרייה מוכנה: אפשר להתחיל בספריית יסוד קטנה ולהרחיב בכל שלב.'
+              : 'ההורדה ניתנת להפסקה והמשך: חלקים שכבר ירדו לא יורדים שוב.'}
         </Text>
         {checking ? <ActivityIndicator color={c.accent} testID="cloud-loading" /> : null}
         {state.status === 'error' ? (
@@ -189,16 +205,24 @@ export function CloudLibraryCard({ cloud }: { cloud: CloudManifestState }) {
           </View>
         ) : null}
 
-        {pending && !busy ? <PendingDownload pending={pending} newer={!!manifest && manifest.version !== pending.manifest.version} onResume={resume} onDiscard={discard} disabled={!canDownload} /> : null}
+        {pending && !busy ? (
+          <PendingDownload pending={pending} newer={!!manifest && manifest.version !== pending.manifest.version} onResume={resume} onDiscard={discard} disabled={!canDownload} />
+        ) : null}
 
-        {action?.mode === 'current' ? <Text style={s.ok}>✓ הגרסה המותקנת זהה לגרסה בענן</Text> : null}
+        {everything && action?.mode !== 'update' ? (
+          <Text style={s.ok} testID="cloud-all-installed">
+            {action?.mode === 'current' ? '✓ כל הספרים במכשיר · הגרסה המותקנת זהה לגרסה בענן' : '✓ כל הספרים במכשיר'}
+          </Text>
+        ) : action?.mode === 'current' ? (
+          <Text style={s.ok}>✓ הגרסה המותקנת זהה לגרסה בענן</Text>
+        ) : null}
         {action?.mode === 'update' ? (
           <Text style={s.update} testID="cloud-update">
             קיים עדכון בענן
           </Text>
         ) : null}
 
-        {manifest && action
+        {manifest && action && offers
           ? action.plans.map((plan) => {
               const p = planPackages(manifest, plan);
               const verdict = storageVerdict(manifest, plan);
@@ -237,14 +261,16 @@ export function CloudLibraryCard({ cloud }: { cloud: CloudManifestState }) {
                   >
                     <Text style={s.primaryText}>{label}</Text>
                     <Text style={s.hintOnAccent} testID={`${testID}-size`}>
-                      {isolateLtr(delta ? `עדכון חלקי: ${formatBytes(delta.bytes)} במקום ${formatBytes(delta.fullBytes)}` : `${formatBytes(p.totalZipBytes)} · ${p.bookCount.toLocaleString('he-IL')} ספרים`)}
+                      {isolateLtr(
+                        delta ? `עדכון חלקי: ${formatBytes(delta.bytes)} במקום ${formatBytes(delta.fullBytes)}` : `${formatBytes(p.totalZipBytes)} · ${p.bookCount.toLocaleString('he-IL')} ספרים`,
+                      )}
                     </Text>
                   </Pressable>
                 </View>
               );
             })
           : null}
-        {manifest && action?.mode === 'current' ? (
+        {manifest && action?.mode === 'current' && !everything ? (
           <Pressable
             onPress={() => start(installed.stage === 'core' ? 'core' : manifest.extended ? 'full' : 'core')}
             disabled={!canDownload}

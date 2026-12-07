@@ -447,6 +447,21 @@ async function onDemandBooksTests({ check, ROOT, openWritable, openDb }) {
     assert.deepStrictEqual(bp.chooseDownloadAll({ missingBytes: 10 * 1024 * 1024 }), { mode: 'slices' });
     assert.deepStrictEqual(bp.chooseDownloadAll({ missingBytes: 400 * 1024 * 1024 }), { mode: 'archive' });
     assert.deepStrictEqual(bp.chooseDownloadAll({ missingBytes: 400 * 1024 * 1024, archiveAvailable: false }), { mode: 'slices' });
+    // "Everything is on the device" (download buttons hidden): every index book installed, whichever database holds it.
+    const every = new Set(index.books.map((x) => x.appBookId));
+    assert.strictEqual(bp.allBooksInstalled(index, every), true);
+    assert.strictEqual(bp.allBooksInstalled(index, new Set([...every].slice(1))), false, 'one missing book keeps the download tools');
+    assert.strictEqual(bp.allBooksInstalled(index, new Set()), false);
+    assert.strictEqual(bp.allBooksInstalled(null, every), false, 'no index = unknown, never "all installed"');
+    assert.strictEqual(bp.allBooksInstalled({ ...index, books: [] }, every), false);
+    const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
+    assert.ok(read('src/services/bookAvailability.ts').includes('allBooksInstalled(index, lib.bookIndex.books)'));
+    const dl = read('src/components/library/DownloadedBooksCard.tsx');
+    assert.ok(/allInstalled \? null : <Btn label="הורד את כל הספרים"/.test(dl), 'no "download all" once everything is installed');
+    const cloudCard = read('src/components/library/CloudLibraryCard.tsx');
+    assert.ok(cloudCard.includes('cloud-all-installed') && cloudCard.includes("action.mode === 'update' || !everything") && cloudCard.includes("action?.mode === 'current' && !everything"), 'package downloads hidden, updates kept');
+    const corpus = read('src/components/library/CorpusDownloadCard.tsx');
+    assert.ok(corpus.includes('allInstalled && !lib.localIds.size') && corpus.includes('מאגרים במכשיר'), 'the corpus card only removes once everything is installed');
     const [a, b, c] = index.books;
     const installed = new Map([
       [a.appBookId, { sliceSha256: a.sha256 }],

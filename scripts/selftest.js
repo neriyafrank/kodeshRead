@@ -3636,6 +3636,14 @@ async function libraryCatalogTests() {
       assert.deepStrictEqual(small.commentariesOf(1).map((x) => x.name), ['רש"י']);
       assert.deepStrictEqual(names(small.commentarySections[0].children[0].children), ['בראשית'], 'only books with commentaries in the commentary view');
       assert.strictEqual(lc.buildLibraryCatalog({ categories: [], books: [] }).sections.length, 0);
+      // Home = ONE tree: the base sections, then "מפרשים כלליים"; the filter lists books, then commentaries of each base book.
+      assert.deepStrictEqual(names(lc.homeSections(small)), ['תנ"ך', 'תלמוד בבלי', 'מפרשים כלליים']);
+      assert.deepStrictEqual(lc.homeSections(small).slice(0, 2), small.sections);
+      const hits = (q) => lc.filterHome(small, q).map((h) => (h.kind === 'node' ? h.node.title : `${h.commentary.title} @ ${h.where}`));
+      assert.deepStrictEqual(hits('בראשית'), ['בראשית', 'רשי על בראשית @ תנ"ך › תורה › בראשית']);
+      assert.deepStrictEqual(hits('רשי').filter((h) => h.includes(' @ ')), ['רשי על בראשית @ תנ"ך › תורה › בראשית', 'רשי על שבת @ תלמוד בבלי › שבת'], 'every רש"י, under its base book');
+      assert.deepStrictEqual(hits('ספר שאינו'), ['ספר שאינו קיים על ספר אחר'], 'a general commentary is a book of the tree');
+      assert.deepStrictEqual(lc.filterHome(small, '  '), []);
     });
     await check('catalog: personal books get their own last section; live filter understands abbreviations', () => {
       const withUser = lc.buildLibraryCatalog({
@@ -3913,11 +3921,14 @@ async function libraryCatalogTests() {
     db.close();
   }
 
-  await check('UI wiring: Library + ScopeSheet render from the catalog, RTL, with the segmented toggle, multi-select and chips', () => {
+  await check('UI wiring: Library (ONE tree, no base / commentary toggle) + ScopeSheet render from the catalog, RTL, multi-select and chips', () => {
     const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
     const lib = read('src/components/LibraryColumns.tsx');
-    for (const id of ['library-mode-', 'library-filter', 'ספרי בסיס', 'מפרשים לפי ספר']) assert.ok(lib.includes(id), id);
-    for (const id of ['tree-comm-', 'tree-parallel-', 'מפרשים (', '⇄ מקביל', 'showCommentaries']) assert.ok(!lib.includes(id), `book rows have no action pills: ${id}`);
+    for (const id of ['library-filter', 'homeSections', 'filterHome', 'tree-comm-', 'מפרשים (']) assert.ok(lib.includes(id), id);
+    for (const id of ['library-mode-', 'ספרי בסיס', 'מפרשים לפי ספר', 'catalogMode', 'tree-parallel-', '⇄ מקביל']) assert.ok(!lib.includes(id), `one tree, no view switch: ${id}`);
+    assert.ok(!/setCatalogMode|showCatalog|catalogMode: '/.test(read('src/state/libraryStore.ts')), 'the view mode is gone from the store');
+    // Download tools (בחירת ספרים / הורד הכל / מאגרים) only while a cloud book is missing.
+    assert.ok(/downloadTools = avail\.enabled && !avail\.allInstalled/.test(lib) && lib.includes('{downloadTools ? ('), 'download toolbar hidden once every book is installed');
     assert.ok(lib.includes('useLibraryCatalog') && !lib.includes('loadCatalog('));
     assert.ok(/\.\.\.inputAlignRight/.test(lib) && /\.\.\.alignRight/.test(lib));
     const sheet = read('src/components/search/ScopeSheet.tsx');

@@ -347,6 +347,16 @@ function chooseDownloadAll(o) {
   return { mode: missing <= limit ? 'slices' : 'archive' };
 }
 
+/**
+ * Every book of the cloud index is on the device (any database: the packages or the books downloaded one by one).
+ * Download buttons are pointless then (Home tree toolbar, the manager's download actions). An empty / missing index = false.
+ */
+function allBooksInstalled(index, installed) {
+  if (!index || !index.books || !index.books.length) return false;
+  for (const b of index.books) if (!installed.has(b.appBookId)) return false;
+  return true;
+}
+
 /** Installed slices whose published sha256 changed (a dbVersion bump replaces only those books). */
 function planUpdates(index, installed) {
   const out = [];
@@ -719,6 +729,7 @@ async function listLocalBooks(db) {
 }
 
 module.exports = {
+  allBooksInstalled,
   INDEX_FORMAT,
   SLICE_FORMAT,
   EXTENDED_ID_BASE,

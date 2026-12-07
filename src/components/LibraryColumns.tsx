@@ -4,26 +4,25 @@
  *
  *   [ ספרים ]  [ תנ"ך ]  [ תורה ]   <- rightmost: top sections (תנ"ך, משנה, תלמוד בבלי, ...)
  *
- * A segmented switch at the top chooses the view:
- *   ספרי בסיס          sections -> sub-sections -> base books only. A book with commentaries has a
- *                      just the book icon and its full title (no action pills);
- *   מפרשים לפי ספר     the base books that have commentaries (same sections); selecting one opens
- *                      all of its commentaries together (ראשונים / אחרונים / תרגומים alike) in
- *                      canonical rank order (רש"י, תוספות, רמב"ן, ...). "מפרשים כלליים" lists the
- *                      commentaries that name no single base book.
- * A live filter (abbreviation aware: שו"ע או"ח, ב"ק) flattens either view into a result list.
+ * ONE tree (libraryCatalog.homeSections, no base / commentary views): sections -> sub-sections -> base books, then
+ * "מפרשים כלליים". Tapping a book opens it; a book with commentaries has a `מפרשים (N)` pill that opens, in the next
+ * column, all of its commentaries together (ראשונים / אחרונים / תרגומים alike) in canonical rank order (רש"י, תוספות,
+ * רמב"ן, ...) under a "פתח את X" row. A live filter (abbreviation aware: שו"ע או"ח, ב"ק, רש"י) flattens the tree into a
+ * result list of books, then commentaries (libraryCatalog.filterHome).
  *
  * Tapping a section highlights it and opens its contents in the next column to its LEFT; tapping a
  * section in an earlier column replaces everything to its left. Columns scroll vertically on their
  * own (FlatList); the strip scrolls horizontally, laid out LTR with the columns in reverse order
  * (deepest first) so the newest column is at scroll offset 0 on every platform (RTL scroll offsets
- * differ between browsers and Android); the column contents are RTL. Mode and path persist
- * (useLibraryUi.catalogMode / catalogPath).
+ * differ between browsers and Android); the column contents are RTL. The path persists (useLibraryUi.catalogPath).
+ *
+ * On-demand libraries: books not on the device show `☁ <size>`; the toolbar (בחירת ספרים / הורד הכל / מאגרים) shows
+ * only while some cloud book is missing (BookAvailability.allInstalled hides it).
  */
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { ActivityIndicator, FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type LayoutChangeEvent, type ScrollViewInstance } from 'react-native';
 
-import { filterTree, titleMatches, type CatalogNode, type LibraryCatalog } from '../../shared/libraryCatalog';
+import { filterHome, homeSections, type CatalogNode, type LibraryCatalog } from '../../shared/libraryCatalog';
 import { useLibraryCatalog } from '../db/useLibraryCatalog';
 import { LEFT_CHEVRON, alignRight, inputAlignRight, nativeDir, setWebDir } from '../lib/direction';
 import { planDownloadAll, useBookDownloads } from '../services/bookLibrary';
@@ -37,8 +36,6 @@ import { PickBar } from './library/PickBar';
 import { useLibraryUi } from '../state/libraryStore';
 import { BookIcon, FolderIcon } from './Icons';
 import { radius, spacing, useAppTheme, useThemedStyles, type Palette } from '../theme';
-
-type Mode = 'base' | 'comm';
 
 type Row =
   | { kind: 'section'; key: string; node: CatalogNode }
@@ -56,6 +53,15 @@ interface Column {
 
 const rowOf = (n: CatalogNode): Row => (n.kind === 'section' ? { kind: 'section', key: n.id, node: n } : n.kind === 'commentary' ? leafRow(n) : { kind: 'book', key: n.id, node: n });
 const leafRow = (n: CatalogNode): Row => ({ kind: 'commentary', key: n.id, bookId: n.bookId ?? 0, title: n.title ?? n.name, name: n.title ?? n.name, tier: '', leaf: true });
+const commRow = (c: { bookId: number; title: string; name: string; tier: string }, key: string): Row => ({
+  kind: 'commentary',
+  key,
+  bookId: c.bookId,
+  title: c.title,
+  name: c.name,
+  tier: c.tier,
+  leaf: false,
+});
 
 /** Every book id below a node (a book = itself). */
 function bookIdsOf(n: CatalogNode, out: number[] = []): number[] {
@@ -88,8 +94,8 @@ function indexPaths(nodes: CatalogNode[]): Map<string, string[]> {
 }
 
 /** Longest valid prefix of a saved path, and its columns. */
-function buildColumns(catalog: LibraryCatalog, mode: Mode, saved: string[]): { columns: Column[]; path: string[] } {
-  const tree = mode === 'base' ? catalog.sections : catalog.commentarySections;
+function buildColumns(catalog: LibraryCatalog, saved: string[]): { columns: Column[]; path: string[] } {
+  const tree = homeSections(catalog);
   const columns: Column[] = [{ depth: 0, parent: null, title: 'ספרייה', rows: tree.map(rowOf) }];
   const path: string[] = [];
   let nodes = tree;
@@ -100,10 +106,10 @@ function buildColumns(catalog: LibraryCatalog, mode: Mode, saved: string[]): { c
       path.push(id);
       columns.push({ depth: path.length, parent: id, title: node.name, rows: node.children.map(rowOf) });
       nodes = node.children;
-    } else if (node.kind === 'book' && mode === 'comm' && node.bookId != null) {
+    } else if (node.kind === 'book' && node.bookId != null && node.commentaryCount) {
       path.push(id);
       const rows: Row[] = [{ kind: 'open-base', key: 'open-' + node.id, bookId: node.bookId, title: node.title ?? node.name }];
-      for (const c of catalog.commentariesOf(node.bookId)) rows.push({ kind: 'commentary', key: 'c' + c.bookId, bookId: c.bookId, title: c.title, name: c.name, tier: c.tier, leaf: false });
+      for (const c of catalog.commentariesOf(node.bookId)) rows.push(commRow(c, 'c' + c.bookId));
       columns.push({ depth: path.length, parent: id, title: `מפרשים על ${node.title ?? node.name}`, rows });
       break;
     } else break;
@@ -122,11 +128,8 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
   const colors = useAppTheme();
   const s = useThemedStyles(createStyles);
   const catalog = useLibraryCatalog();
-  const mode = useLibraryUi((x) => x.catalogMode);
   const savedPath = useLibraryUi((x) => x.catalogPath);
-  const setMode = useLibraryUi((x) => x.setCatalogMode);
   const setPath = useLibraryUi((x) => x.setCatalogPath);
-  const showCatalog = useLibraryUi((x) => x.showCatalog);
   const lib = useLibrary();
   const nav = useAppNav();
   const avail = useBookAvailability();
@@ -140,27 +143,25 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
   const [width, setWidth] = useState(0);
   const scrollRef = useRef<ScrollViewInstance>(null);
 
-  const { columns, path } = useMemo(() => (catalog ? buildColumns(catalog, mode, savedPath) : { columns: [] as Column[], path: [] as string[] }), [catalog, mode, savedPath]);
-  const commPaths = useMemo(() => (catalog ? indexPaths(catalog.commentarySections) : new Map<string, string[]>()), [catalog]);
+  const { columns, path } = useMemo(() => (catalog ? buildColumns(catalog, savedPath) : { columns: [] as Column[], path: [] as string[] }), [catalog, savedPath]);
+  const paths = useMemo(() => (catalog ? indexPaths(homeSections(catalog)) : new Map<string, string[]>()), [catalog]);
+  // Download buttons only while a cloud book is missing (none once every book is on the device).
+  const downloadTools = avail.enabled && !avail.allInstalled;
+  const picking = selecting && downloadTools;
+  // The last missing books just arrived: leave the selection mode (its bar and checkboxes are gone).
+  useEffect(() => {
+    if (avail.allInstalled && selecting) setSelecting(false);
+  }, [avail.allInstalled, selecting, setSelecting]);
 
   // Typing stays instant: the input shows every keystroke, the (whole-library) filter runs on the deferred value.
   const deferredFilter = useDeferredValue(filter);
-  /** Filtered results: a flat list of matching books (with their section), in canonical order. */
+  /** Filtered results: a flat list of matching books (with their section), then matching commentaries, in canonical order. */
   const results = useMemo(() => {
-    const filter = deferredFilter;
-    if (!catalog || !filter.trim()) return null;
-    const tree = mode === 'base' ? catalog.sections : catalog.commentarySections;
-    const extra = mode === 'comm' ? (n: CatalogNode) => n.kind === 'book' && n.bookId != null && catalog.commentariesOf(n.bookId).some((c) => titleMatches(filter, c.name, c.categoryPath ?? undefined)) : undefined;
-    const out: { row: Row; where: string }[] = [];
-    const walk = (list: CatalogNode[], where: string[]) => {
-      for (const n of list) {
-        if (n.kind === 'section' && n.children) walk(n.children, [...where, n.name]);
-        else out.push({ row: rowOf(n), where: where.join(' › ') });
-      }
-    };
-    walk(filterTree(tree, filter, extra), []);
-    return out;
-  }, [catalog, deferredFilter, mode]);
+    if (!catalog || !deferredFilter.trim()) return null;
+    return filterHome(catalog, deferredFilter).map((h) =>
+      h.kind === 'node' ? { row: rowOf(h.node), where: h.where } : { row: commRow(h.commentary, `f${h.baseId}-${h.commentary.bookId}`), where: h.where },
+    );
+  }, [catalog, deferredFilter]);
 
   const select = useCallback(
     (depth: number, id: string) => {
@@ -198,7 +199,7 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
     );
   };
   const check = (ids: number[], testID: string) => {
-    if (!selecting || !ids.length) return null;
+    if (!picking || !ids.length) return null;
     const on = ids.every((id) => picked[id]);
     const some = !on && ids.some((id) => picked[id]);
     return (
@@ -221,7 +222,7 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
           testID={`tree-sec-${row.node.id}`}
         >
           {active ? <View style={s.activeBar} /> : null}
-          {mode === 'base' ? check(bookIdsOf(row.node), `pick-sec-${row.node.id}`) : null}
+          {check(bookIdsOf(row.node), `pick-sec-${row.node.id}`)}
           <FolderIcon open={active} />
           <Text style={[s.catName, active && s.catNameActive, depth === 0 && s.catRoot]} numberOfLines={2}>
             {row.node.name}
@@ -236,57 +237,65 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
       const n = row.node;
       const bookId = n.bookId ?? 0;
       const cc = n.commentaryCount ?? 0;
-      if (mode === 'comm') {
-        const active = path[depth] === n.id;
-        return (
-          <Pressable
-            onPress={() => {
-              setFilter('');
-              if (where != null) showCatalog('comm', commPaths.get(n.id) ?? [n.id]);
-              else select(depth, n.id);
-            }}
-            style={({ pressed }) => [s.row, active && s.rowActive, pressed && s.pressed]}
-            accessibilityRole="button"
-            aria-selected={active}
-            testID={`tree-book-${bookId}`}
-          >
-            {active ? <View style={s.activeBar} /> : null}
-            <BookIcon />
-            <View style={s.flex}>
-              <Text style={[s.bookTitle, active && s.catNameActive]} numberOfLines={2}>
-                {n.title}
-              </Text>
-              {where ? <Text style={s.where} numberOfLines={1}>{where}</Text> : null}
-            </View>
-            <Text style={[s.count, active && s.catNameActive]}>{cc}</Text>
-            <Text style={[s.chevron, active && s.catNameActive]}>{LEFT_CHEVRON}</Text>
-          </Pressable>
-        );
-      }
+      const active = where == null && path[depth] === n.id;
+      // Title on the full row width; the `מפרשים (N)` pill of a book with commentaries sits on its own line below it.
       return (
-        <View style={s.row}>
-          {check([bookId], `pick-book-${bookId}`)}
-          <Pressable
-            onPress={() => (selecting ? toggle([bookId]) : onOpenBook(bookId, n.title ?? n.name))}
-            style={({ pressed }) => [s.rowMain, pressed && s.pressed]}
-            accessibilityRole="link"
-            testID={`tree-book-${bookId}`}
-          >
-            <BookIcon />
-            <View style={s.flex}>
-              <Text style={[s.bookTitle, avail.enabled && !avail.installed(bookId) && s.bookRemote]} numberOfLines={2}>
-                {n.title}
+        <View style={[s.bookRow, active && s.rowActive]}>
+          {active ? <View style={s.activeBar} /> : null}
+          <View style={s.bookLine}>
+            {check([bookId], `pick-book-${bookId}`)}
+            <Pressable
+              onPress={() => (picking ? toggle([bookId]) : onOpenBook(bookId, n.title ?? n.name))}
+              style={({ pressed }) => [s.rowMain, pressed && s.pressed]}
+              accessibilityRole="link"
+              testID={`tree-book-${bookId}`}
+            >
+              <BookIcon />
+              <View style={s.flex}>
+                <Text style={[s.bookTitle, avail.enabled && !avail.installed(bookId) && s.bookRemote]} numberOfLines={2}>
+                  {n.title}
+                </Text>
+                {where ? (
+                  <Text style={s.where} numberOfLines={1}>
+                    {where}
+                  </Text>
+                ) : null}
+              </View>
+              {marker(bookId)}
+            </Pressable>
+          </View>
+          {cc > 0 ? (
+            // The book's commentaries, together, in the next column (from a filter result: the tree at that book).
+            <Pressable
+              onPress={() => {
+                if (where != null) {
+                  setFilter('');
+                  setPath(paths.get(n.id) ?? [n.id]);
+                } else select(depth, n.id);
+              }}
+              hitSlop={6}
+              style={({ pressed }) => [s.commPill, active && s.commPillOn, pressed && s.pressed]}
+              accessibilityRole="button"
+              aria-expanded={active}
+              accessibilityLabel={`מפרשים על ${n.title ?? n.name}`}
+              testID={`tree-comm-${bookId}`}
+            >
+              <Text style={[s.commPillText, active && s.commPillTextOn]} numberOfLines={1}>
+                {`מפרשים (${cc})`}
               </Text>
-              {where ? <Text style={s.where} numberOfLines={1}>{where}</Text> : null}
-            </View>
-            {marker(bookId)}
-          </Pressable>
+            </Pressable>
+          ) : null}
         </View>
       );
     }
     if (row.kind === 'open-base') {
       return (
-        <Pressable onPress={() => onOpenBook(row.bookId, row.title)} style={({ pressed }) => [s.row, s.openBase, pressed && s.pressed]} accessibilityRole="link" testID={`tree-open-base-${row.bookId}`}>
+        <Pressable
+          onPress={() => onOpenBook(row.bookId, row.title)}
+          style={({ pressed }) => [s.row, s.openBase, pressed && s.pressed]}
+          accessibilityRole="link"
+          testID={`tree-open-base-${row.bookId}`}
+        >
           <BookIcon />
           <Text style={[s.catName, s.catNameActive]} numberOfLines={2}>
             {`פתח את ${row.title}`}
@@ -295,13 +304,28 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
       );
     }
     return (
-      <Pressable onPress={() => onOpenBook(row.bookId, row.title)} style={({ pressed }) => [s.row, pressed && s.pressed]} accessibilityRole="link" testID={`tree-commentary-${row.bookId}`}>
+      <Pressable
+        onPress={() => (picking ? toggle([row.bookId]) : onOpenBook(row.bookId, row.title))}
+        style={({ pressed }) => [s.row, pressed && s.pressed]}
+        accessibilityRole="link"
+        testID={`tree-commentary-${row.bookId}`}
+      >
+        {check([row.bookId], `pick-book-${row.bookId}`)}
         <BookIcon />
         <View style={s.flex}>
-          <Text style={s.bookTitle} numberOfLines={2}>
+          <Text style={[s.bookTitle, avail.enabled && !avail.installed(row.bookId) && s.bookRemote]} numberOfLines={2}>
             {row.leaf ? row.title : row.name}
           </Text>
-          {!row.leaf && row.title !== row.name ? <Text style={s.where} numberOfLines={1}>{row.title}</Text> : null}
+          {!row.leaf && row.title !== row.name ? (
+            <Text style={s.where} numberOfLines={1}>
+              {row.title}
+            </Text>
+          ) : null}
+          {where ? (
+            <Text style={s.where} numberOfLines={1}>
+              {where}
+            </Text>
+          ) : null}
         </View>
         {marker(row.bookId)}
         {row.tier ? (
@@ -336,7 +360,10 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
     const p = planDownloadAll(index, lib.bookIndex.books, true);
     if (p.mode === 'none') return notify('הספרייה כבר מותקנת', 'כל הספרים נמצאים במכשיר.');
     if (p.mode === 'archive') return nav.open('/library-manager');
-    const r = await downloads.download(index.books.map((b) => b.appBookId), { bulk: true, label: `מוריד ${p.plan.entries.length} ספרים` });
+    const r = await downloads.download(
+      index.books.map((b) => b.appBookId),
+      { bulk: true, label: `מוריד ${p.plan.entries.length} ספרים` },
+    );
     if (r.failed.length) notify('חלק מהספרים לא ירדו', `${r.failed.length} ספרים נכשלו: ${r.failed[0].message}`);
   };
 
@@ -346,29 +373,7 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
     <View style={s.root}>
       {header}
       <View style={s.tools}>
-        <View style={s.segment} accessibilityRole="tablist">
-          {(
-            [
-              ['base', 'ספרי בסיס'],
-              ['comm', 'מפרשים לפי ספר'],
-            ] as const
-          ).map(([m, label]) => (
-            <Pressable
-              key={m}
-              onPress={() => {
-                setFilter('');
-                if (m !== mode) setMode(m);
-              }}
-              style={[s.segBtn, mode === m && s.segBtnOn]}
-              accessibilityRole="tab"
-              aria-selected={mode === m}
-              testID={`library-mode-${m}`}
-            >
-              <Text style={[s.segText, mode === m && s.segTextOn]}>{label}</Text>
-            </Pressable>
-          ))}
-        </View>
-        {avail.enabled ? (
+        {downloadTools ? (
           <View style={s.actions}>
             <Pressable onPress={() => setSelecting(!selecting)} style={[s.actBtn, selecting && s.actBtnOn]} accessibilityRole="button" aria-pressed={selecting} testID="pick-toggle">
               <Text style={[s.actText, selecting && s.actTextOn]}>{selecting ? 'סיום בחירה' : 'בחירת ספרים'}</Text>
@@ -386,7 +391,7 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
           <TextInput
             value={filter}
             onChangeText={setFilter}
-            placeholder={mode === 'base' ? 'סינון ספרים: שו״ע או״ח, ב״ק, רמב״ם…' : 'סינון ספרים ומפרשים: רש״י, תוספות…'}
+            placeholder="סינון ספרים ומפרשים: שו״ע או״ח, ב״ק, רש״י…"
             placeholderTextColor={colors.textMuted}
             style={s.filter}
             autoCorrect={false}
@@ -422,13 +427,19 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
         {!catalog ? (
           <ActivityIndicator style={{ marginTop: spacing.xl }} color={colors.accent} />
         ) : libraryEmpty ? (
-          emptyText === '' ? null : <Text style={s.empty}>{emptyText ?? 'הספרייה ריקה. הורידו ספרייה או ייבאו ספרים ממסך ״ניהול״.'}</Text>
+          emptyText === '' ? null : (
+            <Text style={s.empty}>{emptyText ?? 'הספרייה ריקה. הורידו ספרייה או ייבאו ספרים ממסך ״ניהול״.'}</Text>
+          )
         ) : results ? (
           <FlatList
             data={results}
             keyExtractor={(r) => r.row.key}
             keyboardShouldPersistTaps="handled"
-            ListEmptyComponent={<Text style={s.emptyCol} testID="library-filter-empty">לא נמצאו ספרים</Text>}
+            ListEmptyComponent={
+              <Text style={s.emptyCol} testID="library-filter-empty">
+                לא נמצאו ספרים
+              </Text>
+            }
             renderItem={({ item }) => renderRow(item.row, 0, item.where || 'ספרייה')}
             testID="library-results"
           />
@@ -449,7 +460,7 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
           </ScrollView>
         ) : null}
       </View>
-      {selecting ? <PickBar catalog={catalog} /> : null}
+      {picking ? <PickBar catalog={catalog} /> : null}
     </View>
   );
 }
@@ -460,26 +471,22 @@ const createStyles = (c: Palette) =>
     flex: { flex: 1 },
     strip: { flex: 1 },
     tools: { paddingHorizontal: spacing.lg, paddingTop: spacing.sm, paddingBottom: spacing.sm, gap: spacing.sm },
-    segment: { flexDirection: 'row', backgroundColor: c.surfaceMuted, borderRadius: radius.md, padding: 3, gap: 3 },
-    segBtn: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 36, borderRadius: radius.md - 3 },
-    segBtnOn: { backgroundColor: c.accent },
-    segText: { fontSize: 14, fontWeight: '600', color: c.textMuted },
-    segTextOn: { color: c.background, fontWeight: '700' },
-    filterRow: { flexDirection: 'row', alignItems: 'center', backgroundColor: c.surface, borderRadius: radius.md, borderWidth: 1, borderColor: c.border, paddingStart: spacing.md, paddingEnd: spacing.sm },
+    filterRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      backgroundColor: c.surface,
+      borderRadius: radius.md,
+      borderWidth: 1,
+      borderColor: c.border,
+      paddingStart: spacing.md,
+      paddingEnd: spacing.sm,
+    },
     filter: { flex: 1, minHeight: 40, fontSize: 15, color: c.text, paddingVertical: 6, ...inputAlignRight },
     filterClear: { padding: spacing.sm },
     clearText: { fontSize: 15, color: c.textMuted },
     columns: { flexDirection: 'row', justifyContent: 'flex-end', flexGrow: 1 },
     column: { borderStartWidth: StyleSheet.hairlineWidth, borderStartColor: c.border, backgroundColor: c.background },
-    columnTitle: {
-      fontSize: 12,
-      fontWeight: '700',
-      color: c.textMuted,
-      paddingHorizontal: spacing.md,
-      paddingVertical: 6,
-      backgroundColor: c.surfaceMuted,
-      ...alignRight,
-    },
+    columnTitle: { fontSize: 12, fontWeight: '700', color: c.textMuted, paddingHorizontal: spacing.md, paddingVertical: 6, backgroundColor: c.surfaceMuted, ...alignRight },
     row: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -494,6 +501,23 @@ const createStyles = (c: Palette) =>
     rowMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, alignSelf: 'stretch', minHeight: 36 },
     rowActive: { backgroundColor: c.accentSoft },
     openBase: { backgroundColor: c.surfaceMuted },
+    bookRow: { minHeight: 48, paddingStart: spacing.md, paddingEnd: spacing.sm, paddingVertical: 6, gap: 4, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.border },
+    bookLine: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+    // Under the title, at the row's RTL start (the column is RTL on every platform: setWebDir / nativeDir), past the book icon.
+    commPill: {
+      alignSelf: 'flex-start',
+      marginStart: 26,
+      borderRadius: 999,
+      borderWidth: 1,
+      borderColor: c.accent,
+      paddingHorizontal: 10,
+      paddingVertical: 2,
+      minHeight: 26,
+      justifyContent: 'center',
+    },
+    commPillOn: { backgroundColor: c.accent },
+    commPillText: { fontSize: 12, fontWeight: '700', color: c.accent, ...alignRight },
+    commPillTextOn: { color: c.surface },
     activeBar: { position: 'absolute', start: 0, top: 0, bottom: 0, width: 3, backgroundColor: c.accent },
     pressed: { opacity: 0.7 },
     catName: { flex: 1, fontSize: 16, fontWeight: '600', color: c.text, ...alignRight },

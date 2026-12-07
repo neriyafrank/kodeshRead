@@ -3,6 +3,9 @@
  * משנה תורה / שולחן ערוך / טור / שאר ספרי הלכה, מדרש, שו"ת, חסידות ...; every book is in exactly one), tick some, pick the commentary level (ללא / עיקריים / הכל) and download every missing book of them in one job
  * (the same per-book Range downloads as the tree: books already on the device are never fetched again). Each row shows
  * what the device already holds. "מחק מהמכשיר" removes the downloaded copies of the ticked corpora.
+ * Once every cloud book is on the device (BookAvailability.allInstalled) the card has nothing to download: it becomes
+ * "מאגרים במכשיר" (no level, no download button: tick corpora to remove them), or disappears when no book was downloaded
+ * one by one (a full package cannot be removed per corpus).
  * Groups and book sets: shared/corpusDownload.js.
  */
 import { useMemo, useState } from 'react';
@@ -15,6 +18,7 @@ import { useLibrary } from '../../db/LibraryContext';
 import { useLibraryCatalog } from '../../db/useLibraryCatalog';
 import { alignRight, isolateLtr } from '../../lib/direction';
 import { confirmAsk, notify } from '../../lib/notify';
+import { useBookAvailability } from '../../services/bookAvailability';
 import { useBookDownloads, useBookIndex } from '../../services/bookLibrary';
 import { useBookLibrary } from '../../state/bookLibraryStore';
 import { radius, spacing, useThemedStyles, type Palette } from '../../theme';
@@ -34,7 +38,10 @@ export function CorpusDownloadCard() {
   const busyAny = useBookLibrary((x) => Object.keys(x.busy).length > 0);
   const catalog = useLibraryCatalog(lib.onDemand);
   const downloads = useBookDownloads();
-  const [level, setLevel] = useState<CommentaryLevel>('main');
+  const allInstalled = useBookAvailability().allInstalled;
+  const [pickedLevel, setLevel] = useState<CommentaryLevel>('main');
+  // Everything is on the device: the card only removes, and a corpus is removed whole (every book stored in it).
+  const level: CommentaryLevel = allInstalled ? 'all' : pickedLevel;
   const [selected, setSelected] = useState<string[]>([]);
   const [working, setWorking] = useState(false);
 
@@ -49,7 +56,7 @@ export function CorpusDownloadCard() {
   const chosen = useMemo(() => groupStatus(chosenIds, statusOpts), [chosenIds, statusOpts]);
   const removable = useMemo(() => chosenIds.filter((id) => lib.localIds.has(id)), [chosenIds, lib.localIds]);
 
-  if (!lib.onDemand) return null;
+  if (!lib.onDemand || (allInstalled && !lib.localIds.size)) return null;
 
   /** Names of the selection: a fully ticked parent by its own name, else its ticked works. */
   const names = () =>
@@ -116,8 +123,14 @@ export function CorpusDownloadCard() {
 
   return (
     <View style={s.card} testID="corpus-download-card">
-      <Text style={s.title}>הורדה לפי מאגרים</Text>
-      <Text style={s.body}>סמנו מאגרים שלמים להורדה למכשיר, ללימוד גם בלי אינטרנט. ספרים שכבר במכשיר לא יורדים שוב.</Text>
+      <Text style={s.title} testID="corpus-title">
+        {allInstalled ? 'מאגרים במכשיר' : 'הורדה לפי מאגרים'}
+      </Text>
+      <Text style={s.body}>
+        {allInstalled
+          ? 'כל ספרי הספרייה כבר במכשיר. כדי לפנות מקום אפשר לסמן מאגרים ולמחוק אותם מהמכשיר, ולהוריד אותם שוב בכל עת.'
+          : 'סמנו מאגרים שלמים להורדה למכשיר, ללימוד גם בלי אינטרנט. ספרים שכבר במכשיר לא יורדים שוב.'}
+      </Text>
       {!index ? (
         indexStatus === 'error' ? (
           <View style={s.gap}>
@@ -135,36 +148,50 @@ export function CorpusDownloadCard() {
         <ActivityIndicator testID="corpus-loading" />
       ) : (
         <>
-          <View style={s.levels}>
-            {LEVELS.map(([k, label]) => (
-              <Pressable key={k} onPress={() => setLevel(k)} style={[s.level, level === k && s.levelOn]} accessibilityRole="radio" aria-selected={level === k} testID={`corpus-level-${k}`}>
-                <Text style={[s.levelText, level === k && s.levelTextOn]}>{label}</Text>
-              </Pressable>
-            ))}
-          </View>
+          {allInstalled ? null : (
+            <View style={s.levels}>
+              {LEVELS.map(([k, label]) => (
+                <Pressable key={k} onPress={() => setLevel(k)} style={[s.level, level === k && s.levelOn]} accessibilityRole="radio" aria-selected={level === k} testID={`corpus-level-${k}`}>
+                  <Text style={[s.levelText, level === k && s.levelTextOn]}>{label}</Text>
+                </Pressable>
+              ))}
+            </View>
+          )}
           {list}
           <Text style={s.summary} testID="corpus-summary">
             {selected.length
               ? isolateLtr(
-                  chosen.missing.length
-                    ? `נבחרו: ${names()} · להורדה ${books(chosen.missing.length)} (${formatBytes(chosen.missingBytes)})`
-                    : `נבחרו: ${names()} · כל ${books(chosen.total)} כבר במכשיר`,
+                  allInstalled
+                    ? `נבחרו: ${names()} · ${books(removable.length)} שהורדו`
+                    : chosen.missing.length
+                      ? `נבחרו: ${names()} · להורדה ${books(chosen.missing.length)} (${formatBytes(chosen.missingBytes)})`
+                      : `נבחרו: ${names()} · כל ${books(chosen.total)} כבר במכשיר`,
                 )
-              : 'סמנו מאגר אחד או יותר'}
+              : allInstalled
+                ? 'סמנו מאגר אחד או יותר למחיקה'
+                : 'סמנו מאגר אחד או יותר'}
           </Text>
           <View style={s.btnRow}>
-            <Pressable
-              onPress={() => void download()}
-              disabled={disabled || !chosen.missing.length}
-              style={({ pressed }) => [s.primary, (disabled || !chosen.missing.length) && s.off, pressed && s.pressed]}
-              accessibilityRole="button"
-              accessibilityState={{ disabled: disabled || !chosen.missing.length }}
-              testID="corpus-download"
-            >
-              <Text style={s.primaryText}>☁︎ הורד את המאגרים שנבחרו</Text>
-            </Pressable>
+            {allInstalled ? null : (
+              <Pressable
+                onPress={() => void download()}
+                disabled={disabled || !chosen.missing.length}
+                style={({ pressed }) => [s.primary, (disabled || !chosen.missing.length) && s.off, pressed && s.pressed]}
+                accessibilityRole="button"
+                accessibilityState={{ disabled: disabled || !chosen.missing.length }}
+                testID="corpus-download"
+              >
+                <Text style={s.primaryText}>☁︎ הורד את המאגרים שנבחרו</Text>
+              </Pressable>
+            )}
             {removable.length ? (
-              <Pressable onPress={() => void remove()} disabled={disabled} style={({ pressed }) => [s.danger, disabled && s.off, pressed && s.pressed]} accessibilityRole="button" testID="corpus-remove">
+              <Pressable
+                onPress={() => void remove()}
+                disabled={disabled}
+                style={({ pressed }) => [s.danger, disabled && s.off, pressed && s.pressed]}
+                accessibilityRole="button"
+                testID="corpus-remove"
+              >
                 <Text style={s.dangerText}>{isolateLtr(`מחק מהמכשיר (${removable.length})`)}</Text>
               </Pressable>
             ) : null}

@@ -77,6 +77,7 @@ export function planDownload(index: BookIndex, wantedIds: Iterable<number>, o?: 
 export function coalesceRanges(entries: BookEntry[], o?: { maxGap?: number; maxRange?: number }): RangePlan[];
 export function expandWithCommentaries(catalog: { commentariesOf(id: number): { bookId: number }[] }, baseIds: Iterable<number>, level: 'none' | 'main' | 'all'): number[];
 export function chooseDownloadAll(o: { missingBytes: number; archiveAvailable?: boolean; slicesMaxBytes?: number }): { mode: 'none' | 'slices' | 'archive' };
+export function allBooksInstalled(index: BookIndex | null | undefined, installed: { has(id: number): boolean }): boolean;
 export function planUpdates(index: BookIndex, installed: Map<number, { sliceSha256: string }>): BookEntry[];
 
 export interface RangeResponse {

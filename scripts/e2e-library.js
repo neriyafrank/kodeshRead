@@ -372,7 +372,7 @@ try {
       await page.waitForFunction(
         () => {
           const card = [...document.querySelectorAll('[data-testid="cloud-library-card"]')].pop();
-          return !!card && (!!card.querySelector('[data-testid^="cloud-download"],[data-testid="cloud-error"]') || /✓ הגרסה/.test(card.innerText));
+          return !!card && (!!card.querySelector('[data-testid^="cloud-download"],[data-testid="cloud-error"],[data-testid="cloud-all-installed"]') || /✓ הגרסה/.test(card.innerText));
         },
         null,
         { timeout: 60000 },
@@ -536,7 +536,7 @@ try {
     const bidi = (t) => t.replace(/[\u2066-\u2069]/g, ''); // bidi isolates are invisible
     await tid('index-error').waitFor();
     await tid('index-retry').click();
-    await tid('library-mode-base').waitFor();
+    await tid('library-filter').waitFor();
     await page.waitForFunction(() => document.querySelectorAll('[data-testid^="tree-sec-"]').length > 3, null, { timeout: 30000 });
     await shot('ondemand-tree');
     assert.ok(bookNet.requests.filter((r) => r === 'index').length >= 2, 'the index was requested again by the retry button');
@@ -672,6 +672,29 @@ try {
     await tid('corpus-clear').click();
     assert.strictEqual(await tid('corpus-remove').count(), 0);
     step('corpus remove: the downloaded copies of a ticked corpus are deleted (they turn ☁ again)');
+
+    // Every book on the device: no download buttons anywhere (Home toolbar, manager cards); updates / removal stay.
+    await tid('downloaded-all').click();
+    await tid('downloaded-all').waitFor({ state: 'detached', timeout: 90000 });
+    await tid('cloud-all-installed').waitFor({ timeout: 10000 });
+    for (const id of ['cloud-download-core', 'cloud-download-full', 'cloud-download-again', 'corpus-download', 'corpus-level-none', 'corpus-level-main', 'corpus-level-all']) assert.strictEqual(await tid(id).count(), 0, `${id} hidden once every book is on the device`);
+    assert.strictEqual(cleanCorpus(await tid('corpus-title').innerText()), 'מאגרים במכשיר', 'the corpus card only removes now');
+    assert.ok(/✓ במכשיר/.test(cleanCorpus(await tid('corpus-status-bavli').innerText())));
+    for (const id of ['check-update', 'downloaded-check', 'downloaded-update', 'downloaded-remove']) assert.strictEqual(await tid(id).count(), 1, `${id} stays`);
+    await shot('ondemand-all-installed-manager');
+    await page.goBack();
+    await tid('library-filter').waitFor();
+    for (const id of ['pick-toggle', 'download-all', 'open-corpus-download', 'pick-bar']) assert.strictEqual(await tid(id).count(), 0, `Home: ${id} hidden once every book is on the device`);
+    assert.strictEqual(await page.locator('[data-testid^="book-cloud-"]').count(), 0, 'no ☁ marker left');
+    await shot('ondemand-all-installed-home');
+    step('every book downloaded: Home has no בחירת ספרים / הורד הכל / מאגרים, the manager no download buttons (updates + removal stay)');
+    // Back to a device without downloaded books (the package flows below start from nothing installed).
+    await tid('open-library-manager').last().click();
+    await tid('downloaded-remove').click();
+    await tid('downloaded-all').waitFor({ timeout: 30000 });
+    assert.strictEqual(await tid('cloud-all-installed').count(), 0);
+    await tid('corpus-level-main').waitFor();
+    step('removing the downloaded books brings the download buttons back');
 
     // The index is cached on the device: the whole tree shows again with no network (the cache is what the next launch reads).
     const cached = await page.evaluate(() => localStorage.getItem('kodeshread.booksIndex.v1'));
@@ -891,13 +914,8 @@ try {
     // (Runs after the manager flow: no saved column path yet.)
     const box = async (id) => tid(id).boundingBox();
     const sec = (name, scope = '') => page.locator(`${scope} [data-testid^="tree-sec-"]`, { hasText: name }).first();
-    assert.strictEqual(await tid('library-mode-base').getAttribute('aria-selected'), 'true', 'ספרי בסיס is the default view');
-    assert.strictEqual(await tid('library-mode-comm').getAttribute('aria-selected'), 'false');
-    const modes = await page.locator('[data-testid="library-mode-base"], [data-testid="library-mode-comm"]').allInnerTexts();
-    assert.deepStrictEqual(modes, ['ספרי בסיס', 'מפרשים לפי ספר']);
-    const mb = await box('library-mode-base');
-    const mc = await box('library-mode-comm');
-    assert.ok(mb.x > mc.x, 'RTL segmented toggle: ספרי בסיס on the right');
+    assert.strictEqual(await page.locator('[data-testid^="library-mode-"]').count(), 0, 'ONE library tree: no ספרי בסיס / מפרשים לפי ספר switch');
+    assert.ok(!/ספרי בסיס|מפרשים לפי ספר/.test(await page.locator('body').innerText()), 'no view names on Home');
     assert.strictEqual(await tid('library-column-1').count(), 0, 'only the root column at first');
     const root0 = await box('library-column-0');
     assert.ok(root0.x + root0.width > 380, 'root column hugs the right edge');
@@ -915,11 +933,12 @@ try {
     await page.waitForTimeout(500); // auto-scroll to the new column
     const books2 = await page.locator('[data-testid="library-column-2"] [data-testid^="tree-book-"]').allInnerTexts();
     assert.deepStrictEqual(books2.map((t) => t.split('\n')[0]), ['בראשית', 'במדבר'], 'Torah order (alphabetical would put במדבר first); base books only');
-    // Book rows: icon + full title only (no מפרשים (N) / ⇄ מקביל buttons).
-    assert.strictEqual(await page.locator('[data-testid^="tree-comm-"], [data-testid^="tree-parallel-"]').count(), 0, 'no action pills in the book rows');
+    // Book rows: icon + full title; the only extra is the `מפרשים (N)` pill of a book with commentaries (no ⇄ מקביל buttons).
+    assert.strictEqual(await page.locator('[data-testid^="tree-parallel-"]').count(), 0, 'no parallel pills in the book rows');
+    assert.deepStrictEqual(await page.locator('[data-testid="library-column-2"] [data-testid^="tree-comm-"]').evaluateAll((els) => els.map((e) => e.dataset.testid)), ['tree-comm-1'], 'only בראשית (with commentaries) has a מפרשים pill');
     assert.strictEqual((await tid('tree-book-1').innerText()).trim(), 'בראשית', 'title only, clearly visible');
     assert.ok(await tid('tree-book-1').isVisible());
-    assert.ok((await box('tree-book-1')).width > 120, 'the title gets the full row width');
+    { const bw = (await box('tree-book-1')).width; assert.ok(bw > 120, `the title gets the full row width (${bw})`); }
     const [c0, c1, c2] = [await box('library-column-0'), await box('library-column-1'), await box('library-column-2')];
     assert.ok(c2.x < c1.x && c1.x < c0.x, `columns flow right-to-left (${c0.x}, ${c1.x}, ${c2.x})`);
     assert.ok(c2.x >= -1 && c1.x + c1.width <= 401, 'new column revealed with its parent beside it');
@@ -964,7 +983,7 @@ try {
     await tid('library-column-2').waitFor();
     const mishna = await page.locator('[data-testid="library-column-2"] [data-testid^="tree-book-"]').allInnerTexts();
     assert.deepStrictEqual(mishna.map((t) => t.split('\n')[0]), ['משנה שבת']);
-    assert.strictEqual(await page.locator('[data-testid^="tree-parallel-"], [data-testid^="tree-comm-"]').count(), 0, 'no pills; a standalone book row');
+    assert.strictEqual(await page.locator('[data-testid^="tree-parallel-"]').count(), 0, 'no parallel pill; a standalone book row');
     await shot('parallel-standalone');
     await tid('library-crumb-root').click();
     await page.waitForFunction(() => !document.querySelector('[data-testid="library-column-1"]'));
@@ -1024,17 +1043,17 @@ try {
     await page.waitForFunction(() => !document.querySelector('[data-testid="library-results"]'));
     step('extra books: אורות התשובה (extraBooks) in מחשבה ומוסר › ... › כתבי הרב קוק; filter -> reader; labelled TOC -> פרק ב');
 
-    // --- מפרשים לפי ספר ------------------------------------------------------------------------------
-    await tid('library-mode-comm').click();
-    await page.waitForFunction(() => document.querySelector('[data-testid="library-mode-comm"]').getAttribute('aria-selected') === 'true');
-    const commRoot = await secRows.allInnerTexts();
-    assert.deepStrictEqual(commRoot.map((t) => t.split('\n').find((x) => /[א-ת]/.test(x))), ['תנ"ך', 'תלמוד בבלי']);
+    // --- One tree: a base book's commentaries open from its `מפרשים (N)` pill ------------------------------------
+    if (await tid('library-crumb-root').count()) await tid('library-crumb-root').click();
     await sec('תנ"ך').click();
     await sec('תורה', '[data-testid="library-column-1"]').click();
-    await tid('tree-book-1').waitFor(); // בראשית: the only base book with commentaries
-    assert.strictEqual(await tid('tree-book-2').count(), 0, 'במדבר has no commentaries: not listed');
-    await tid('tree-book-1').click();
+    await tid('tree-book-1').waitFor();
+    await tid('tree-book-2').waitFor(); // every base book is in the one tree, with or without commentaries
+    assert.strictEqual(await tid('tree-comm-2').count(), 0, 'במדבר has no commentaries: no pill');
+    assert.ok(cleanCorpus(await tid('tree-comm-1').innerText()).startsWith('מפרשים (8)'), await tid('tree-comm-1').innerText());
+    await tid('tree-comm-1').click();
     await tid('tree-open-base-1').waitFor();
+    assert.strictEqual(await tid('tree-comm-1').getAttribute('aria-expanded'), 'true');
     const comms = (await page.locator('[data-testid^="tree-commentary-"]').allInnerTexts()).map((t) => t.split('\n')[0]);
     assert.strictEqual(comms.length, 8, `all commentaries together: ${comms}`);
     const at = (n) => comms.findIndex((c) => c.includes(n));
@@ -1044,30 +1063,37 @@ try {
     await tid('tree-commentary-4').click(); // רש"י על בראשית opens in the reader
     await page.waitForURL(/\/reader/);
     await page.goBack();
-    await tid('library-mode-comm').waitFor();
+    await tid('tree-open-base-1').last().waitFor(); // the path (with the open commentaries) persists
+    // Tapping the book itself opens it (one tap, the pill is separate).
+    await tid('tree-book-1').last().click();
+    await page.waitForURL(/\/reader/);
+    await page.goBack();
+    await tid('library-filter').last().waitFor();
     // Bavli: Rashi first, Tosafot second.
-    await sec('תלמוד בבלי', '[data-testid="library-column-0"]').click().catch(() => undefined);
-    await tid('library-crumb-root').click();
-    await sec('תלמוד בבלי').click();
-    await tid('tree-book-12').click();
-    await tid('tree-open-base-12').waitFor();
+    await tid('library-crumb-root').last().click();
+    await sec('תלמוד בבלי').last().click();
+    await tid('tree-comm-12').last().click();
+    await tid('tree-open-base-12').last().waitFor();
     const shabbat = (await page.locator('[data-testid^="tree-commentary-"]').allInnerTexts()).map((t) => t.split('\n')[0]);
     assert.ok(shabbat[0].includes('רש"י') && shabbat[1].includes('תוספות'), `Rashi #1 on the Bavli, then Tosafot: ${shabbat}`);
     assert.ok((await page.locator('[data-testid^="tree-commentary-"]').first().innerText()).includes('עיקריים'), 'tier badge');
-    step('מפרשים לפי ספר: a base book lists all its commentaries together in rank order (Bavli: רש"י #1, תוספות #2)');
+    step('one tree: a base book opens on tap; its `מפרשים (N)` pill lists all its commentaries in rank order (Bavli: רש"י #1, תוספות #2)');
 
-    // Commentary filter: a commentator name finds the books it comments on.
-    await tid('library-crumb-root').click();
-    await tid('library-filter').fill('רש"י');
-    await tid('library-results').waitFor();
-    const byRashi = (await page.locator('[data-testid="library-results"] [data-testid^="tree-book-"]').allInnerTexts()).map((t) => t.split('\n')[0]);
-    assert.deepStrictEqual(byRashi, ['בראשית', 'שבת']);
-    await tid('library-filter-clear').click();
+    // The filter covers books AND commentaries: a commentator name finds its commentaries, each under its base book.
+    await tid('library-crumb-root').last().click();
+    await tid('library-filter').last().fill('רש"י');
+    await tid('library-results').last().waitFor();
+    const byRashi = (await page.locator('[data-testid="library-results"] [data-testid^="tree-commentary-"]').allInnerTexts()).map(cleanCorpus);
+    assert.ok(byRashi.some((t) => t.includes('רש"י על בראשית') && t.includes('בראשית')) && byRashi.some((t) => t.includes('שבת')), `every רש"י, with its base book: ${byRashi.join(' | ')}`);
+    // A book result's pill jumps to its commentaries in the tree.
+    await tid('library-filter').last().fill('בראשית');
+    await tid('tree-comm-1').last().click();
+    await tid('tree-open-base-1').last().waitFor();
+    assert.strictEqual(await tid('library-results').count(), 0, 'the pill left the filter for the tree');
+    step('filter: books, then commentaries (רש"י -> רש"י על בראשית / שבת); a result pill opens the book\'s commentaries in the tree');
 
-    await tid('library-mode-base').click();
-
-    // Themes: the segmented toggle follows the palette (accent fill), RTL stays.
-    const accentOf = () => tid('library-mode-base').evaluate((el) => getComputedStyle(el).backgroundColor);
+    // Themes: the open commentary pill follows the palette (accent fill), RTL stays.
+    const accentOf = () => tid('tree-comm-1').last().evaluate((el) => getComputedStyle(el).backgroundColor);
     assert.strictEqual(await accentOf(), 'rgb(138, 90, 18)', 'בהיר');
     for (const [theme, rgb] of [['sepia', 'rgb(139, 74, 28)'], ['dark', 'rgb(210, 174, 109)']]) {
       await page.evaluate((t) => {
@@ -1077,8 +1103,8 @@ try {
         localStorage.setItem(k, JSON.stringify(v));
       }, theme);
       await page.reload();
-      await tid('library-mode-base').last().waitFor({ timeout: 60000 });
-      await page.waitForFunction((c) => getComputedStyle([...document.querySelectorAll('[data-testid="library-mode-base"]')].pop()).backgroundColor === c, rgb, { timeout: 20000 });
+      await tid('tree-comm-1').last().waitFor({ timeout: 60000 });
+      await page.waitForFunction((c) => getComputedStyle([...document.querySelectorAll('[data-testid="tree-comm-1"]')].pop()).backgroundColor === c, rgb, { timeout: 20000 });
       assert.strictEqual(await tid('library-filter').last().evaluate((el) => getComputedStyle(el).textAlign), 'right');
       await shot(`library-${theme}`);
     }
@@ -1089,7 +1115,8 @@ try {
       localStorage.setItem(k, JSON.stringify(v));
     });
     await page.reload();
-    await tid('library-mode-base').last().waitFor({ timeout: 60000 });
+    await tid('library-crumb-root').last().waitFor({ timeout: 60000 });
+    await tid('library-crumb-root').last().click();
     step('בהיר / ספיה / כהה themes, RTL filter');
 
     // Persisted path + open a book from a column.

@@ -5,6 +5,7 @@
 import { useMemo } from 'react';
 
 import { useLibrary } from '../db/LibraryContext';
+import { allBooksInstalled } from '../../shared/bookPack';
 import { useBookLibrary } from '../state/bookLibraryStore';
 
 export interface BookAvailability {
@@ -20,6 +21,8 @@ export interface BookAvailability {
   failure: (bookId: number) => string | null;
   /** The book is in the cloud index (can be downloaded). */
   downloadable: (bookId: number) => boolean;
+  /** Every book of the cloud index is on the device: download buttons (Home toolbar, manager) are hidden. */
+  allInstalled: boolean;
 }
 
 export function useBookAvailability(): BookAvailability {
@@ -28,6 +31,8 @@ export function useBookAvailability(): BookAvailability {
   const busy = useBookLibrary((s) => s.busy);
   const failed = useBookLibrary((s) => s.failed);
   const enabled = lib.onDemand && !!index;
+  // One pass over the index per library generation / index load (not per render).
+  const allInstalled = useMemo(() => enabled && allBooksInstalled(index, lib.bookIndex.books), [enabled, index, lib.bookIndex]);
   return useMemo<BookAvailability>(() => {
     const has = (id: number) => lib.bookIndex.books.has(id);
     return {
@@ -37,6 +42,7 @@ export function useBookAvailability(): BookAvailability {
       busy: (id) => busy[id] != null,
       failure: (id) => failed[id] ?? null,
       downloadable: (id) => !!index && !has(id) && index.byApp.has(id),
+      allInstalled,
     };
-  }, [lib.bookIndex, index, busy, failed, enabled]);
+  }, [lib.bookIndex, index, busy, failed, enabled, allInstalled]);
 }

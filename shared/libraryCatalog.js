@@ -680,7 +680,7 @@ async function warmFilterKeys(catalog, pause, opts) {
         items.push([n.title || n.name, n.categoryPath, true]);
         if (n.bookId != null && !seenBase.has(n.bookId) && typeof catalog.commentariesOf === 'function') {
           seenBase.add(n.bookId);
-          for (const c of catalog.commentariesOf(n.bookId)) items.push([c.name, c.categoryPath, true]);
+          for (const c of catalog.commentariesOf(n.bookId)) items.push([c.name, c.categoryPath, true], [c.title, c.categoryPath, true]);
         }
       }
     }
@@ -710,6 +710,48 @@ function treeBookIds(nodes) {
   return out;
 }
 
+/**
+ * The Home library's ONE tree (no base / commentary views): every base book in its canonical section, then
+ * "מפרשים כלליים" (commentaries that name no single base book). A base book's own commentaries open from its row.
+ */
+function homeSections(catalog) {
+  const general = (catalog.commentarySections || []).filter((n) => n.kind === 'section' && n.name === GENERAL_COMMENTARIES);
+  return general.length ? catalog.sections.concat(general) : catalog.sections;
+}
+
+/**
+ * Live filter of the Home tree, flattened: the matching books of `homeSections` (tree order, `{ kind: 'node', node, where }`),
+ * then the commentaries of every base book whose title or commentator name matches (`{ kind: 'commentary', commentary,
+ * baseId, where }`, `where` ends with the base book). `רש"י` finds every רש"י; `רש"י בראשית` finds רש"י על בראשית.
+ */
+function filterHome(catalog, query) {
+  if (!catalog || !norm(query)) return [];
+  const match = titleMatcher(query);
+  const out = [];
+  const walk = (list, where) => {
+    for (const n of list) {
+      if (n.kind === 'section') walk(n.children || [], where.concat(n.name));
+      else out.push({ kind: 'node', node: n, where: where.join(' › ') });
+    }
+  };
+  walk(filterTree(homeSections(catalog), query), []);
+  const bases = (list, where) => {
+    for (const n of list) {
+      if (n.kind === 'section') bases(n.children || [], where.concat(n.name));
+      else if (n.kind === 'book' && n.bookId != null && n.commentaryCount) {
+        let at = null;
+        for (const c of catalog.commentariesOf(n.bookId)) {
+          if (!match(c.title, c.categoryPath) && !match(c.name, c.categoryPath)) continue;
+          if (at == null) at = where.concat(n.title || n.name).join(' › ');
+          out.push({ kind: 'commentary', commentary: c, baseId: n.bookId, where: at });
+        }
+      }
+    }
+  };
+  bases(catalog.sections, []);
+  return out;
+}
+
 module.exports = {
   buildLibraryCatalog,
   buildLibraryCatalogAsync,
@@ -720,6 +762,8 @@ module.exports = {
   titleMatcher,
   warmFilterKeys,
   treeBookIds,
+  homeSections,
+  filterHome,
   canon,
   GENERAL_COMMENTARIES,
   TOP_SECTIONS: Object.values(TOP).sort((a, b) => a[1] - b[1]).map((x) => x[0]),

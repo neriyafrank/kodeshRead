@@ -85,6 +85,11 @@ export function titleMatches(query: string, title: string, categoryPath?: string
 /** Pre-computes the live-filter keys of every name of a catalog cooperatively (once per catalog). */
 export function warmFilterKeys(catalog: LibraryCatalog, pause?: () => Promise<void>, opts?: { slice?: number; signal?: { aborted: boolean } }): Promise<number>;
 export function titleMatcher(query: string): (title: string, categoryPath?: string | null) => boolean;
+/** The Home library's one tree: base sections + "מפרשים כלליים". */
+export function homeSections(catalog: LibraryCatalog): CatalogNode[];
+export type HomeFilterHit = { kind: 'node'; node: CatalogNode; where: string } | { kind: 'commentary'; commentary: RankedCommentary; baseId: number; where: string };
+/** Live filter of the Home tree: matching books, then matching commentaries of every base book. */
+export function filterHome(catalog: LibraryCatalog, query: string): HomeFilterHit[];
 export function treeBookIds(nodes: CatalogNode[]): number[];
 export function canon(s: string): string;
 export const GENERAL_COMMENTARIES: string;

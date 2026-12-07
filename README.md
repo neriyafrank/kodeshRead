@@ -250,6 +250,10 @@ before, and a bare `בראשית` lists the book first with the parsha below it;
   the rightmost column; each tap opens the folder's sub-folders and books in a new column to its left. The
   active path is highlighted in every column and shown as a tappable breadcrumb. Shows ~2 columns on
   phones and 3–4 on tablets, with independent vertical scrolling. The selected path is saved.
+  One tree (no "base books / commentaries by book" switch): a book opens on tap; a book with commentaries
+  has a **מפרשים (N)** pill under its title that lists all of them in the next column. The filter finds books
+  and commentaries (`רש"י` lists every רש"י with its base book). Once every book is on the device, the
+  download buttons disappear (Home toolbar and the manager; updates and removal stay).
 
 ## Tabs & table of contents
 

@@ -7,6 +7,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useLibrary, useLibraryController } from '../../db/LibraryContext';
 import { confirmAsk } from '../../lib/notify';
+import { useBookAvailability } from '../../services/bookAvailability';
 import { loadBookIndex, planDownloadAll, useBookDownloads } from '../../services/bookLibrary';
 import { useBookLibrary } from '../../state/bookLibraryStore';
 import { radius, spacing, useThemedStyles, type Palette } from '../../theme';
@@ -20,6 +21,7 @@ export function DownloadedBooksCard() {
   const index = useBookLibrary((x) => x.index);
   const busyAny = useBookLibrary((x) => Object.keys(x.busy).length > 0);
   const downloads = useBookDownloads();
+  const allInstalled = useBookAvailability().allInstalled;
   const [msg, setMsg] = useState<string | null>(null);
   const [working, setWorking] = useState(false);
   if (!onDemand) return null;
@@ -56,7 +58,10 @@ export function DownloadedBooksCard() {
       if (p.mode === 'none') return setMsg('כל ספרי הענן כבר במכשיר');
       // A large gap is faster as the all-in-one archive (the cloud card above): same ids, nothing is lost.
       if (p.mode === 'archive') return setMsg(`חסרים ${mb(p.plan.bytes)}: הורדה כזו מהירה יותר כחבילה אחת: ״הורד ספרייה מלאה״ בכרטיס ״הספרייה״ שלמעלה`);
-      const r = await downloads.download(index.books.map((b) => b.appBookId), { bulk: true, label: `מוריד ${p.plan.entries.length} ספרים` });
+      const r = await downloads.download(
+        index.books.map((b) => b.appBookId),
+        { bulk: true, label: `מוריד ${p.plan.entries.length} ספרים` },
+      );
       setMsg(r.failed.length ? `${r.failed.length} ספרים לא ירדו: ${r.failed[0].message}` : `ירדו ${r.done.length} ספרים`);
     });
   const remove = async () => {
@@ -71,10 +76,13 @@ export function DownloadedBooksCard() {
     <View style={s.card} testID="downloaded-books-card">
       <Text style={s.title}>ספרים שהורדו</Text>
       <Text style={s.body} testID="downloaded-books-count">
-        {localBookCount ? `${localBookCount} ספרים במכשיר, זמינים בלי חיבור לאינטרנט.` : 'עדיין לא הורדו ספרים. לחיצה על ספר בספרייה מורידה ופותחת אותו, ואפשר לבחור כמה ספרים (״בחירת ספרים״) או מאגרים שלמים (למעלה).'}
+        {localBookCount
+          ? `${localBookCount} ספרים במכשיר${allInstalled ? ' (כל ספרי הספרייה)' : ''}, זמינים בלי חיבור לאינטרנט.`
+          : 'עדיין לא הורדו ספרים. לחיצה על ספר בספרייה מורידה ופותחת אותו, ואפשר לבחור כמה ספרים (״בחירת ספרים״) או מאגרים שלמים (למעלה).'}
       </Text>
       <View style={s.row}>
-        <Btn label="הורד את כל הספרים" onPress={all} disabled={disabled || !index} testID="downloaded-all" />
+        {/* Nothing to download once every cloud book is on the device. */}
+        {allInstalled ? null : <Btn label="הורד את כל הספרים" onPress={all} disabled={disabled || !index} testID="downloaded-all" />}
         {localBookCount ? <Btn label="בדוק עדכוני ספרים" onPress={check} disabled={disabled} testID="downloaded-check" secondary /> : null}
         {localBookCount ? <Btn label="עדכן ספרים" onPress={update} disabled={disabled} testID="downloaded-update" secondary /> : null}
       </View>

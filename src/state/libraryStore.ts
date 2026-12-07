@@ -10,14 +10,9 @@ interface LibraryUiState {
   /** Selected folder in each column of the columns browser, root first (category ids). */
   columnPath: number[];
   setColumnPath: (path: number[]) => void;
-  /** Library browser: base books | commentaries per base book (shared/libraryCatalog.js). */
-  catalogMode: 'base' | 'comm';
-  /** Selected node ids (sections, then a book) in each column of the canonical catalog browser. */
+  /** Selected node ids (sections, then a book whose commentaries are open) in each column of the canonical catalog browser. */
   catalogPath: string[];
-  setCatalogMode: (mode: 'base' | 'comm') => void;
   setCatalogPath: (path: string[]) => void;
-  /** Mode and path in one update (e.g. "מפרשים (N)" jumping to a book's commentaries). */
-  showCatalog: (mode: 'base' | 'comm', path: string[]) => void;
   toggle: (categoryId: number) => void;
   expandMany: (ids: number[]) => void;
   collapseAll: () => void;
@@ -29,11 +24,8 @@ export const useLibraryUi = create<LibraryUiState>()(
       expanded: {},
       columnPath: [],
       setColumnPath: (columnPath) => set({ columnPath }),
-      catalogMode: 'base',
       catalogPath: [],
-      setCatalogMode: (catalogMode) => set({ catalogMode, catalogPath: [] }),
       setCatalogPath: (catalogPath) => set({ catalogPath }),
-      showCatalog: (catalogMode, catalogPath) => set({ catalogMode, catalogPath }),
       toggle: (id) =>
         set((s) => {
           const next = { ...s.expanded };
@@ -49,7 +41,16 @@ export const useLibraryUi = create<LibraryUiState>()(
         }),
       collapseAll: () => set({ expanded: {} }),
     }),
-    { name: 'kodeshread.libraryUi', storage: createJSONStorage(() => AsyncStorage), version: 1 },
+    {
+      name: 'kodeshread.libraryUi',
+      storage: createJSONStorage(() => AsyncStorage),
+      // v2: one library tree (the base / commentary views and their `catalogMode` are gone; section ids are unchanged).
+      version: 2,
+      migrate: (persisted) => {
+        const { catalogMode: _gone, ...rest } = (persisted ?? {}) as Record<string, unknown>;
+        return rest as unknown as LibraryUiState;
+      },
+    },
   ),
 );
 
