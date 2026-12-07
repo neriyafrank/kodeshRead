@@ -2411,7 +2411,7 @@ async function finalizeSessionTests() {
     // manifest: the permissions the service needs are declared once by the existing plugins (no new permission)
     const perms = require('../plugins/withStreamingDownload').PERMISSIONS;
     assert.deepStrictEqual(perms, ['android.permission.FOREGROUND_SERVICE', 'android.permission.FOREGROUND_SERVICE_DATA_SYNC', 'android.permission.POST_NOTIFICATIONS', 'android.permission.WAKE_LOCK']);
-    assert.strictEqual(JSON.parse(src('app.json')).expo.android.versionCode, 2, 'versionCode unchanged');
+    assert.strictEqual(JSON.parse(src('app.json')).expo.android.versionCode, 3, 'versionCode = release 3');
   });
 }
 
@@ -2472,6 +2472,30 @@ async function streamingDownloadTests() {
     bad({ sources: [{ url: 'https://h/a', sha256: 'abc' }] }, /SHA-256/);
     bad({ sources: [{ url: 'https://h/a', size: -1 }] }, /non-negative/);
     bad({ expectedBytes: 1.5 }, /non-negative/);
+  });
+
+  await check('streaming: a stream that failed on its DATA falls back to the verified parts pipeline (never streamed again)', () => {
+    // The device report: the extended DB decoded 1 byte past its exact size (8,251,523,073 / 8,251,523,072), i.e. bytes
+    // damaged in transit tripped the decoder before part-02's SHA-256 was known.
+    const overrun = sd.streamErrorFrom({ ok: false, code: 'size', source: 'database', bytes: 8251523073, expected: 8251523072, host: 'release-assets.githubusercontent.com', message: 'the extracted database is larger than expected' });
+    assert.ok(sd.isStreamIntegrityError(overrun));
+    assert.ok(/נפגמו בדרך/.test(overrun.message) && !/\?/.test(overrun.message) && /8,251,523,073/.test(overrun.message), overrun.message);
+    assert.ok(/^CLOUD_DOWNLOAD_SIZE · database · 8,251,523,073 \/ 8,251,523,072 bytes/.test(overrun.diagnostic), overrun.diagnostic);
+    assert.ok(sd.isStreamIntegrityError(sd.streamErrorFrom({ ok: false, code: 'format', message: 'the archive is corrupt: CRC-32 mismatch' })));
+    assert.ok(sd.isStreamIntegrityError(sd.streamErrorFrom({ ok: false, code: 'checksum', source: 'extended_library.db.zip.part-02' })));
+    // Not data damage: the server's part size (a republished release), network, http, disk, cancel.
+    for (const r of [{ code: 'size', source: 'extended_library.db.zip.part-02', serverBytes: 5 }, { code: 'network' }, { code: 'http', httpStatus: 404 }, { code: 'disk' }, { code: 'range' }]) {
+      assert.ok(!sd.isStreamIntegrityError(sd.streamErrorFrom({ ok: false, ...r })), r.code);
+    }
+    assert.ok(!sd.isStreamIntegrityError(null) && !sd.isStreamIntegrityError(new Error('x')));
+    assert.strictEqual(sd.chooseCloudStrategy({ platform: 'android', streaming: true, resumableBytes: 0, streamFailed: true }), 'resumable');
+    assert.strictEqual(sd.chooseCloudStrategy({ platform: 'android', streaming: true, resumableBytes: 0, streamFailed: false }), 'streaming');
+    const cloud = fs.readFileSync(path.join(ROOT, 'src/services/cloudLibrary.ts'), 'utf8');
+    const body = cloud.slice(cloud.indexOf('async function downloadPackageTo('), cloud.indexOf('const partOf ='));
+    assert.ok(/streamFailed: streaming && \(await streamFailedOf\(io\)\)\.includes\(pkg\.fullZipSha256\)/.test(body), 'the strategy reads the recorded failure');
+    assert.ok(/isStreamIntegrityError\(e\)/.test(body) && /streamFailed: \[\.\.\.new Set/.test(body) && /hasRoomForParts\(pkg\)/.test(body), 'the failure is recorded and the package falls through to the parts pipeline');
+    assert.ok(body.indexOf('isStreamIntegrityError(e)') < body.indexOf('stageCloudLibrary('), 'the fallback runs in the same flow');
+    assert.ok(/streamFailed \}\);/.test(cloud) || /deltaFailed: failed, streamFailed/.test(cloud), 'kept across the flows of this release');
   });
 
   await check('streaming: fallback choice (Android module -> streaming; resumable bytes, iOS, web, Expo Go -> the existing pipeline)', () => {
@@ -9896,7 +9920,7 @@ async function navHistoryTests() {
     assert.strictEqual(nb[1].style, 'dark', 'windowLightNavigationBar = dark buttons before JS runs (Light default)');
     assert.ok(expo.plugins.includes('expo-status-bar'));
     assert.ok(JSON.parse(src('package.json')).dependencies['expo-navigation-bar'], 'dependency');
-    assert.strictEqual(expo.android.versionCode, 2, 'versionCode unchanged');
+    assert.strictEqual(expo.android.versionCode, 3, 'versionCode = release 3');
     const layout = src('src/app/_layout.tsx');
     assert.ok(layout.includes("from 'expo-navigation-bar'") && layout.includes('<NavigationBar style={theme.navigationBar} />'), 'navigation buttons follow the theme');
     assert.ok(layout.includes('<StatusBar style={theme.statusBar} />'), 'status bar follows the theme');
@@ -10297,7 +10321,7 @@ async function libraryHandoffTests() {
       const utils = fs.readFileSync(path.join(ROOT, 'src/db/dbUtils.ts'), 'utf8');
       assert.ok(utils.includes('releaseConnection(releasable(db)') && utils.includes('exec: (sql) => db.execAsync(sql), close: () => db.closeAsync()'));
       const appJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'app.json'), 'utf8'));
-      assert.strictEqual(appJson.expo.android.versionCode, 2, 'versionCode unchanged');
+      assert.strictEqual(appJson.expo.android.versionCode, 3, 'versionCode = release 3');
     });
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

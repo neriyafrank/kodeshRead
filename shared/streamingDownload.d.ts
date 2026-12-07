@@ -114,7 +114,9 @@ export function totalSourceBytes(spec: StreamSpec): number | null;
 export type StreamSpecExtra = Pick<StreamSpecInput, 'notificationTitle' | 'progressOffset' | 'progressTotal' | 'progressIntervalMs' | 'validateSqlite'>;
 export function specForCloudPackage(pkg: CloudPackageView, manifestUrl: string, dest: string, id?: string, extra?: StreamSpecExtra): StreamSpec;
 export function specForRelease(release: { manifest: ReleaseManifest | null; assetUrl: string; compression: Compression; size: number | null }, dest: string, id?: string, extra?: StreamSpecExtra): StreamSpec;
-export function chooseCloudStrategy(o: { preview?: boolean; platform?: string; streaming?: boolean; resumableBytes?: number }): CloudStrategy;
+export function chooseCloudStrategy(o: { preview?: boolean; platform?: string; streaming?: boolean; resumableBytes?: number; streamFailed?: boolean }): CloudStrategy;
+/** The stream failed on its data (decoded size / format / SHA-256): stage the package through the verified parts pipeline. */
+export function isStreamIntegrityError(e: unknown): boolean;
 export function chooseReleaseStrategy(o: { platform?: string; streaming?: boolean }): ReleaseStrategy;
 export function requiredFreeBytesStreaming(uncompressedDbBytes: number): number;
 /** `local`: the finalize job (parts on the device): "פורס את הספרייה…" instead of "מוריד…". */

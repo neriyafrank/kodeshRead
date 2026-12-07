@@ -192,14 +192,29 @@ function specForRelease(release, dest, id, extra) {
  *   'preview'    browser e2e (in-memory storage, the resumable JS engine)
  *   'none'       plain browser: no download at all
  *   'streaming'  Android with modules/streaming-download, and no resumable bytes of this package already on disk
- *   'resumable'  otherwise (iOS, Android without the module, or a paused / interrupted parts download to continue)
+ *   'resumable'  otherwise (iOS, Android without the module, a paused / interrupted parts download to continue, or
+ *                a package whose stream already failed on its DATA: `streamFailed`, see isStreamIntegrityError)
  */
 function chooseCloudStrategy(o) {
   const c = o || {};
   if (c.preview) return 'preview';
   if (c.platform === 'web') return 'none';
-  if (c.streaming && !(c.resumableBytes > 0)) return 'streaming';
+  if (c.streaming && !(c.resumableBytes > 0) && !c.streamFailed) return 'streaming';
   return 'resumable';
+}
+
+/**
+ * A stream that failed on its DATA, not on the network or the server: the decoded database overran / missed its exact
+ * size (`size` of `database`), the archive did not decode (`format`) or a SHA-256 did not match (`checksum`). The
+ * compressed bytes were damaged on the way (the per-part SHA-256 is only known at each part's end, so the decoder
+ * usually trips first). Streaming the same package again repeats the whole transfer with no part checks in between:
+ * the package goes through the resumable parts pipeline instead (every part verified, a corrupt part re-fetched alone).
+ */
+function isStreamIntegrityError(e) {
+  if (!e || typeof e !== 'object') return false;
+  const file = e.info ? e.info.file : null;
+  if (e.code === 'size') return file === 'database';
+  return e.code === 'format' || e.code === 'checksum';
 }
 
 /** How a single-file release is installed: 'streaming' | 'download-then-extract' (expo-file-system) | 'none' (web). */
@@ -804,6 +819,7 @@ module.exports = {
   specForCloudPackage,
   specForRelease,
   chooseCloudStrategy,
+  isStreamIntegrityError,
   chooseReleaseStrategy,
   requiredFreeBytesStreaming,
   streamProgress,

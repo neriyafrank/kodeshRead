@@ -395,6 +395,11 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > pipeline on iOS / Expo Go / when resumable bytes of the release exist; browser preview unchanged), `streamErrorFrom` (DownloadError
 > diagnostics) and `streamToFile`, the JS reference of the native contract. App: `src/services/streamingDownload.ts`, `cloudLibrary.ts`
 > `streamPackage` (job `streaming`, not pausable: only ביטול; storage rule = DBs + 500 MB), `coreLibrary.ts` `streamAndStageCore`.
+> A stream that fails on its DATA (`isStreamIntegrityError`: the decoded DB over / under its exact size = `size` of `database`, `format`,
+> `checksum`; bytes damaged in transit trip the decoder before the part's SHA-256 is known) is not streamed again: `downloadPackageTo`
+> records the package's `fullZipSha256` in the download state's `streamFailed` (kept across flows) and falls through, in the same flow, to
+> the resumable parts pipeline (every part verified, a corrupt part re-fetched alone; `chooseCloudStrategy({ streamFailed })` = resumable),
+> when zip + DB + margin fit. Self-tested (`streaming: a stream that failed on its DATA`).
 > Self-tested (section 19 `streaming:`), Kotlin on the JVM via `scripts/verify-streaming-kotlin.js`, `e2e:library`.
 
 > **Background library finalization (Android, no schema change):** a cloud download no longer stalls after its last byte. The whole flow
