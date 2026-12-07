@@ -662,9 +662,20 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > scope filter applied (`shared/libraryScope.js` `isExtraBooksDir` / `findExtraBooksRoots` / `mergeExtraTrees`; `scopedFs` never walks
 > an extra-books folder; `findBooksRoot` never picks `extraBooks/אוצריא`); `extra books:` log line + meta `extra_books`. Workflow input
 > `include_extra_books` (default true). Extra books are never core (`selectCoreBooks`): they ship in `extended_library.db`. Empty headings
-> (`<h2></h2>`, e.g. אורות התשובה) are left out of `toc_path` (`indexer.crumbOf`) and labelled in the TOC drawer by their sub-headings
-> (`tocColumns.buildTocTree` `labelUntitled`: `פרק א – פרק ג`, else `ללא כותרת`; display only). Sample fixture: the real
+> (`<h2></h2>`, e.g. אורות התשובה) are left out of `toc_path` (`indexer.crumbOf`) and are no TOC entries (see "Empty TOC headings"). Sample fixture: the real
 > `raw_library/sample/extraBooks/.../אורות התשובה.txt` (id 20, section מחשבה ומוסר). Self-tested (`extra books:`), `e2e:library` / `e2e:search`.
+
+> **Empty TOC headings (`shared/tocNormalize.js`, no schema change, no rebuild):** a heading whose title is empty / whitespace / bidi
+> marks only (`isBlankTitle`; SQL twin `sqlBlank(col)`) is NOT a TOC entry. `normalizeTocNodes(rows)` drops it and promotes its children to its
+> parent and level (descendants keep their distance; chained empties collapse; a leaf empty goes; start lines and document order kept;
+> idempotent, the input itself when nothing is blank). Used at query time by every TOC consumer: `tocColumns.buildTocTree` (Reader TOC drawer,
+> active-section tracking; the old `labelUntitled` "פרק א – פרק ג" label is gone), `bookParts.partsFromNodes` / `scopeTocNodes` / `level1Nodes`
+> (Tur parts, Library level-1 TOC; `fetchBookParts` also reads the children of an empty root), `libraryToc.tocPresence` (counts titled rows
+> only). Breadcrumbs: `tocCrumbs` / `formatCrumbs` (empty `toc_path` segments of older builds dropped) in `tabs.tabLocation`,
+> `search.formatTocPath`, `resultGroups.topSection`, `CommentaryPane` and the reader's heading depth. Build: `indexer.createBookParser` keeps an
+> empty heading as a ghost on the stack (it still closes its level) and writes no row; its sub-headings hang on the nearest titled ancestor at
+> the ghost's level (== `normalizeTocNodes` over an older build's rows). Self-tested (`empty headings:`), `e2e:library` (אורות התשובה level-1 +
+> Reader TOC), `e2e:reader` (a patched copy of the sample DB with the older rows).
 
 > **Incremental (delta) library updates (no schema change):** `shared/libraryDelta.js` + `scripts/library-delta.js`. CI: `stabilize`
 > (after build-db, before validate / book pack / split) rewrites the full build with STABLE ids from the newest

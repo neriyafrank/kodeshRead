@@ -2,7 +2,7 @@
  * The Library's level-1 table of contents: the expand button next to a book row (LibraryColumns) lists the first level of
  * the book's TOC right inside the Library; tapping an entry opens the reader at its line.
  *
- *   tocPresence(router, ids)          Set of the ids that have a TOC worth expanding (>= 2 TOC rows); one batched query per
+ *   tocPresence(router, ids)          Set of the ids that have a TOC worth expanding (>= 2 titled TOC rows); one batched query per
  *                                     database (a scalar `LIMIT 1 OFFSET 1` probe per book, covering index), cached per
  *                                     library generation (the router object), only unknown ids are queried
  *   fetchLevel1(router, book, part?)  [{ id, title, line }] = bookParts.level1Nodes of the book's TOC rows (of one Tur part:
@@ -15,6 +15,7 @@
 'use strict';
 
 const { level1Nodes, partsFromNodes, partByTitle } = require('./bookParts');
+const { sqlBlank } = require('./tocNormalize');
 
 const CHUNK = 400;
 const LEVEL1_CACHE = 200;
@@ -61,7 +62,8 @@ async function tocPresence(router, ids) {
         const chunk = list.slice(i, i + CHUNK);
         const sql =
           `SELECT b.id AS id FROM books b WHERE b.id IN (${chunk.map(() => '?').join(',')}) ` +
-          'AND (SELECT t.id FROM toc_nodes t WHERE t.book_id = b.id LIMIT 1 OFFSET 1) IS NOT NULL';
+          // Empty headings (`<h2></h2>`) are no entries (shared/tocNormalize.js): only titled rows count.
+          `AND (SELECT t.id FROM toc_nodes t WHERE t.book_id = b.id AND NOT ${sqlBlank('t.title')} LIMIT 1 OFFSET 1) IS NOT NULL`;
         const rows = await a.all(sql, chunk);
         const yes = new Set(rows.map((r) => Number(r.id)));
         for (const id of chunk) memo.set(id, yes.has(id));

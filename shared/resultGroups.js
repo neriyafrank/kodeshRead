@@ -151,7 +151,7 @@ function groupModeFor(scope) {
 
 /** First toc_path level ("פרק א > פסוק ב" -> "פרק א"). */
 function topSection(tocPath) {
-  const first = String(tocPath || '').split(/\s*>\s*/).filter(Boolean)[0];
+  const first = require('./tocNormalize').tocCrumbs(tocPath)[0];
   return first || '';
 }
 

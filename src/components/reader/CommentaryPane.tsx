@@ -94,6 +94,7 @@ import { ParagraphToolbar, useCopyMode, useCopyToast } from './CopyToolbar';
 import { SlidersIcon } from '../Icons';
 import { RichText } from '../RichText';
 import { isUndividedSimanBook, stripSoleSeif } from '../../../shared/undividedSiman';
+import { formatCrumbs, tocCrumbs } from '../../../shared/tocNormalize';
 
 type RankedGroup = Ranked<CommentaryGroup>;
 type ListRow =
@@ -191,7 +192,7 @@ const cardKey = (g: RankedGroup) => groupKey(g.bookId, !!g.isQuoting, !!g.isRefe
 /** Where a quoting card's commentary really is: "פרק לז · פסוק ב" (with its own base book when that is another one). */
 function quoteWhere(g: RankedGroup, e?: LinkedEntry): string {
   const q = e?.quote ?? g.entries[0]?.quote ?? g.quote;
-  const loc = q?.location || (e ?? g.entries[0])?.toc_path?.split(' > ').join(' · ') || '';
+  const loc = q?.location || formatCrumbs((e ?? g.entries[0])?.toc_path, ' · ');
   const base = q?.otherBase ? baseTitleOf(g.bookTitle) : '';
   return [base, loc].filter(Boolean).join(' · ');
 }
@@ -428,7 +429,7 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
   };
 
   const entrySize = Math.max(13, Math.round(fontSize * 0.88));
-  const crumbs = tocPath ? stripSoleSeif(tocPath, readBook).split(' > ') : [];
+  const crumbs = tocPath ? tocCrumbs(stripSoleSeif(tocPath, readBook)) : [];
   // Compact location for the title row: the chapter / daf level (parent of the verse), else the leaf. The Tur's leaf IS
   // the siman (its "(א)" is no se'if): "סימן א", never the part ("אורח חיים") nor "סימן א · סעיף א".
   const undivided = isUndividedSimanBook(bookTitle, readBook.categoryPath);
@@ -497,7 +498,7 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
 
   /** The commentary's own heading path ("דף ב. · שורה ה"); the book name is already visible. */
   const blockLabel = (g: RankedGroup) =>
-    g.isParallel && g.block ? g.block.refKey : g.block ? (g.entries[0]?.toc_path ?? stripSoleSeif(g.block.refKey, readBook).replace(/\|/g, ' > ')).split(' > ').join(' · ') : '';
+    g.isParallel && g.block ? g.block.refKey : g.block ? formatCrumbs(g.entries[0]?.toc_path ?? stripSoleSeif(g.block.refKey, readBook).replace(/\|/g, ' > '), ' · ') : '';
 
   const pinButton = (g: RankedGroup) => (
     <Pressable
@@ -678,7 +679,7 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
                   ) : null
                 ) : g.block || par ? null : (
                   <Text style={s.entryPath} numberOfLines={1}>
-                    {e.toc_path ? e.toc_path.split(' > ').join(' · ') : g.bookTitle}
+                    {formatCrumbs(e.toc_path, ' · ') || g.bookTitle}
                   </Text>
                 )}
                 <View style={s.entryRow}>

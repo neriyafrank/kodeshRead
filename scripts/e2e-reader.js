@@ -44,6 +44,33 @@ try {
   process.exit(2);
 }
 
+/**
+ * The sample library.db as an older build wrote אורות התשובה (book 20): an empty `<h2></h2>` TOC row (level 2) with
+ * פרק א-ג as its level-3 children, and breadcrumbs with an empty first segment (" > פרק א"). Returns the file's bytes.
+ */
+function legacyEmptyHeadingDb() {
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  const src = path.join(__dirname, '..', 'assets', 'db', 'library.db');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-legacy-'));
+  const file = path.join(dir, 'library.db');
+  fs.copyFileSync(src, file);
+  const { DatabaseSync } = require('node:sqlite');
+  const db = new DatabaseSync(file);
+  const chapters = db.prepare("SELECT id FROM toc_nodes WHERE book_id = 20 AND title LIKE 'פרק %' ORDER BY start_line").all();
+  assert.strictEqual(chapters.length, 3, 'sample אורות התשובה has פרק א-ג');
+  assert.strictEqual(db.prepare("SELECT COUNT(*) AS n FROM toc_nodes WHERE book_id = 20 AND trim(title) = ''").get().n, 0, 'the new build writes no empty row');
+  const id = db.prepare('SELECT MAX(id) + 1 AS id FROM toc_nodes').get().id;
+  db.prepare("INSERT INTO toc_nodes (id, book_id, parent_id, level, title, ref_key, start_line) VALUES (?, 20, NULL, 2, '', '', 14)").run(id);
+  db.prepare(`UPDATE toc_nodes SET parent_id = ?, level = 3 WHERE id IN (${chapters.map((c) => c.id).join(',')})`).run(id);
+  db.prepare("UPDATE paragraphs SET toc_path = ' > ' || toc_path WHERE book_id = 20 AND line_index >= 14 AND toc_path LIKE 'פרק %'").run();
+  db.close();
+  const bytes = fs.readFileSync(file);
+  fs.rmSync(dir, { recursive: true, force: true });
+  return bytes;
+}
+
 (async () => {
   const browser = await chromium.launch();
   const page = await browser.newPage({ viewport: { width: 400, height: 820 }, deviceScaleFactor: SHOTS ? 2 : 1 });
@@ -1530,6 +1557,52 @@ try {
     assert.ok(await tid('toc-col-1').isVisible(), 'docked TOC stays open after a jump');
     await shot('r6-tablet');
     step(`tablet: TOC docked beside the text (${Math.round(toc.width)}px, fit to its columns), stays open, labels flush right`);
+
+    // --- empty TOC headings in an OLDER database (runtime promotion, no rebuild) ---------------------------------------
+    // The sample is built without empty TOC rows; this copy puts back what older builds wrote for אורות התשובה (id 20):
+    // an empty level-2 row above פרק א-ג (level 3, its children) and " > פרק א" breadcrumbs. The app must still show the
+    // chapters at level 1 (Library level-1 TOC + Reader TOC), navigate to them and never show a leading separator.
+    {
+      const legacyDb = legacyEmptyHeadingDb();
+      const ctx = await browser.newContext({ viewport: { width: 400, height: 820 } });
+      const lp = await ctx.newPage();
+      const lerr = [];
+      lp.on('pageerror', (e) => lerr.push(String(e)));
+      let served = 0;
+      await lp.route(/library\.db/, (route) => (served++, route.fulfill({ status: 200, contentType: 'application/octet-stream', body: legacyDb })));
+      const ltid = (id) => lp.locator(`[data-testid="${id}"]`).last();
+      const lsec = (name, col) => lp.locator(`[data-testid="library-column-${col}"] [data-testid^="tree-sec-"]`, { hasText: name }).first();
+      await lp.goto(BASE + '/', { timeout: 180000 });
+      await ltid('quick-jump-input').waitFor({ timeout: 180000 });
+      for (const [name, col] of [['מחשבה ומוסר', 0], ['מחשבת ישראל', 1], ['מחברי זמננו', 2], ['כתבי הרב קוק', 3]]) await lsec(name, col).click();
+      await ltid('tree-toc-toggle-20').click({ timeout: 20000 });
+      await ltid('tree-toc-item-20-23').waitFor({ timeout: 10000 });
+      const lib = await lp.locator('[data-testid="library-column-5"] [data-testid^="tree-toc-item-20-"]').evaluateAll((els) => els.map((e) => [e.getAttribute('data-testid'), e.innerText.split('\n')[0].trim()]));
+      assert.deepStrictEqual(lib, [['tree-toc-item-20-3', 'הקדמה'], ['tree-toc-item-20-8', 'פתיחה'], ['tree-toc-item-20-15', 'פרק א'], ['tree-toc-item-20-23', 'פרק ב'], ['tree-toc-item-20-29', 'פרק ג']], 'older DB: Library level-1 TOC = promoted chapters');
+      await ltid('tree-toc-item-20-23').click();
+      await lp.waitForURL(/\/reader/);
+      await ltid('para-24').waitFor({ timeout: 30000 });
+      await lp.waitForTimeout(600);
+      const tab = (await lp.locator(ACTIVE_TAB).last().innerText()).split('\n').map((t) => t.trim()).filter(Boolean);
+      assert.deepStrictEqual(tab, ['אורות התשובה', 'פרק ב'], `older DB: the tab location has no empty crumb (${JSON.stringify(tab)})`);
+      await ltid('toc-button').click();
+      await ltid('toc-col-0').waitFor();
+      await lp.waitForTimeout(450);
+      const col0 = await lp.locator('[data-testid="toc-col-0"] [data-testid^="toc-node-"]').allInnerTexts();
+      assert.deepStrictEqual(col0.map((t) => t.replace(/[‎‏‹›]/g, '').trim()), ['הקדמה', 'פתיחה', 'פרק א', 'פרק ב', 'פרק ג'], 'older DB: Reader TOC level 1 = promoted chapters, no blank row');
+      assert.strictEqual(await lp.locator('[data-testid="toc-col-1"]').count(), 0, 'no second column for a removed empty heading');
+      await lp.locator('[data-testid="toc-col-0"] [data-testid^="toc-node-"]', { hasText: 'פרק ג' }).last().click();
+      await ltid('para-30').waitFor({ timeout: 10000 });
+      await lp.waitForFunction(() => {
+        const el = [...document.querySelectorAll('[data-testid="para-29"], [data-testid="para-30"]')].pop();
+        const r = el && el.getBoundingClientRect();
+        return r && r.top >= 0 && r.top < 400;
+      }, null, { timeout: 10000 });
+      assert.ok(served > 0, 'the older-format database was served');
+      assert.deepStrictEqual(lerr, [], 'older DB: no page errors');
+      await ctx.close();
+      step('empty TOC headings (older DB): Library level-1 TOC + Reader TOC show the promoted chapters, jump to פרק ב / פרק ג, tab "פרק ב" without an empty crumb');
+    }
 
     const real = errors.filter((e) => !/favicon|DevTools|Download the React DevTools|FTS5/.test(e));
     assert.deepStrictEqual(real, [], 'console errors');
