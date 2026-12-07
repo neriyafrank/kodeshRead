@@ -48,7 +48,7 @@ type Row =
   | { kind: 'commentary'; key: string; bookId: number; title: string; name: string; tier: string; leaf: boolean }
   | { kind: 'open-base'; key: string; bookId: number; title: string; bookTitle?: string; part?: string }
   /** One level-1 TOC entry of a book (its `תוכן עניינים` column). */
-  | { kind: 'toc'; key: string; target: TocTarget; title: string; line: number }
+  | { kind: 'toc'; key: string; target: TocTarget; title: string; line: number; range?: string }
   | { kind: 'toc-status'; key: string; target: TocTarget; state: 'loading' | 'error' };
 
 /** The book (or one part of the one-book Tur) a level-1 TOC belongs to. */
@@ -273,7 +273,9 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
   useEffect(() => {
     if (!tocTarget || tocLoaded) return;
     let alive = true;
-    fetchLevel1(router, { id: tocTarget.bookId, totalLines: lib.bookIndex.books.get(tocTarget.bookId)?.totalLines ?? 0 }, tocTarget.part)
+    const info = lib.bookIndex.books.get(tocTarget.bookId);
+    // Title + folder: a Shulchan Aruch book lists its halachot (הלכות ציצית ...) instead of simanim.
+    fetchLevel1(router, { id: tocTarget.bookId, totalLines: info?.totalLines ?? 0, title: info?.title ?? tocTarget.bookTitle, categoryPath: info?.categoryPath }, tocTarget.part)
       .then((entries) => alive && setEntry(tocTarget.key, entries))
       .catch((e) => {
         console.warn('level-1 toc failed', e);
@@ -289,7 +291,7 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
     const t = col.toc;
     if (!t) return col.rows;
     const d = tocData.get(t.key);
-    if (Array.isArray(d)) return hasLevel1(d) ? [...col.rows, ...d.map((e): Row => ({ kind: 'toc', key: `t${e.id}`, target: t, title: e.title, line: e.line }))] : col.rows;
+    if (Array.isArray(d)) return hasLevel1(d) ? [...col.rows, ...d.map((e): Row => ({ kind: 'toc', key: `t${e.id}`, target: t, title: e.title, line: e.line, range: e.range }))] : col.rows;
     return [...col.rows, { kind: 'toc-status', key: 'status', target: t, state: d === 'error' ? 'error' : 'loading' }];
   };
 
@@ -386,9 +388,16 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
           accessibilityRole="link"
           testID={`tree-toc-item-${t.testKey}-${row.line}`}
         >
-          <Text style={s.tocItemText} numberOfLines={2}>
-            {row.title}
-          </Text>
+          <View style={s.tocItemBody}>
+            <Text style={s.tocItemText} numberOfLines={2}>
+              {row.title}
+            </Text>
+            {row.range ? (
+              <Text style={s.tocItemRange} numberOfLines={1} testID={`tree-toc-range-${t.testKey}-${row.line}`}>
+                {row.range}
+              </Text>
+            ) : null}
+          </View>
           <Text style={s.chevron}>{LEFT_CHEVRON}</Text>
         </Pressable>
       );
@@ -730,7 +739,9 @@ const createStyles = (c: Palette) =>
     commPillOn: { backgroundColor: c.accent },
     commPillText: { fontSize: 12, fontWeight: '700', color: c.accent, ...alignRight },
     commPillTextOn: { color: c.surface },
-    tocItemText: { flex: 1, fontSize: 15, color: c.text, ...alignRight },
+    tocItemBody: { flex: 1 },
+    tocItemText: { fontSize: 15, color: c.text, ...alignRight },
+    tocItemRange: { fontSize: 12, color: c.textMuted, marginTop: 1, ...alignRight },
     activeBar: { position: 'absolute', start: 0, top: 0, bottom: 0, width: 3, backgroundColor: c.accent },
     pressed: { opacity: 0.7 },
     catName: { flex: 1, fontSize: 16, fontWeight: '600', color: c.text, ...alignRight },

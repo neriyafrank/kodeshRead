@@ -1213,8 +1213,36 @@ async function main() {
         const lone = [{ id: 1, parent_id: null, level: 1, title: 'ספר', start_line: 1 }, { id: 2, parent_id: 1, level: 2, title: 'פרק א', start_line: 2 }, { id: 3, parent_id: 1, level: 2, title: 'פרק ב', start_line: 5 }];
         assert.deepStrictEqual(bp.level1Nodes(lone).map((e) => e.title), ['פרק א', 'פרק ב']);
         assert.ok(!ltoc.hasLevel1(bp.level1Nodes(lone.slice(0, 1))) && !ltoc.hasLevel1([]) && ltoc.hasLevel1(bp.level1Nodes(lone)));
+        // Shulchan Aruch: the halachot (topic headers over the simanim), not the simanim; any other book is unchanged.
+        const ht = require('../shared/halachaTopics');
+        const T = (t, from, to) => ({ t, from, to });
+        const topicData = {
+          pending: false,
+          sa: { oc: [T('הלכות הנהגת אדם בבוקר', 1, 7), T('הלכות ציצית', 8, 24), T('הלכות תפילין', 25, 30)], yd: [T('הלכות שחיטה', 1, 10)], eh: [T('הלכות אישות', 1, 9)], cm: [T('הלכות דיינים', 1, 9)] },
+          tur: { oc: [T('הלכות ציצית', 8, 24)], yd: [T('הלכות שחיטה', 1, 10)], eh: [T('הלכות אישות', 1, 9)], cm: [T('הלכות דיינים', 1, 9)] },
+          turFallback: [],
+        };
+        const prevTopics = ht.setTopicData(topicData);
+        try {
+          const saBook = (await s.all('SELECT b.title AS title, c.path AS path FROM books b JOIN categories c ON c.id = b.category_id WHERE b.id = 17', []))[0];
+          const saL1 = await ltoc.fetchLevel1(counted, { id: 17, totalLines: 1e6, title: saBook.title, categoryPath: saBook.path });
+          assert.deepStrictEqual(saL1.map((e) => [e.title, e.range, e.topic]), [['הלכות הנהגת אדם בבוקר', 'סימן א – סימן ז', true], ['הלכות ציצית', 'סימן ח – סימן כד', true], ['הלכות תפילין', 'סימן כה – סימן ל', true]], 'שולחן ערוך: halachot');
+          const simanLines = (await s.all("SELECT title, start_line FROM toc_nodes WHERE book_id = 17 AND title IN ('סימן א', 'סימן ח', 'סימן כה') ORDER BY start_line", [])).map((r) => r.start_line);
+          assert.deepStrictEqual(saL1.map((e) => e.line), simanLines, 'a halacha opens at its first siman');
+          assert.deepStrictEqual((await ltoc.fetchLevel1(counted, { id: 17, totalLines: 1e6 })).slice(0, 2).map((e) => e.title), ['סימן א', 'סימן ב'], 'no title given: simanim');
+          assert.deepStrictEqual((await ltoc.fetchLevel1(counted, { id: 18, totalLines: 1e6, title: 'טור', categoryPath: 'הלכה/טור' }, 'יורה דעה')).map((e) => e.title), ['סימן א', 'סימן ב', 'סימן ג'], 'a Tur part keeps its simanim');
+          // A several-part work that follows the simanim (flat list, numbering restarts): every part's halachot, in order.
+          const flat = [...Array.from({ length: 30 }, (_, i) => i + 1), ...Array.from({ length: 10 }, (_, i) => i + 1)].map((n, i) => ({ id: i + 1, parent_id: null, level: 2, title: `סימן ${dict.intToHebrewNumeral(n)}`, start_line: 3 * i + 1 }));
+          assert.deepStrictEqual(ltoc.halachaEntries(flat, { title: 'ערוך השולחן', categoryPath: 'הלכה' }).map((e) => e.title), ['הלכות הנהגת אדם בבוקר', 'הלכות ציצית', 'הלכות תפילין', 'הלכות שחיטה']);
+          assert.strictEqual(ltoc.halachaEntries(flat, { title: 'בראשית', categoryPath: 'תנך/תורה' }), null, 'not a Shulchan Aruch book');
+          ht.setTopicData({ pending: true, sa: {}, tur: {} });
+          assert.strictEqual(ltoc.halachaEntries(flat, { title: 'ערוך השולחן', categoryPath: 'הלכה' }), null, 'no topic data: simanim');
+        } finally {
+          ht.setTopicData(prevTopics);
+        }
         const cols = fs.readFileSync(path.join(ROOT, 'src/components/LibraryColumns.tsx'), 'utf8');
         assert.ok(/'כווץ תוכן עניינים' : 'הרחב תוכן עניינים'/.test(cols) && /tree-toc-toggle-\$\{t\.testKey\}/.test(cols) && /tree-toc-item-\$\{t\.testKey\}-\$\{row\.line\}/.test(cols), 'toggle + items');
+        assert.ok(/categoryPath: info\?\.categoryPath \}, tocTarget\.part\)/.test(cols) && /tree-toc-range-/.test(cols), 'the column passes title + folder (halachot) and shows the siman range');
         assert.ok(/tree-part-\$\{bookId\}-\$\{n\.partIndex \?\? 0\}/.test(cols), 'part rows have their own testID');
       } finally {
         s.close();

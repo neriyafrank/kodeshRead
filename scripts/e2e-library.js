@@ -1115,6 +1115,37 @@ try {
     await tidL('library-column-2').waitFor({ timeout: 20000 });
     step('a level-1 entry opens טור יורה דעה at סימן ב (scoped window + TOC); the טור חושן משפט row opens at its start');
 
+    // Shulchan Aruch: the `תוכן` column lists its halachot (topic data injected, like e2e:reader), each with its simanim.
+    await page.evaluate(() => {
+      const T = (t, from, to) => ({ t, from, to });
+      globalThis.__KODESHREAD_HALACHA_TOPICS__ = {
+        pending: false,
+        sa: { oc: [T('הלכות הנהגת אדם בבוקר', 1, 7), T('הלכות ציצית', 8, 24), T('הלכות תפילין', 25, 30)], yd: [T('הלכות שחיטה', 1, 9)], eh: [T('הלכות אישות', 1, 9)], cm: [T('הלכות דיינים', 1, 9)] },
+        tur: { oc: [T('הלכות ציצית', 8, 24)], yd: [T('הלכות שחיטה', 1, 9)], eh: [T('הלכות אישות', 1, 9)], cm: [T('הלכות דיינים', 1, 9)] },
+        turFallback: [],
+      };
+    });
+    await tidL('library-crumb-root').click();
+    await sec('הלכה', '[data-testid="library-column-0"]').click();
+    await sec('שולחן ערוך', '[data-testid="library-column-1"]').click();
+    await tidL('tree-toc-toggle-17').waitFor({ timeout: 10000 });
+    await tidL('tree-toc-toggle-17').click();
+    await page.locator('[data-testid="library-column-3"] [data-testid^="tree-toc-item-17-"]').first().waitFor({ timeout: 10000 });
+    const saItems = page.locator('[data-testid="library-column-3"] [data-testid^="tree-toc-item-17-"]');
+    assert.deepStrictEqual((await saItems.allInnerTexts()).map((t) => t.split('\n')[0].replace(/[\u200e‹]/g, '').trim()), ['הלכות הנהגת אדם בבוקר', 'הלכות ציצית', 'הלכות תפילין'], 'שולחן ערוך: halachot, not simanim');
+    const saIds = await saItems.evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')));
+    const tzitzitId = saIds[1];
+    assert.strictEqual((await tidL(tzitzitId.replace('tree-toc-item-', 'tree-toc-range-')).innerText()).trim(), 'סימן ח – סימן כד', 'the simanim of the halacha');
+    await tidL(tzitzitId).click();
+    await page.waitForURL(/\/reader/);
+    const tzLine = Number(tzitzitId.split('-').pop());
+    await page.waitForFunction((line) => { const st = JSON.parse(localStorage.getItem('kodeshread.tabs')).state; const t = st.tabs.find((x) => x.tabId === st.activeTabId); return t && t.bookId === 17 && t.currentLineIndex === line; }, tzLine, { timeout: 10000 });
+    await tidL(`para-${tzLine}`).waitFor({ timeout: 20000 });
+    await page.goBack();
+    await tidL('library-column-2').waitFor({ timeout: 20000 });
+    await page.evaluate(() => { delete globalThis.__KODESHREAD_HALACHA_TOPICS__; });
+    step('שולחן ערוך: `תוכן` lists הלכות הנהגת אדם בבוקר / ציצית / תפילין (with סימן ח – סימן כד), a halacha opens at its first siman');
+
     // Other books: ▾ next to a book with a TOC (a tractate: its dapim), none for a book without one / with a single heading.
     await tidL('library-crumb-root').click();
     await sec('תנ"ך', '[data-testid="library-column-0"]').click();

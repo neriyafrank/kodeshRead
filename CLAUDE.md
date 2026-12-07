@@ -605,6 +605,9 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > topics grouped by the part title. `tabs.tabLocation(..., { part })` drops the part crumb. Library level-1 TOC (`shared/libraryToc.js`):
 > `tocPresence` (>= 2 TOC rows; one batched `LIMIT 1 OFFSET 1` probe per database for the rows a column shows, cached per router),
 > `fetchLevel1` (`bookParts.level1Nodes`: empty wrappers / a lone root skipped; per part; LRU 200 per router), `hasLevel1` (>= 2 entries).
+> Shulchan Aruch books (`halachaTopics.tocSectionOfBook` kind `sa`: the SA parts + works on its simanim, title + folder passed by
+> `LibraryColumns`) list their HALACHOT (`halachaEntries` = `groupTocTree` topic headers, `topic` + `range` `סימן ח – סימן כד` shown as
+> `tree-toc-range-<key>-<line>`; a tap opens the first siman); no topic data / nothing grouped = simanim; Tur parts keep simanim.
 > `LibraryColumns`: a `תוכן` pill (a11y `תוכן עניינים`) `tree-toc-toggle-<id>` / `-<id>-p<i>` = the `מפרשים (N)` pill's look and behaviour, beside it
 > under the title (`הרחב תוכן עניינים` / `כווץ תוכן עניינים`, `aria-expanded`; book rows and commentary rows, installed books only, hidden
 > while picking): it opens the entries in the NEXT column (path id `toc:<id>` / `toc:<id>-p<i>`, persisted like any column, title
