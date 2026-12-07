@@ -1,15 +1,15 @@
 /**
- * "הורדה לפי מאגרים" (library manager): tick whole corpora (תנ"ך, בבלי, משנה תורה, ... or a whole section such as מדרש /
- * שו"ת / חסידות), pick the commentary level (ללא / עיקריים / הכל) and download every missing book of them in one job
+ * "הורדה לפי מאגרים" (library manager): ONE list of non-overlapping corpora (תנ"ך, משנה, תלמוד בבלי, ..., הלכה with its works
+ * משנה תורה / שולחן ערוך / טור / שאר ספרי הלכה, מדרש, שו"ת, חסידות ...; every book is in exactly one), tick some, pick the commentary level (ללא / עיקריים / הכל) and download every missing book of them in one job
  * (the same per-book Range downloads as the tree: books already on the device are never fetched again). Each row shows
  * what the device already holds. "מחק מהמכשיר" removes the downloaded copies of the ticked corpora.
  * Groups and book sets: shared/corpusDownload.js.
  */
 import { useMemo, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { SLICES_MAX_BYTES } from '../../../shared/bookPack';
-import { corpusGroups, groupBookIds, groupStatus, selectionBookIds, statusText, type CommentaryLevel, type CorpusGroup } from '../../../shared/corpusDownload';
+import { checkState, corpusGroups, groupBookIds, groupStatus, selectionBookIds, statusText, toggleSelection, type CommentaryLevel, type CorpusGroup } from '../../../shared/corpusDownload';
 import { formatBytes } from '../../../shared/multipart';
 import { useLibrary } from '../../db/LibraryContext';
 import { useLibraryCatalog } from '../../db/useLibraryCatalog';
@@ -25,9 +25,6 @@ const LEVELS: [CommentaryLevel, string][] = [
   ['all', 'כל המפרשים'],
 ];
 
-/** "preset:tanach" -> "preset-tanach" (test ids). */
-const tid = (id: string) => id.replace(':', '-');
-const picked = (n: number) => (n === 1 ? 'נבחר מאגר אחד' : `נבחרו ${n} מאגרים`);
 const books = (n: number) => (n === 1 ? 'ספר אחד' : `${n.toLocaleString('he-IL')} ספרים`);
 
 export function CorpusDownloadCard() {
@@ -54,8 +51,12 @@ export function CorpusDownloadCard() {
 
   if (!lib.onDemand) return null;
 
-  const toggle = (id: string) => setSelected((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
-  const names = () => groups.filter((g) => selected.includes(g.id)).map((g) => g.label).join(', ');
+  /** Names of the selection: a fully ticked parent by its own name, else its ticked works. */
+  const names = () =>
+    groups
+      .filter((g) => (g.children ? checkState(selected, g) === 'on' : selected.includes(g.id) && !(g.parent && checkState(selected, groups.find((p) => p.id === g.parent)!) === 'on')))
+      .map((g) => g.label)
+      .join(', ');
 
   const download = async () => {
     if (!chosen.missing.length) return;
@@ -84,37 +85,34 @@ export function CorpusDownloadCard() {
   };
 
   const disabled = working || busyAny;
-  const section = (kind: CorpusGroup['kind'], title: string) => {
-    const list = rows.filter((r) => r.group.kind === kind);
-    if (!list.length) return null;
-    return (
-      <View style={s.section}>
-        <Text style={s.sectionTitle}>{title}</Text>
-        {list.map(({ group, status }) => {
-          const on = selected.includes(group.id);
-          return (
-            <Pressable
-              key={group.id}
-              onPress={() => toggle(group.id)}
-              style={({ pressed }) => [s.row, on && s.rowOn, pressed && s.pressed]}
-              accessibilityRole="checkbox"
-              aria-checked={on}
-              accessibilityState={{ checked: on }}
-              testID={`corpus-row-${tid(group.id)}`}
-            >
-              <Text style={[s.check, on && s.checkOn]}>{on ? '☑' : '☐'}</Text>
-              <View style={s.rowText}>
-                <Text style={s.rowLabel}>{group.label}</Text>
-                <Text style={[s.rowStatus, status.state === 'installed' && s.rowDone]} testID={`corpus-status-${tid(group.id)}`}>
-                  {isolateLtr(statusText(status, formatBytes))}
-                </Text>
-              </View>
-            </Pressable>
-          );
-        })}
-      </View>
-    );
-  };
+  // ONE list: every book is in exactly one corpus; הלכה is a parent row over its works (indented below it).
+  const list = (
+    <View style={s.section}>
+      {rows.map(({ group, status }) => {
+        const state = checkState(selected, group);
+        const on = state === 'on';
+        return (
+          <Pressable
+            key={group.id}
+            onPress={() => setSelected((cur) => toggleSelection(cur, group))}
+            style={({ pressed }) => [s.row, group.parent && s.child, on && s.rowOn, pressed && s.pressed]}
+            accessibilityRole="checkbox"
+            aria-checked={state === 'some' ? 'mixed' : on}
+            accessibilityState={{ checked: state === 'some' ? 'mixed' : on }}
+            testID={`corpus-row-${group.id}`}
+          >
+            <Text style={[s.check, state !== 'off' && s.checkOn]}>{on ? '☑' : state === 'some' ? '▣' : '☐'}</Text>
+            <View style={s.rowText}>
+              <Text style={[s.rowLabel, group.parent && s.childLabel]}>{group.label}</Text>
+              <Text style={[s.rowStatus, status.state === 'installed' && s.rowDone]} testID={`corpus-status-${group.id}`}>
+                {isolateLtr(statusText(status, formatBytes))}
+              </Text>
+            </View>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
 
   return (
     <View style={s.card} testID="corpus-download-card">
@@ -144,14 +142,13 @@ export function CorpusDownloadCard() {
               </Pressable>
             ))}
           </View>
-          {section('preset', 'מאגרים מרכזיים')}
-          {section('shelf', 'כל מדורי הספרייה')}
+          {list}
           <Text style={s.summary} testID="corpus-summary">
             {selected.length
               ? isolateLtr(
                   chosen.missing.length
-                    ? `${picked(selected.length)} · להורדה ${books(chosen.missing.length)} (${formatBytes(chosen.missingBytes)})`
-                    : `${picked(selected.length)} · כל ${books(chosen.total)} כבר במכשיר`,
+                    ? `נבחרו: ${names()} · להורדה ${books(chosen.missing.length)} (${formatBytes(chosen.missingBytes)})`
+                    : `נבחרו: ${names()} · כל ${books(chosen.total)} כבר במכשיר`,
                 )
               : 'סמנו מאגר אחד או יותר'}
           </Text>
@@ -195,9 +192,11 @@ const createStyles = (c: Palette) =>
     levelText: { color: c.textMuted, fontSize: 13, fontWeight: '600' },
     levelTextOn: { color: c.surface },
     section: { gap: 2 },
-    sectionTitle: { color: c.textMuted, fontSize: 13, fontWeight: '700', marginTop: spacing.sm, ...alignRight },
     row: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 44, paddingVertical: 6, paddingHorizontal: spacing.sm, borderRadius: radius.sm },
     rowOn: { backgroundColor: c.accentSoft },
+    // A work under its section (הלכה): indented on the RTL start side (web lays rows out in an LTR document, see lib/direction).
+    child: Platform.OS === 'web' ? { marginRight: spacing.xl } : { marginStart: spacing.xl },
+    childLabel: { fontSize: 14, fontWeight: '600' },
     check: { fontSize: 20, color: c.textMuted, width: 26, textAlign: 'center' },
     checkOn: { color: c.accent },
     rowText: { flex: 1, gap: 1 },

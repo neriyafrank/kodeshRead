@@ -448,19 +448,22 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > count, size, build date, the main download / expand / resume action, `בדוק עדכונים`) + a collapsed-by-default `מתקדם / ייבוא ידני`
 > accordion (`advanced-toggle`: technical stats, `CloudPackageDetails`, custom URL + `הורד והתקן`, build from Otzaria folder, destructive remove).
 >
-> **Download by corpus (`הורדה לפי מאגרים`, on-demand libraries, no schema change):** `shared/corpusDownload.js` groups the cloud catalog
-> (index + pairing) into `preset` corpora (`corpora.js` base presets: תנ"ך, משנה, בבלי, ירושלמי, משנה תורה, שולחן ערוך = base books only) and
-> `shelf` corpora (every `linkCategories.LINK_CATEGORIES` top section; the shelves together hold every cloud book once). Levels = the tree's
-> ללא / עיקריים / הכל (`expandWithCommentaries`; `all` on a shelf also brings the shelf's unpaired books); `groupStatus` = installed /
-> partial / none + missing bytes. `CorpusDownloadCard.tsx` (manager, after `CloudLibraryCard`): `corpus-level-*`, `corpus-row-<kind>-<id>`
-> checkboxes with `corpus-status-*`, `corpus-summary`, `corpus-download` (missing books only, one bulk job; confirm above
-> `SLICES_MAX_BYTES`), `corpus-remove` (downloaded copies of the ticked corpora; `Library.localIds`), `corpus-clear`. Entry points: the tree
+> **Download by corpus (`הורדה לפי מאגרים`, on-demand libraries, no schema change):** `shared/corpusDownload.js` = ONE non-overlapping list
+> (every cloud book in exactly one corpus, `leafOf(folder)`): each `linkCategories.LINK_CATEGORIES` top section is one corpus, except תלמוד =
+> `bavli` | `yerushalmi` (top folder) and הלכה = a PARENT row over its works (`corpusOf`: `rambam` משנה תורה | `shulchan-aruch` | `tur` |
+> `halacha-other` שאר ספרי הלכה; the selection is a set of leaves, `toggleSelection` / `checkState` on / some / off). No preset list next to the
+> sections (it duplicated תנ"ך / בבלי vs תלמוד). Levels = the tree's ללא / עיקריים / הכל (`expandWithCommentaries`; `all` also brings the corpus's
+> other books); `groupStatus` = installed / partial / none + missing bytes. `CorpusDownloadCard.tsx` (manager, after `CloudLibraryCard`):
+> `corpus-level-*`, `corpus-row-<id>` checkboxes (works indented under הלכה) with `corpus-status-<id>`, `corpus-summary` (`נבחרו: <names>`),
+> `corpus-download` (missing books only, one bulk job; confirm above `SLICES_MAX_BYTES`), `corpus-remove` (downloaded copies of the ticked corpora;
+> `Library.localIds`), `corpus-clear`. Entry points: the tree
 > toolbar `open-corpus-download` (`מאגרים`), onboarding screen 3 `onboarding-pick-corpora` (marks seen, Home + manager). Manager audit: the
 > advanced URL defaults to the cloud `library-manifest.json` (`releases/latest` is the APK release: the old `manifest.json` default was a 404);
 > `fetchReleaseInfo` returns a multi-part cloud manifest as `cloud` and `הורד והתקן מהכתובת` installs it through `downloadCloud` (checks the
 > URL first when it was not checked); `remove-core` = `הסר את חבילת הספרייה` (on-demand books stay); the cloud card's `בדוק עדכונים` also
 > refreshes the book index; onboarding screen 3 says so when books were already downloaded (`subtitleSome`). Self-tested (`on-demand: download
-> by corpus`), `e2e:library` (status, בבלי download, remove, onboarding shortcut).
+> by corpus`, incl. the partition of `otzaria_index_only.txt`), `e2e:library` (no duplicate rows, הלכה parent, status, בבלי download, remove,
+> onboarding shortcut).
 
 > **APK on GitHub Actions:** `.github/workflows/build-android-apk.yml` (workflow_dispatch, `publish_release` input) builds the
 > arm64 APK on `ubuntu-latest` without EAS (`db:ensure` -> `expo prebuild` -> `assembleRelease` -> `keren-zavit-<short-sha>.apk`,

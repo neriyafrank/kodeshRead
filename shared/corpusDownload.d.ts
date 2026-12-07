@@ -1,9 +1,15 @@
 export type CommentaryLevel = 'none' | 'main' | 'all';
 export const LEVELS: CommentaryLevel[];
-export interface CorpusGroup {
+export interface CorpusRow {
   id: string;
   label: string;
-  kind: 'preset' | 'shelf';
+  /** Leaf of a parent row (הלכה). */
+  parent?: string;
+  /** Parent row: its leaf ids. */
+  children?: string[];
+}
+export const ROWS: CorpusRow[];
+export interface CorpusGroup extends CorpusRow {
   baseIds: number[];
   shelfIds: number[];
 }
@@ -22,8 +28,11 @@ export interface GroupStatus {
   missingBytes: number;
   state: 'installed' | 'partial' | 'none' | 'empty';
 }
+export function leafOf(categoryPath: string): string;
 export function corpusGroups(catalog: CorpusCatalog, o?: CloudFilter): CorpusGroup[];
 export function groupBookIds(catalog: CorpusCatalog, group: CorpusGroup, level: CommentaryLevel, o?: CloudFilter): number[];
 export function selectionBookIds(catalog: CorpusCatalog, groups: CorpusGroup[], selected: string[], level: CommentaryLevel, o?: CloudFilter): number[];
+export function toggleSelection(selected: string[], group: CorpusRow): string[];
+export function checkState(selected: string[], group: CorpusRow): 'on' | 'some' | 'off';
 export function groupStatus(ids: number[], o?: { installed?: { has(id: number): boolean }; sizeOf?: (id: number) => number }): GroupStatus;
 export function statusText(st: GroupStatus, fmtBytes?: (n: number) => string): string;

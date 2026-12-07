@@ -629,36 +629,46 @@ try {
 
     // הורדה לפי מאגרים: the whole תנ"ך corpus, base books only, in one job; status per corpus; remove again.
     await tid('corpus-download-card').waitFor();
-    await tid('corpus-row-preset-tanach').waitFor({ timeout: 30000 });
-    for (const id of ['corpus-row-shelf-tanach', 'corpus-level-none', 'corpus-level-main', 'corpus-level-all']) assert.strictEqual(await tid(id).count(), 1, id);
+    await tid('corpus-row-tanach').waitFor({ timeout: 30000 });
+    for (const id of ['corpus-row-bavli', 'corpus-row-halacha', 'corpus-row-shulchan-aruch', 'corpus-level-none', 'corpus-level-main', 'corpus-level-all']) assert.strictEqual(await tid(id).count(), 1, id);
+    // ONE list, no overlap: no section next to a preset of the same books (no second תנ"ך, no "תלמוד" next to "בבלי").
+    for (const id of ['corpus-row-talmud', 'corpus-row-preset-tanach', 'corpus-row-shelf-tanach']) assert.strictEqual(await tid(id).count(), 0, `${id} is gone`);
+    const corpusLabels = await page.$$eval('[data-testid^="corpus-row-"]', (els) => els.map((e) => e.innerText.split('\n').map((t) => t.trim()).find((t) => t && !/^[☐☑▣]$/.test(t))));
+    assert.strictEqual(new Set(corpusLabels).size, corpusLabels.length, `every corpus once: ${corpusLabels.join(', ')}`);
+    // הלכה is the parent of its works: ticking it ticks שולחן ערוך; tapping it again clears.
+    await tid('corpus-row-halacha').click();
+    assert.strictEqual(await tid('corpus-row-shulchan-aruch').getAttribute('aria-checked'), 'true', 'the parent ticks its works');
+    assert.ok(cleanCorpus(await tid('corpus-summary').innerText()).includes('נבחרו: הלכה'), await tid('corpus-summary').innerText());
+    await tid('corpus-row-halacha').click();
+    assert.strictEqual(await tid('corpus-row-shulchan-aruch').getAttribute('aria-checked'), 'false');
     assert.strictEqual(await tid('corpus-download').getAttribute('aria-disabled'), 'true', 'nothing selected: download disabled');
     assert.ok((await tid('corpus-summary').innerText()).includes('סמנו'), 'empty selection hint');
     await tid('corpus-level-none').click();
     // בראשית and במדבר (the sample's תנ"ך base books) were downloaded above: the corpus is complete without commentaries.
-    await page.waitForFunction(() => /✓ במכשיר/.test(document.querySelector('[data-testid="corpus-status-preset-tanach"]')?.textContent || ''), null, { timeout: 10000 });
+    await page.waitForFunction(() => /✓ במכשיר/.test(document.querySelector('[data-testid="corpus-status-tanach"]')?.textContent || ''), null, { timeout: 10000 });
     await tid('corpus-level-all').click();
-    assert.ok(!/✓ במכשיר/.test(cleanCorpus(await tid('corpus-status-preset-tanach').innerText())), 'with every commentary the corpus is incomplete again');
+    assert.ok(!/✓ במכשיר/.test(cleanCorpus(await tid('corpus-status-tanach').innerText())), 'with every commentary the corpus is incomplete again');
     await tid('corpus-level-none').click();
     step('corpus status: תנ"ך without commentaries = ✓ במכשיר (its books were downloaded one by one); with all commentaries it is incomplete');
     const bavliBase = bookIndex.books.filter((b) => !b.isCommentary && /בבלי/.test(b.category || ''));
-    assert.ok(/ספרים ·/.test(cleanCorpus(await tid('corpus-status-preset-bavli').innerText())), 'בבלי: nothing on the device yet');
-    await tid('corpus-row-preset-bavli').click();
-    assert.strictEqual(await tid('corpus-row-preset-bavli').getAttribute('aria-checked'), 'true');
+    assert.ok(/ספרים ·/.test(cleanCorpus(await tid('corpus-status-bavli').innerText())), 'בבלי: nothing on the device yet');
+    await tid('corpus-row-bavli').click();
+    assert.strictEqual(await tid('corpus-row-bavli').getAttribute('aria-checked'), 'true');
     const sumText = cleanCorpus(await tid('corpus-summary').innerText());
-    assert.ok(sumText.includes('נבחר מאגר אחד') && sumText.includes(`להורדה ${bavliBase.length} ספרים`), sumText);
+    assert.ok(sumText.includes('נבחרו: תלמוד בבלי') && sumText.includes(`להורדה ${bavliBase.length} ספרים`), sumText);
     await shot('ondemand-corpora');
     bookNet.requests.length = 0;
     await tid('corpus-download').click();
-    await page.waitForFunction(() => /✓ במכשיר/.test(document.querySelector('[data-testid="corpus-status-preset-bavli"]')?.textContent || ''), null, { timeout: 60000 });
+    await page.waitForFunction(() => /✓ במכשיר/.test(document.querySelector('[data-testid="corpus-status-bavli"]')?.textContent || ''), null, { timeout: 60000 });
     assert.ok(bookNet.requests.some((r) => r.startsWith('range:')), 'the corpus was fetched with Range requests');
-    assert.strictEqual(await tid('corpus-row-preset-bavli').getAttribute('aria-checked'), 'false', 'the selection clears after a complete download');
+    assert.strictEqual(await tid('corpus-row-bavli').getAttribute('aria-checked'), 'false', 'the selection clears after a complete download');
     step('corpus download: "בבלי" without commentaries downloads every missing tractate in one job; its row turns ✓ במכשיר');
     // Ticked again: nothing to download, the downloaded copies can be removed (the confirm dialog is accepted).
-    await tid('corpus-row-preset-bavli').click();
+    await tid('corpus-row-bavli').click();
     assert.ok(cleanCorpus(await tid('corpus-summary').innerText()).includes('כבר במכשיר'));
     assert.strictEqual(await tid('corpus-download').getAttribute('aria-disabled'), 'true', 'all there: nothing to download');
     await tid('corpus-remove').click();
-    await page.waitForFunction(() => !/✓ במכשיר/.test(document.querySelector('[data-testid="corpus-status-preset-bavli"]')?.textContent || ''), null, { timeout: 30000 });
+    await page.waitForFunction(() => !/✓ במכשיר/.test(document.querySelector('[data-testid="corpus-status-bavli"]')?.textContent || ''), null, { timeout: 30000 });
     await tid('corpus-clear').click();
     assert.strictEqual(await tid('corpus-remove').count(), 0);
     step('corpus remove: the downloaded copies of a ticked corpus are deleted (they turn ☁ again)');

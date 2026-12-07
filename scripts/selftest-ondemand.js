@@ -457,36 +457,56 @@ async function onDemandBooksTests({ check, ROOT, openWritable, openDb }) {
     assert.ok(c);
   });
 
-  await check('on-demand: download by corpus (מאגרים): presets = base books, shelves cover every book, commentary levels, device status', () => {
+  await check('on-demand: download by corpus (מאגרים): ONE non-overlapping list, הלכה = parent of its works, commentary levels, device status', () => {
     const cd = require(path.join(ROOT, 'shared/corpusDownload.js'));
     const catalog = libraryCatalog.buildLibraryCatalog(bp.catalogDataFromIndex(index));
     const cloud = { inCloud: (id) => index.byApp.has(id) };
     const groups = cd.corpusGroups(catalog, cloud);
     const byId = new Map(groups.map((g) => [g.id, g]));
-    const tanach = byId.get('preset:tanach');
-    assert.ok(tanach && tanach.kind === 'preset' && tanach.label === 'תנ"ך', groups.map((g) => g.id).join());
+    const ids = groups.map((g) => g.id);
+    // No overlap: every cloud book is in exactly one leaf; no preset duplicates a section (no "תנ"ך" twice, no "בבלי" next to "תלמוד").
+    const leaves = groups.filter((g) => !g.children);
+    const all = leaves.flatMap((g) => g.shelfIds);
+    assert.strictEqual(new Set(all).size, all.length, 'one corpus per book');
+    assert.deepStrictEqual([...all].sort((x, y) => x - y), index.books.map((b) => b.appBookId).sort((x, y) => x - y), 'the corpora cover the whole cloud library');
+    assert.strictEqual(new Set(groups.map((g) => g.label)).size, groups.length, `unique labels: ${groups.map((g) => g.label).join(', ')}`);
+    assert.ok(!ids.includes('talmud'), 'תלמוד is split into בבלי / ירושלמי');
+    assert.deepStrictEqual(ids.slice(0, 3), ['tanach', 'mishna', 'bavli'], ids.join());
+    const halacha = byId.get('halacha');
+    assert.ok(halacha && halacha.children.includes('shulchan-aruch') && byId.get('shulchan-aruch').parent === 'halacha', 'שולחן ערוך is a work under הלכה');
+    assert.deepStrictEqual(halacha.shelfIds, halacha.children.flatMap((id) => byId.get(id).shelfIds), 'a parent = the union of its works');
+    // The full library map: the same partition, every folder in exactly one corpus.
+    const counts = {};
+    for (const line of fs.readFileSync(path.join(ROOT, 'otzaria_index_only.txt'), 'utf8').split('\n')) {
+      if (!line.endsWith('.txt')) continue;
+      const leaf = cd.leafOf(line.replace(/^\.\//, '').split('/').slice(0, -1).join('/'));
+      counts[leaf] = (counts[leaf] || 0) + 1;
+    }
+    for (const k of ['tanach', 'mishna', 'tosefta', 'bavli', 'yerushalmi', 'midrash', 'rambam', 'shulchan-aruch', 'tur', 'halacha-other', 'responsa', 'kabbalah', 'chasidut']) assert.ok(counts[k] > 0, `full library: ${k} (${JSON.stringify(counts)})`);
+    assert.ok(counts.rambam > 1000 && counts.bavli > 1000 && counts.yerushalmi > 100, JSON.stringify(counts));
+    // Selection: a parent ticks all its works; tapping it again clears them; a single work = partial parent.
+    let sel = cd.toggleSelection([], halacha);
+    assert.deepStrictEqual(sel.sort(), [...halacha.children].sort());
+    assert.strictEqual(cd.checkState(sel, halacha), 'on');
+    assert.deepStrictEqual(cd.toggleSelection(sel, halacha), []);
+    sel = cd.toggleSelection([], byId.get('shulchan-aruch'));
+    assert.strictEqual(cd.checkState(sel, halacha), halacha.children.length > 1 ? 'some' : 'on');
+    // Commentary levels: none = base, main = + top commentaries, all = + every paired one and the rest of the corpus.
+    const tanach = byId.get('tanach');
     const gen = index.books.find((b) => b.title === 'בראשית' && !b.isCommentary);
-    assert.ok(tanach.baseIds.includes(gen.appBookId), 'בראשית is in the תנ"ך preset');
-    for (const g of groups.filter((x) => x.kind === 'preset')) for (const id of g.baseIds) assert.ok(!catalog.isCommentary(id), `${g.label}: base books only`);
-    assert.ok(groups.every((g) => g.baseIds.length || g.shelfIds.length), 'empty groups are left out');
-    // The shelves together hold every cloud book exactly once.
-    const shelved = groups.filter((g) => g.kind === 'shelf').flatMap((g) => g.shelfIds);
-    assert.strictEqual(new Set(shelved).size, shelved.length, 'one shelf per book');
-    assert.deepStrictEqual([...shelved].sort((x, y) => x - y), index.books.map((b) => b.appBookId).sort((x, y) => x - y), 'shelves cover the whole cloud library');
-    // Commentary levels: none = base, main = + top commentaries, all = + every paired one and the rest of the shelf.
+    assert.ok(tanach.baseIds.includes(gen.appBookId));
+    for (const g of leaves) for (const id of g.baseIds) assert.ok(!catalog.isCommentary(id), `${g.label}: base books only`);
     const none = cd.groupBookIds(catalog, tanach, 'none', cloud);
     const main = cd.groupBookIds(catalog, tanach, 'main', cloud);
-    const all = cd.groupBookIds(catalog, tanach, 'all', cloud);
+    const every = cd.groupBookIds(catalog, tanach, 'all', cloud);
     assert.deepStrictEqual(none, tanach.baseIds);
-    assert.ok(main.length > none.length && all.length >= main.length, `${none.length} / ${main.length} / ${all.length}`);
+    assert.ok(main.length > none.length && every.length >= main.length, `${none.length} / ${main.length} / ${every.length}`);
     assert.ok(main.includes(catalog.commentariesOf(gen.appBookId)[0].bookId), 'the first commentary (Onkelos) comes with ״עיקריים״');
-    for (const c of catalog.commentariesOf(gen.appBookId)) assert.ok(all.includes(c.bookId), `${c.name} comes with ״הכל״`);
-    const shelf = byId.get('shelf:tanach');
-    for (const id of shelf.shelfIds) assert.ok(cd.groupBookIds(catalog, shelf, 'all', cloud).includes(id), 'a whole shelf with ״הכל״');
-    // A selection of several groups: union without duplicates, personal books never.
-    const sel = cd.selectionBookIds(catalog, groups, ['preset:tanach', 'shelf:tanach'], 'main', cloud);
-    assert.strictEqual(new Set(sel).size, sel.length, 'no duplicates');
-    assert.ok(sel.every((id) => index.byApp.has(id)), 'only cloud books');
+    for (const c of catalog.commentariesOf(gen.appBookId)) assert.ok(every.includes(c.bookId), `${c.name} comes with ״הכל״`);
+    for (const id of tanach.shelfIds) assert.ok(every.includes(id), 'the whole corpus with ״הכל״');
+    const picked = cd.selectionBookIds(catalog, groups, ['tanach', 'bavli'], 'main', cloud);
+    assert.strictEqual(new Set(picked).size, picked.length, 'no duplicates');
+    assert.ok(picked.every((id) => index.byApp.has(id)), 'only cloud books');
     assert.deepStrictEqual(cd.selectionBookIds(catalog, groups, [], 'all', cloud), []);
     // Device status: installed / partial / none, missing bytes from the index.
     const sizeOf = (id) => index.byApp.get(id).length;

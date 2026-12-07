@@ -413,8 +413,9 @@ Nothing is bundled in the APK. On the device there are two SQLite databases in t
   * *Multi-select*: `בחירת ספרים` ticks books or whole folders and a commentary level (ללא / עיקריים / הכל);
     `הורד הכל` downloads every missing book (or leaves a big gap to the all-in-one archive of the manager).
   * *By corpus* (settings → **הורדה לפי מאגרים**, also `מאגרים` in the tree toolbar and on the last onboarding
-    screen): tick whole corpora (תנ"ך, משנה, בבלי, ירושלמי, משנה תורה, שולחן ערוך, or any top section such as מדרש /
-    שו"ת / חסידות) with a commentary level; each row shows what the device already holds, `מחק מהמכשיר` removes them.
+    screen): one list where every book belongs to exactly one corpus (תנ"ך, משנה, תוספתא, תלמוד בבלי, תלמוד ירושלמי,
+    מדרש, הלכה with its works משנה תורה / שולחן ערוך / טור / שאר ספרי הלכה, שו"ת, קבלה, חסידות, ...), with a commentary
+    level; each row shows what the device already holds, `מחק מהמכשיר` removes them.
   * *Full library later*: installing `core_library.db` / `extended_library.db` purges the local copies it
     covers (nothing else changes: tabs, history and settings stay). A new library version re-downloads only
     the books whose `sha256` changed (manager: **בדוק עדכוני ספרים** / **עדכן ספרים**). The index is cached on the
