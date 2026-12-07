@@ -53,7 +53,9 @@ function tocLabels(tocPath) {
   if (!tocPath) return [];
   return String(tocPath)
     .split(' > ')
-    .flatMap((seg) => unitLabels(seg.trim()));
+    .map((seg) => seg.trim())
+    .filter(Boolean)
+    .flatMap((seg) => unitLabels(seg));
 }
 
 /** Labels of a ref_key ("פרק לז|פסוק ב"). */

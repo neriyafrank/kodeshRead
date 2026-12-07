@@ -21,6 +21,7 @@ const refAlign = require('./refAlign');
 const { createLineSplitter } = require('./bookStream');
 const linkCategories = require('./linkCategories');
 const undividedSiman = require('./undividedSiman');
+const { isBlankTitle } = require('./tocNormalize');
 
 /**
  * Bump when the schema or the parsing rules change (stored in meta.script_version).
@@ -478,11 +479,21 @@ function createBookParser(fallbackTitle, opts) {
           return emit({ lineIndex, tocPath: null, display: sanitizeDisplay(h[2]), clean: normalizeHebrew(h[2]), isHeading: 1 });
         }
         while (stack.length && stack[stack.length - 1].level >= level) stack.pop();
-        const parent = stack[stack.length - 1];
+        const top = stack[stack.length - 1];
+        // Empty headings (`<h2></h2>`) are no TOC rows: they stay on the stack as a ghost (they still close the open
+        // sections of their level), and their sub-headings are promoted to their place: the nearest titled ancestor as
+        // parent, the ghost's level as level (shared/tocNormalize.js normalizeTocNodes, the same rule for older databases).
+        const outLevel = !top ? level : top.tocIdx == null ? top.outLevel : top.outLevel + Math.max(1, level - top.level);
+        let parent = null;
+        for (let i = stack.length - 1; i >= 0 && !parent; i--) if (stack[i].tocIdx != null) parent = stack[i];
         // refPath: canonical reference of the unit ("פרק א|פסוק א", "דף ב|עמוד א"), used to align commentaries.
-        const labels = (parent ? parent.labels : []).concat(refAlign.unitLabels(headingTitle));
-        toc.push({ parentIdx: parent ? parent.tocIdx : null, level, title: headingTitle, refKey: extractRefKey(headingTitle), refPath: refAlign.refKeyOf(labels), startLine: lineIndex });
-        stack.push({ level, tocIdx: toc.length - 1, title: headingTitle, labels });
+        const labels = (top ? top.labels : []).concat(refAlign.unitLabels(headingTitle));
+        if (isBlankTitle(headingTitle)) {
+          stack.push({ level, outLevel, tocIdx: null, title: '', labels });
+        } else {
+          toc.push({ parentIdx: parent ? parent.tocIdx : null, level: outLevel, title: headingTitle, refKey: extractRefKey(headingTitle), refPath: refAlign.refKeyOf(labels), startLine: lineIndex });
+          stack.push({ level, outLevel, tocIdx: toc.length - 1, title: headingTitle, labels });
+        }
         const p = { lineIndex, tocPath: crumbOf(stack), display: sanitizeDisplay(h[2]), clean: normalizeHebrew(h[2]), isHeading: level };
         // Text after a closing heading tag on the same line ("<h2>סימן א</h2>(א) יתגבר ..." in the Shulchan
         // Aruch): shown, searchable, and read back as the unit's first content (seif 1) when aligning.
@@ -574,7 +585,7 @@ function sortEntries(entries, localOrder) {
 }
 
 /** A paragraph's `toc_path` (`פרק א > פסוק ב`): the open headings' titles, empty headings (`<h2></h2>`) left out. */
-const crumbOf = (stack) => stack.map((x) => x.title).filter((t) => t && t.trim()).join(' > ');
+const crumbOf = (stack) => stack.map((x) => x.title).filter((t) => !isBlankTitle(t)).join(' > ');
 
 const stripBom = (s) => String(s).replace(/^﻿/, '');
 

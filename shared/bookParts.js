@@ -22,6 +22,7 @@
 
 const { aliasKey } = require('./hebrew');
 const { isUndividedSimanBook, TUR_PARTS } = require('./undividedSiman');
+const { normalizeTocNodes, isBlankTitle, sqlBlank } = require('./tocNormalize');
 
 /** The four parts in their canonical order (display titles). */
 const PART_TITLES = TUR_PARTS.map((p) => p.title);
@@ -51,14 +52,15 @@ function partBookTitle(bookTitle, part) {
   return `${!t || /^ארבעה טורים/.test(t) ? 'טור' : t} ${part}`;
 }
 
-const isBlank = (t) => !String(t == null ? '' : t).replace(/[\s‎‏‪-‮⁦-⁩]+/g, '');
+const isBlank = isBlankTitle;
 
 /**
  * The parts of a book from its TOC rows ({ id, parent_id, level, title, start_line }): top-level rows named after a part,
  * in book order, each running to the line before the next part (the last to `totalLines`). [] when fewer than two parts.
  */
 function partsFromNodes(nodes, totalLines) {
-  const list = (nodes || []).filter((n) => n.parent_id == null).slice().sort((a, b) => a.start_line - b.start_line);
+  // An empty root heading above the parts is no level (shared/tocNormalize.js): its children are the roots.
+  const list = normalizeTocNodes(nodes || []).filter((n) => n.parent_id == null).slice().sort((a, b) => a.start_line - b.start_line);
   const out = [];
   for (const n of list) {
     const i = partIndexOf(n.title);
@@ -91,12 +93,13 @@ function clampToPart(part, line) {
 }
 
 /**
- * The TOC rows of one part: its descendants only, its own heading removed (its children become top level), and an empty
- * wrapper heading (Otzaria's `<h3></h3>` over the simanim) replaced by its children. Rows are copies; ids / lines are kept.
+ * The TOC rows of one part: its descendants only, its own heading removed (its children become top level). Empty headings
+ * (Otzaria's `<h3></h3>` over the simanim) are gone first (shared/tocNormalize.js: their children promoted). Rows are copies;
+ * ids / lines are kept.
  */
 function scopeTocNodes(nodes, part) {
-  if (!part) return nodes || [];
-  const all = nodes || [];
+  if (!part) return normalizeTocNodes(nodes || []);
+  const all = normalizeTocNodes(nodes || []);
   const kids = new Map();
   for (const n of all) {
     const list = kids.get(n.parent_id) || [];
@@ -106,11 +109,6 @@ function scopeTocNodes(nodes, part) {
   const out = [];
   const walk = (parentId, newParent) => {
     for (const n of kids.get(parentId) || []) {
-      // An empty wrapper directly under the part: its children take its place.
-      if (newParent == null && isBlank(n.title) && (kids.get(n.id) || []).length) {
-        walk(n.id, null);
-        continue;
-      }
       out.push(Object.assign({}, n, { parent_id: newParent }));
       walk(n.id, n.id);
     }
@@ -121,10 +119,10 @@ function scopeTocNodes(nodes, part) {
 
 /**
  * Level-1 entries the Library shows under an expanded book: the top-level TOC rows (of a part: its own top level, see
- * scopeTocNodes), an empty wrapper replaced by its children, a lone root replaced by its children. -> [{ id, title, line }]
+ * scopeTocNodes), empty headings promoted away (shared/tocNormalize.js), a lone root replaced by its children. -> [{ id, title, line }]
  */
 function level1Nodes(nodes, part) {
-  const scoped = part ? scopeTocNodes(nodes, part) : nodes || [];
+  const scoped = part ? scopeTocNodes(nodes, part) : normalizeTocNodes(nodes || []);
   const kids = new Map();
   for (const n of scoped) {
     const list = kids.get(n.parent_id == null ? null : n.parent_id) || [];
@@ -135,9 +133,7 @@ function level1Nodes(nodes, part) {
   const expand = (list) => {
     const out = [];
     for (const n of list.slice().sort(byStart)) {
-      const ch = kids.get(n.id) || [];
-      if (isBlank(n.title) && ch.length) out.push(...expand(ch));
-      else if (!isBlank(n.title)) out.push(n);
+      if (!isBlank(n.title)) out.push(n);
     }
     return out;
   };
@@ -145,6 +141,13 @@ function level1Nodes(nodes, part) {
   if (top.length === 1 && (kids.get(top[0].id) || []).length) top = expand(kids.get(top[0].id));
   return top.map((n) => ({ id: n.id, title: String(n.title).trim(), line: n.start_line }));
 }
+
+/** A book's top-level TOC rows, plus the children of empty root headings (promoted to the top by normalizeTocNodes). */
+const PART_ROWS_SQL =
+  'WITH RECURSIVE top(id, parent_id, level, title, start_line) AS (' +
+  'SELECT id, parent_id, level, title, start_line FROM toc_nodes WHERE book_id = ? AND parent_id IS NULL ' +
+  `UNION ALL SELECT t.id, t.parent_id, t.level, t.title, t.start_line FROM toc_nodes t JOIN top ON t.parent_id = top.id WHERE ${sqlBlank('top.title')}` +
+  ') SELECT id, parent_id, level, title, start_line FROM top ORDER BY start_line';
 
 const partsMemo = new WeakMap(); // router -> Map(bookId -> Promise<parts>)
 
@@ -160,7 +163,7 @@ function fetchBookParts(router, book) {
   if (hit) return hit;
   const { adapterForBook } = require('./sources'); // lazy: the catalog uses this module without the database layer
   const p = adapterForBook(router, book.id)
-    .all('SELECT id, parent_id, level, title, start_line FROM toc_nodes WHERE book_id = ? AND parent_id IS NULL ORDER BY start_line', [book.id])
+    .all(PART_ROWS_SQL, [book.id])
     .then((rows) => {
       const parts = partsFromNodes(rows, book.totalLines);
       rememberParts(router, book.id, parts);

@@ -883,11 +883,8 @@ function highlightRanges(text, terms) {
 
 /** "Part > Chapter > Section" from the stored toc_path (separator agnostic). */
 function formatTocPath(tocPath) {
-  if (!tocPath) return '';
-  return String(tocPath)
-    .split(/\s*>\s*/)
-    .filter(Boolean)
-    .join(' › ');
+  // Empty segments (empty headings of older builds) never leave a leading / doubled separator.
+  return require('./tocNormalize').formatCrumbs(tocPath, ' › ');
 }
 
 module.exports = {

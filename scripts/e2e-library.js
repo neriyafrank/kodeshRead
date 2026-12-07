@@ -1026,14 +1026,10 @@ try {
     await tid('toc-col-0').waitFor();
     await page.waitForTimeout(450);
     const extraToc = await page.locator('[data-testid="toc-col-0"] [data-testid^="toc-node-"]').allInnerTexts();
-    // The file's empty `<h2></h2>` above the chapters is labelled by its sub-headings (never a blank row).
-    assert.deepStrictEqual(extraToc.map((t) => t.replace(/[\u200e\u200f‹›]/g, '').trim()), ['הקדמה', 'פתיחה', 'פרק א – פרק ג']);
-    await page.locator('[data-testid="toc-col-0"] [data-testid^="toc-node-"]', { hasText: 'פרק א – פרק ג' }).click();
-    await tid('toc-col-1').waitFor();
-    await page.waitForTimeout(450);
-    assert.deepStrictEqual((await page.locator('[data-testid="toc-col-1"] [data-testid^="toc-node-"]').allInnerTexts()).map((t) => t.trim()), ['פרק א', 'פרק ב', 'פרק ג']);
+    // The file's empty `<h2></h2>` above the chapters is no entry: its chapters are promoted to the first column.
+    assert.deepStrictEqual(extraToc.map((t) => t.replace(/[\u200e\u200f‹›]/g, '').trim()), ['הקדמה', 'פתיחה', 'פרק א', 'פרק ב', 'פרק ג']);
     await shot('extra-book-toc');
-    await page.locator('[data-testid="toc-col-1"] [data-testid^="toc-node-"]', { hasText: 'פרק ב' }).click();
+    await page.locator('[data-testid="toc-col-0"] [data-testid^="toc-node-"]', { hasText: 'פרק ב' }).click();
     await page.waitForFunction(() => !document.querySelector('[data-testid="toc-drawer"]') || document.querySelector('[data-testid="toc-drawer"]').getBoundingClientRect().right <= 1, null, { timeout: 5000 }).catch(() => undefined);
     await tid('para-24').waitFor({ timeout: 10000 });
     assert.ok((await tid('para-24').innerText()).includes('תשובה'), 'פרק ב opened');
@@ -1041,7 +1037,28 @@ try {
     await tid('library-filter').waitFor();
     await tid('library-filter-clear').click().catch(() => tid('library-filter').fill(''));
     await page.waitForFunction(() => !document.querySelector('[data-testid="library-results"]'));
-    step('extra books: אורות התשובה (extraBooks) in מחשבה ומוסר › ... › כתבי הרב קוק; filter -> reader; labelled TOC -> פרק ב');
+    if (await tid('library-crumb-root').last().count()) await tid('library-crumb-root').last().click();
+    await sec('מחשבה ומוסר', '[data-testid="library-column-0"]').click();
+    await sec('מחשבת ישראל', '[data-testid="library-column-1"]').click();
+    await sec('מחברי זמננו', '[data-testid="library-column-2"]').click();
+    await sec('כתבי הרב קוק', '[data-testid="library-column-3"]').click();
+    await tid('library-column-4').waitFor();
+    // Its empty `<h2></h2>` above the chapters is no TOC entry: the Library's level-1 TOC lists the chapters themselves.
+    await tid('tree-toc-toggle-20').click();
+    await tid('tree-toc-item-20-23').waitFor({ timeout: 10000 });
+    const kookToc = await page.locator('[data-testid="library-column-5"] [data-testid^="tree-toc-item-20-"]').allInnerTexts();
+    assert.deepStrictEqual(kookToc.map((t) => t.split('\n')[0].replace(/[\u200e\u200f]/g, '').trim()), ['הקדמה', 'פתיחה', 'פרק א', 'פרק ב', 'פרק ג'], 'promoted chapters at level 1, no blank row');
+    assert.deepStrictEqual(
+      await page.locator('[data-testid="library-column-5"] [data-testid^="tree-toc-item-20-"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid'))),
+      ['tree-toc-item-20-3', 'tree-toc-item-20-8', 'tree-toc-item-20-15', 'tree-toc-item-20-23', 'tree-toc-item-20-29'],
+    );
+    await tid('tree-toc-item-20-23').click();
+    await page.waitForURL(/\/reader/);
+    await tid('para-24').waitFor({ timeout: 30000 });
+    assert.ok((await tid('para-24').innerText()).includes('תשובה'), 'level-1 TOC entry פרק ב opens the reader there');
+    await page.goBack();
+    await tid('library-filter').last().waitFor();
+    step('extra books: אורות התשובה (extraBooks) in מחשבה ומוסר › ... › כתבי הרב קוק; level-1 TOC + reader TOC: empty heading removed, chapters promoted -> פרק ב');
 
     // --- ארבעה טורים: the one-book Tur as its four parts; level-1 TOC expand buttons ---------------------------------
     const tidL = (id) => tid(id).last(); // expo-router web can keep a hidden copy of a screen underneath

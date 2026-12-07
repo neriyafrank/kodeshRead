@@ -1093,6 +1093,117 @@ async function main() {
       assert.deepStrictEqual(indexer.parseBook('<h1>חלק א</h1>\n' + body, 'x', { categoryPath: 'הלכה/טור' }).toc.length, 6, 'by folder too');
       assert.deepStrictEqual(indexer.parseBook('<h1>שולחן ערוך, אורח חיים</h1>\n' + body, 'x', { categoryPath: 'הלכה/שולחן ערוך' }).toc.length, 7, 'Shulchan Aruch unchanged');
     });
+    await check('empty headings: empty / whitespace TOC headings are removed and their sub-headings promoted (runtime rows of older DBs, build, every consumer)', async () => {
+      const tn = require('../shared/tocNormalize');
+      const tc = require('../shared/tocColumns');
+      const bp = require('../shared/bookParts');
+      const ltoc = require('../shared/libraryToc');
+      const tabsLib = require('../shared/tabs');
+      const rg = require('../shared/resultGroups');
+      const row = (id, parent_id, level, title, start_line) => ({ id, parent_id, level, title, start_line, ref_key: '' });
+      const shape = (rows) => rows.map((n) => [n.id, n.parent_id, n.level, n.title, n.start_line]);
+
+      // 1. One empty parent: its children take its parent + level, their descendants shift with them.
+      const single = [row(1, null, 2, 'הקדמה', 2), row(2, null, 2, '', 5), row(3, 2, 3, 'פרק א', 6), row(4, 3, 4, 'סעיף א', 7), row(5, 2, 3, 'פרק ב', 9)];
+      assert.deepStrictEqual(shape(tn.normalizeTocNodes(single)), [[1, null, 2, 'הקדמה', 2], [3, null, 2, 'פרק א', 6], [4, 3, 3, 'סעיף א', 7], [5, null, 2, 'פרק ב', 9]]);
+      assert.strictEqual(single[1].title, '', 'the input rows are not mutated');
+      assert.strictEqual(single[2].level, 3);
+      // 2. Chained empty headings (level 1 > level 2 > real level 3): the real headings become root items at the top level.
+      const chained = [row(10, null, 1, ' ', 1), row(11, 10, 2, '‏', 2), row(12, 11, 3, 'פרק א', 3), row(13, 12, 4, 'פסוק א', 4), row(14, 11, 3, 'פרק ב', 6)];
+      assert.deepStrictEqual(shape(tn.normalizeTocNodes(chained)), [[12, null, 1, 'פרק א', 3], [13, 12, 2, 'פסוק א', 4], [14, null, 1, 'פרק ב', 6]]);
+      // 3. An empty heading in the middle of the tree: its children move up to the titled grand-parent; a leaf empty heading goes.
+      const mid = [row(20, null, 2, 'חלק א', 1), row(21, 20, 3, '', 2), row(22, 21, 4, 'סימן א', 3), row(23, 21, 4, 'סימן ב', 5), row(24, 20, 3, '\t', 7), row(25, null, 2, 'חלק ב', 8), row(26, 25, 3, 'סימן ג', 9)];
+      assert.deepStrictEqual(shape(tn.normalizeTocNodes(mid)), [[20, null, 2, 'חלק א', 1], [22, 20, 3, 'סימן א', 3], [23, 20, 3, 'סימן ב', 5], [25, null, 2, 'חלק ב', 8], [26, 25, 3, 'סימן ג', 9]]);
+      // 4. Order: document order (start line), whatever order the rows came in; start lines are never changed.
+      const shuffled = mid.slice().reverse();
+      assert.deepStrictEqual(tn.normalizeTocNodes(shuffled).map((n) => [n.id, n.start_line]), [[20, 1], [22, 3], [23, 5], [25, 8], [26, 9]]);
+      // 5. Only empty rows / no empty row / idempotent.
+      assert.deepStrictEqual(tn.normalizeTocNodes([row(1, null, 2, '', 1), row(2, 1, 3, ' ‎ ', 2)]), []);
+      const clean = [row(1, null, 2, 'פרק א', 1)];
+      assert.strictEqual(tn.normalizeTocNodes(clean), clean, 'no empty heading: the rows themselves');
+      const once = tn.normalizeTocNodes(mid);
+      assert.strictEqual(tn.normalizeTocNodes(once), once, 'idempotent');
+      assert.deepStrictEqual(tn.normalizeTocNodes([]), []);
+      for (const t of ['', ' ', '‏', '‫ ‬', '﻿', null, undefined]) assert.ok(tn.isBlankTitle(t), JSON.stringify(t));
+      assert.ok(!tn.isBlankTitle('א') && !tn.isBlankTitle(' (א) '));
+
+      // 6. Reader TOC drawer tree + navigation: promoted roots, trails without an empty segment, the active chapter by line.
+      const tree = tc.buildTocTree(single);
+      assert.deepStrictEqual(tree.roots.map((n) => n.title), ['הקדמה', 'פרק א', 'פרק ב']);
+      assert.strictEqual(tree.depth, 2);
+      assert.deepStrictEqual(tc.nodeTrail(tree, 4), ['פרק א', 'סעיף א']);
+      assert.deepStrictEqual(tc.pathForLine(tree, 8), [3, 4], 'active section tracking');
+      assert.deepStrictEqual(tc.pathForLine(tree, 5), [1], 'the empty heading line belongs to the previous section');
+      assert.strictEqual(tc.nodeEnd(tree, tree.byId.get(3), 20), 8, 'פרק א ends before פרק ב');
+      assert.deepStrictEqual(tc.tocColumns(tree, [3]).map((c) => c.items.map((n) => n.title)), [['הקדמה', 'פרק א', 'פרק ב'], ['סעיף א']]);
+      assert.deepStrictEqual(tc.buildTocTree(chained).roots.map((n) => [n.title, n.level]), [['פרק א', 1], ['פרק ב', 1]]);
+
+      // 7. Library level-1 TOC: the promoted headings ARE the first level (an empty root is not a lone root).
+      assert.deepStrictEqual(bp.level1Nodes(single), [{ id: 1, title: 'הקדמה', line: 2 }, { id: 3, title: 'פרק א', line: 6 }, { id: 5, title: 'פרק ב', line: 9 }]);
+      assert.deepStrictEqual(bp.level1Nodes(chained).map((e) => e.title), ['פרק א', 'פרק ב']);
+      assert.ok(!ltoc.hasLevel1(bp.level1Nodes([row(1, null, 2, '', 1), row(2, 1, 3, 'פרק א', 2)])), 'one titled heading: nothing to expand');
+
+      // 8. Tur parts behind an empty root (older DBs) / with an empty wrapper over the simanim.
+      const turRows = [row(1, null, 2, '', 1), row(2, 1, 3, 'אורח חיים', 2), row(3, 2, 4, '', 3), row(4, 3, 5, 'סימן א', 4), row(5, 3, 5, 'סימן ב', 6), row(6, 1, 3, 'יורה דעה', 8), row(7, 6, 4, 'סימן א', 9)];
+      const parts = bp.partsFromNodes(turRows, 12);
+      assert.deepStrictEqual(parts.map((p) => [p.title, p.start, p.end]), [['אורח חיים', 2, 7], ['יורה דעה', 8, 12]]);
+      assert.deepStrictEqual(shape(bp.scopeTocNodes(turRows, parts[0])), [[4, null, 3, 'סימן א', 4], [5, null, 3, 'סימן ב', 6]]);
+      assert.deepStrictEqual(bp.level1Nodes(turRows, parts[1]).map((e) => e.title), ['סימן א']);
+
+      // 9. Breadcrumbs: empty segments of older builds' toc_path never leave a leading / doubled separator.
+      assert.deepStrictEqual(tn.tocCrumbs(' >  > פרק א > ‏ > פסוק ב'), ['פרק א', 'פסוק ב']);
+      assert.strictEqual(tn.formatCrumbs(' > פרק א', ' · '), 'פרק א');
+      assert.strictEqual(tn.formatCrumbs('', ' · '), '');
+      assert.strictEqual(tn.formatCrumbs(null), '');
+      assert.strictEqual(search.formatTocPath(' > פרק א >  > פסוק ב'), 'פרק א › פסוק ב');
+      assert.strictEqual(tabsLib.tabLocation(' > פרק ג', 2), 'פרק ג');
+      assert.strictEqual(tabsLib.tabSubtitle('פרק ג >  '), 'פרק ג');
+      assert.strictEqual(rg.topSection(' >  > פרק ג > פסוק א'), 'פרק ג', 'result groups by the first titled level');
+      for (const f of ['src/components/reader/CommentaryPane.tsx', 'src/components/reader/BookReader.tsx']) {
+        const src = fs.readFileSync(path.join(ROOT, f), 'utf8');
+        assert.ok(!/toc_path\??\.split\(' > '\)/.test(src) && !/tocPath\)?\.split\(' > '\)/.test(src), `${f}: breadcrumbs go through shared/tocNormalize.js`);
+      }
+
+      // 10. Build (shared/indexer.js): no empty row is written; sub-headings hang on the nearest titled ancestor at the
+      // promoted level == normalizeTocNodes over the rows an older build wrote.
+      const text = '<h1>ספר</h1>\n<h2>הקדמה</h2>\nא\n<h2></h2>\n<h3>פרק א</h3>\nב\n<h4>סעיף א</h4>\nג\n<h3>פרק ב</h3>\nד\n<h2>  </h2>\n<h3> </h3>\n<h4>סימן א</h4>\nה\n<h2>חלק</h2>\n<h3></h3>\n<h4>סימן ב</h4>\nו\n<h3>‏</h3>\n';
+      const built = indexer.parseBook(text, 'ספר');
+      assert.deepStrictEqual(built.toc.map((n) => [n.parentIdx, n.level, n.title, n.startLine]), [
+        [null, 2, 'הקדמה', 2], [null, 2, 'פרק א', 5], [1, 3, 'סעיף א', 7], [null, 2, 'פרק ב', 9], [null, 2, 'סימן א', 13], [null, 2, 'חלק', 15], [5, 3, 'סימן ב', 17],
+      ]);
+      assert.ok(built.toc.every((n) => !tn.isBlankTitle(n.title)), 'no empty TOC row');
+      const legacy = [row(1, null, 2, 'הקדמה', 2), row(2, null, 2, '', 4), row(3, 2, 3, 'פרק א', 5), row(4, 3, 4, 'סעיף א', 7), row(5, 2, 3, 'פרק ב', 9), row(6, null, 2, '  ', 11), row(7, 6, 3, ' ', 12), row(8, 7, 4, 'סימן א', 13), row(9, null, 2, 'חלק', 15), row(10, 9, 3, '', 16), row(11, 10, 4, 'סימן ב', 17), row(12, 9, 3, '‏', 19)];
+      const idx = new Map(built.toc.map((n, i) => [i, n]));
+      assert.deepStrictEqual(
+        tn.normalizeTocNodes(legacy).map((n) => [n.level, n.title, n.start_line, n.parent_id == null ? null : legacy.find((r) => r.id === n.parent_id).title]),
+        built.toc.map((n) => [n.level, n.title, n.startLine, n.parentIdx == null ? null : idx.get(n.parentIdx).title]),
+        'runtime promotion == build',
+      );
+      const crumbOfLine = (l) => built.paragraphs.find((p) => p.lineIndex === l).tocPath;
+      assert.deepStrictEqual([3, 6, 8, 14, 18].map(crumbOfLine), ['הקדמה', 'פרק א', 'פרק א > סעיף א', 'סימן א', 'חלק > סימן ב']);
+      assert.deepStrictEqual(built.paragraphs.map((p) => p.lineIndex).slice(0, 4), [1, 2, 3, 4], 'line indexes unchanged (the empty heading keeps its line)');
+
+      // 11. tocPresence counts titled rows only (an older DB: one titled row under an empty one = nothing to expand).
+      const { DatabaseSync } = require('node:sqlite');
+      const mem = new DatabaseSync(':memory:');
+      mem.exec('CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT); CREATE TABLE toc_nodes (id INTEGER PRIMARY KEY, book_id INTEGER, parent_id INTEGER, level INTEGER, title TEXT, ref_key TEXT, start_line INTEGER);');
+      mem.exec("INSERT INTO books VALUES (1, 'א'), (2, 'ב'), (3, 'ג'), (4, 'ד')");
+      const ins = mem.prepare('INSERT INTO toc_nodes VALUES (?, ?, ?, ?, ?, ?, ?)');
+      for (const [id, b, p, l, t, s] of [[1, 1, null, 2, '', 1], [2, 1, 1, 3, 'פרק א', 2], [3, 2, null, 2, '', 1], [4, 2, 3, 3, 'פרק א', 2], [5, 2, 3, 3, 'פרק ב', 5], [6, 3, null, 2, '‏', 1], [7, 3, null, 2, ' ', 2], [8, 4, null, 2, '', 1], [9, 4, 8, 3, 'אורח חיים', 2], [10, 4, 8, 3, 'יורה דעה', 6]]) ins.run(id, b, p, l, t, '', s);
+      const memDb = { all: async (sql, params) => mem.prepare(sql).all(...(params || [])) };
+      assert.deepStrictEqual([...(await ltoc.tocPresence(memDb, [1, 2, 3, 4]))].sort(), [2, 4]);
+      assert.deepStrictEqual((await ltoc.fetchLevel1(memDb, { id: 2, totalLines: 9 })).map((e) => [e.title, e.line]), [['פרק א', 2], ['פרק ב', 5]]);
+      const turParts = await bp.fetchBookParts(memDb, { id: 4, title: 'טור', categoryPath: 'הלכה/טור', totalLines: 9 });
+      assert.deepStrictEqual(turParts.map((p) => [p.title, p.start, p.end]), [['אורח חיים', 2, 5], ['יורה דעה', 6, 9]], 'parts under an empty root heading (SQL)');
+      mem.close();
+
+      // 12. Every TOC consumer goes through the normalizer.
+      const tocSrc = fs.readFileSync(path.join(ROOT, 'shared/tocColumns.js'), 'utf8');
+      assert.ok(/normalizeTocNodes\(nodes/.test(tocSrc) && !/labelUntitled/.test(tocSrc), 'TOC drawer tree');
+      const bpSrc = fs.readFileSync(path.join(ROOT, 'shared/bookParts.js'), 'utf8');
+      assert.ok((bpSrc.match(/normalizeTocNodes\(/g) || []).length >= 3, 'parts / scope / level-1');
+      assert.ok(/sqlBlank\(/.test(fs.readFileSync(path.join(ROOT, 'shared/libraryToc.js'), 'utf8')), 'level-1 presence probe');
+    });
     await check('tur parts: the one-book Tur surfaces as its four parts (Library, tabs, reader window, TOC, Quick Jump) and the Library lists a level-1 TOC', async () => {
       const bp = require('../shared/bookParts');
       const ltoc = require('../shared/libraryToc');
@@ -6139,18 +6250,17 @@ async function extraBooksTests() {
         const rows = await s.all("SELECT b.id, b.title, c.path FROM books b JOIN categories c ON c.id = b.category_id WHERE b.title = 'אורות התשובה'", []);
         assert.deepStrictEqual(rows.map((r) => [r.id, r.path]), [[20, 'מחשבת ישראל/מחברי זמננו/כתבי הרב קוק']]);
         assert.ok(!(await s.all('SELECT path FROM categories', [])).some((r) => /extra/i.test(r.path)));
-        // The real file has an empty `<h2></h2>` above its chapters: kept as a TOC row (line indexes unchanged), labelled by
-        // its sub-headings in the drawer (tocColumns.buildTocTree), and left out of the paragraphs' breadcrumbs (toc_path).
+        // The real file has an empty `<h2></h2>` above its chapters: no TOC row; its chapters are promoted to its level (root),
+        // line indexes unchanged, and it is left out of the paragraphs' breadcrumbs (toc_path).
         const nodes = await s.all('SELECT id, parent_id, level, title, ref_key, start_line FROM toc_nodes WHERE book_id = 20 ORDER BY start_line', []);
-        assert.deepStrictEqual(nodes.map((r) => r.title), ['הקדמה', 'פתיחה', '', 'פרק א', 'פרק ב', 'פרק ג']);
+        assert.deepStrictEqual(nodes.map((r) => [r.title, r.level, r.parent_id, r.start_line]), [['הקדמה', 2, null, 3], ['פתיחה', 2, null, 8], ['פרק א', 2, null, 15], ['פרק ב', 2, null, 23], ['פרק ג', 2, null, 29]]);
         const tree = require('../shared/tocColumns').buildTocTree(nodes);
-        assert.deepStrictEqual(tree.roots.map((n) => n.title), ['הקדמה', 'פתיחה', 'פרק א – פרק ג']);
-        assert.deepStrictEqual(require('../shared/tocColumns').nodeTrail(tree, nodes[4].id), ['פרק א – פרק ג', 'פרק ב']);
-        assert.strictEqual(nodes[2].title, '', 'the rows themselves are not changed');
+        assert.deepStrictEqual(tree.roots.map((n) => n.title), ['הקדמה', 'פתיחה', 'פרק א', 'פרק ב', 'פרק ג']);
+        assert.deepStrictEqual(require('../shared/tocColumns').nodeTrail(tree, nodes[3].id), ['פרק ב']);
         const crumbs = await s.all('SELECT line_index, toc_path FROM paragraphs WHERE book_id = 20 AND line_index IN (4, 16, 30) ORDER BY line_index', []);
         assert.deepStrictEqual(crumbs.map((r) => [r.line_index, r.toc_path]), [[4, 'הקדמה'], [16, 'פרק א'], [30, 'פרק ג']]);
         const one = require('../shared/tocColumns').buildTocTree([{ id: 1, parent_id: null, level: 2, title: '\u200f ', start_line: 1 }]);
-        assert.deepStrictEqual(one.roots.map((n) => n.title), ['ללא כותרת'], 'an empty heading without sub-headings');
+        assert.deepStrictEqual(one.roots, [], 'an empty heading without sub-headings is no entry');
       } finally {
         s.close();
       }

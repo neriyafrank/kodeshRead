@@ -66,6 +66,7 @@ import {
   type ParagraphRow,
 } from '../../../shared/reader';
 import { attachLinkCounts, fetchLinkCounts } from '../../../shared/commentary';
+import { tocCrumbs } from '../../../shared/tocNormalize';
 import { lineHeightMultiplier, splitVerseMarker, verseGutterWidth } from '../../../shared/typography';
 import { redundantSeifLines } from '../../../shared/undividedSiman';
 import { fetchBookParts, isCombinedTur, partByTitle, partForLine, type BookPart } from '../../../shared/bookParts';
@@ -1000,7 +1001,7 @@ const ParagraphView = memo(function ParagraphView({ row, typo, selected, onPress
   let size = typo.fontSize;
   let headingStyle = null;
   if (row.is_heading) {
-    const depth = row.toc_path ? row.toc_path.split(' > ').length : 0; // 0 = book title (h1)
+    const depth = tocCrumbs(row.toc_path).length; // 0 = book title (h1); empty headings are no level
     size = Math.round(typo.fontSize * (depth === 0 ? 1.45 : depth === 1 ? 1.25 : depth === 2 ? 1.12 : 1.05));
     headingStyle = { color: depth === 0 ? c.text : c.accent, marginTop: depth <= 1 ? spacing.lg : spacing.sm, textAlign: depth === 0 ? ('center' as const) : undefined };
   }
