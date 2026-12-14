@@ -35,6 +35,7 @@ import { ScopeSheet } from '../components/search/ScopeSheet';
 import { LoadingMoreFooter, SearchProgress } from '../components/search/SearchProgress';
 import { countLabel, usePlanResults } from '../components/search/usePlanResults';
 import { useResultPrefetch } from '../components/search/useResultPrefetch';
+import { LibraryNotice } from '../components/library/LibraryNotice';
 import { useCorpora } from '../db/useCorpora';
 import { alignRight, inputAlignRight } from '../lib/direction';
 import { cancelPrefetch } from '../services/searchPrefetch';
@@ -191,6 +192,8 @@ export default function SearchScreen() {
         <CorpusPresets items={presetItems} selected={presetIds.length ? presetIds : scope.kind === 'all' ? ['all'] : []} onToggle={toggleCorpus} testIDPrefix="corpus-chip" />
         <ScopeChips scope={scope} onChange={setScope} />
       </View>
+      {/* Library not (fully) on the device: the text search covers installed books only. */}
+      <LibraryNotice screen="search" testID="search-library-notice" onAction={() => nav.open('/library-manager')} />
       {plan.empty ? null : (
         <SearchProgress phase={loading ? 'searching' : cancelled ? 'cancelled' : 'quiet'} streaming={streaming} scope={scope} progress={progress} onCancel={cancel} onRetry={rerun} />
       )}

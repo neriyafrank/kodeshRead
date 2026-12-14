@@ -568,6 +568,17 @@ try {
     assert.ok(/^☁/.test(marker) && /MB|KB/.test(marker), `a book that is not on the device is marked with ☁ and its size (${marker})`);
     step(`the whole cloud tree (${catalogCount} books) is shown with ☁ · size markers; offline-first-launch error -> retry`);
 
+    // Nothing downloaded yet: the notice explains why the tree / search are here and what a tap on a ☁ book does.
+    await tid('library-notice-empty').waitFor({ timeout: 10000 });
+    assert.ok(/☁/.test(await tid('library-notice').innerText()), 'the notice explains the ☁ markers');
+    assert.ok(await tid('library-notice-action').isVisible(), 'the notice offers the library download');
+    await tid('open-search').click();
+    await tid('search-library-notice-empty').waitFor({ timeout: 10000 });
+    await shot('library-notice-search');
+    await page.goBack();
+    await tid('library-filter').waitFor();
+    step('library notice: Home + Search explain browsing / opening / searching before the library is downloaded');
+
     // The Daily Study bar stays above the tree; a missing book offers the download (never a dead end).
     assert.ok(await tid('library-daily').isVisible(), 'the לימוד יומי bar is visible above the tree');
     const dailyBox = await tid('library-daily').boundingBox();
@@ -617,6 +628,11 @@ try {
     await tid('para-3').waitFor({ timeout: 10000 });
     assert.strictEqual(bookNet.requests.filter((r) => r.startsWith('range:')).length, 0, 'a downloaded book opens without any request');
     await page.goBack();
+    assert.strictEqual(await tid('library-notice').count(), 0, 'Home: no notice once books are on the device (the ☁ markers tell them apart)');
+    await tid('open-search').click();
+    await tid('search-library-notice-partial').waitFor({ timeout: 10000 });
+    await page.goBack();
+    await tid('library-filter').waitFor();
     step('a downloaded book loses its ☁ and re-opens instantly with no download');
 
     // Multi-select: tick two more books (folders tick their books), no commentaries, download them together.
