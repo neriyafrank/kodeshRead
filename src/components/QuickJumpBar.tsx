@@ -20,7 +20,6 @@ import { alignRight } from '../lib/direction';
 import { SearchIcon } from './Icons';
 import { radius, spacing, useAppTheme, useThemedStyles, type Palette } from '../theme';
 
-const EXAMPLES = ['שבת ב.', 'ר"ה טז:', 'בר\' יב א', 'במדבר כז טו'];
 const DEBOUNCE_MS = 90;
 
 interface Props {
@@ -176,16 +175,6 @@ export function QuickJumpBar({ onJump }: Props) {
         ) : null}
       </View>
 
-      {!query ? (
-        <View style={styles.examples}>
-          {EXAMPLES.map((ex) => (
-            <Pressable key={ex} onPress={() => setQuery(ex)} style={styles.chip}>
-              <Text style={styles.chipText}>{ex}</Text>
-            </Pressable>
-          ))}
-        </View>
-      ) : null}
-
       {query.trim() && notFound && !remoteShown.length ? (
         <Text style={styles.empty} testID="quick-jump-notfound">
           {`לא נמצא: ${notFound.bookTitle} ${notFound.unmatched.join(' ')}`}
@@ -323,14 +312,6 @@ const createStyles = (colors: Palette) =>
   },
   clear: { padding: spacing.sm },
   clearText: { fontSize: 16, color: colors.textMuted },
-  examples: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
-  chip: {
-    backgroundColor: colors.accentSoft,
-    borderRadius: 999,
-    paddingHorizontal: spacing.md,
-    paddingVertical: 6,
-  },
-  chipText: { color: colors.accent, fontSize: 14 },
   empty: { color: colors.textMuted, fontSize: 14, paddingStart: spacing.xs },
   card: {
     backgroundColor: colors.surface,

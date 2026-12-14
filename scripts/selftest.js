@@ -10264,6 +10264,34 @@ async function navHistoryTests() {
     assert.ok(!cl.includes('notifyLibraryDownloadComplete') && !cl.includes('endSession'), 'never from the cancel / failure paths inside the flow');
     assert.ok(src('src/services/streamingDownload.ts').includes('notifyLibraryComplete?(tier: string)'));
   });
+  await check('offline: connection failures read as "אין חיבור לאינטרנט" on the settings screen, never a raw error', () => {
+    const net = require('../shared/networkStatus');
+    const online = { navigator: { onLine: true } };
+    for (const e of [new TypeError('Network request failed'), new TypeError('Failed to fetch'), Object.assign(new TypeError('fetch failed'), { cause: { code: 'ENOTFOUND' } }), new Error('Unable to resolve host "github.com": No address associated with hostname'), 'NetworkError when attempting to fetch resource.', new Error('אין חיבור לענן'), new Error('הבקשה לענן ארכה יותר מדי'), net.offlineError()]) {
+      assert.ok(net.isOfflineError(e, online), String(e && e.message ? e.message : e));
+      assert.strictEqual(net.friendlyErrorMessage(e, online), net.OFFLINE_MESSAGE);
+    }
+    for (const e of [new Error('עדיין לא פורסמה ספרייה בענן (404)'), new Error('שגיאת רשת 500'), new Error('קובץ library-manifest.json אינו JSON תקין')]) {
+      assert.ok(!net.isOfflineError(e, online), e.message);
+      assert.strictEqual(net.friendlyErrorMessage(e, online), e.message);
+    }
+    assert.ok(net.isOfflineError(new Error('anything'), { navigator: { onLine: false } }), 'the device says it is offline');
+    assert.ok(!net.deviceReportsOffline(null) && net.deviceReportsOffline({ onLine: false }));
+    const card = fs.readFileSync(path.join(ROOT, 'src/components/library/CloudLibraryCard.tsx'), 'utf8');
+    for (const id of ['cloud-offline', 'OFFLINE_TITLE', 'OFFLINE_BODY', 'isOfflineError', "addEventListener('online'", 'AppState.addEventListener']) assert.ok(card.includes(id), id);
+    const cl = fs.readFileSync(path.join(ROOT, 'src/services/cloudLibrary.ts'), 'utf8');
+    assert.ok(/fetchCloudManifest[\s\S]{0,600}offlineError\(e\)/.test(cl), 'fetchCloudManifest marks a failed request as offline');
+    const books = fs.readFileSync(path.join(ROOT, 'src/components/library/DownloadedBooksCard.tsx'), 'utf8');
+    assert.ok(books.includes('OFFLINE_MESSAGE') && books.includes('friendlyErrorMessage'), 'ספרים שהורדו: offline is said, never "כל הספרים מעודכנים"');
+    assert.ok(fs.readFileSync(path.join(ROOT, 'src/app/library-manager.tsx'), 'utf8').includes('friendlyErrorMessage(e)'));
+  });
+
+  await check('quick jump: no example chips under the field (they only took space)', () => {
+    const bar = fs.readFileSync(path.join(ROOT, 'src/components/QuickJumpBar.tsx'), 'utf8');
+    assert.ok(!/EXAMPLES|styles\.chip\b|styles\.examples/.test(bar));
+    assert.ok(bar.includes('testID="quick-jump-input"'));
+  });
+
   await check('about: attribution points at the repository the cloud library is built from; entry points and required sections', () => {
     const src = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
     const { ABOUT } = require('../shared/about');
@@ -12969,13 +12997,13 @@ async function responsivenessTests() {
     const catalog = lc.buildLibraryCatalog({ categories, books: books.map(({ category_path, ...b }) => b) });
     /** Reference: the old per-title path (bookMatchScore with the query re-expanded for every title). */
     const slowFilter = (nodes, query, extra) => {
-      const q = normalizeHebrew(query, { keepPunctuation: false });
-      const slowTitle = (t, c) => normalizeHebrew(t, { keepPunctuation: false }).includes(q) || dict.bookMatchScore(query, t, c) > 0;
+      const plain = lc.nameTester(query); // substring, or whole-word for an abbreviation (`רשי` never inside `מדרשי`)
+      const slowTitle = (t, c) => plain(normalizeHebrew(t, { keepPunctuation: false })) || dict.bookMatchScore(query, t, c) > 0;
       const walk = (list, anc) => {
         const out = [];
         for (const n of list) {
           if (n.kind === 'section') {
-            const self = anc || normalizeHebrew(n.name, { keepPunctuation: false }).includes(q);
+            const self = anc || plain(normalizeHebrew(n.name, { keepPunctuation: false }));
             const kids = walk(n.children, self);
             if (kids.length) out.push({ ...n, children: kids, count: kids.reduce((s, c) => s + c.count, 0) });
           } else if (anc || slowTitle(n.title, n.categoryPath) || (extra && extra(n))) out.push(n);
@@ -12999,7 +13027,7 @@ async function responsivenessTests() {
         [catalog.sections, undefined],
         [catalog.commentarySections, (n) => n.kind === 'book' && n.bookId != null && catalog.commentariesOf(n.bookId).some((c) => lc.titleMatches(q, c.name, c.categoryPath ?? undefined))],
       ]) {
-        const slowExtra = extra && ((n) => n.kind === 'book' && n.bookId != null && catalog.commentariesOf(n.bookId).some((c) => normalizeHebrew(c.name, { keepPunctuation: false }).includes(normalizeHebrew(q, { keepPunctuation: false })) || dict.bookMatchScore(q, c.name, c.categoryPath) > 0));
+        const slowExtra = extra && ((n) => n.kind === 'book' && n.bookId != null && catalog.commentariesOf(n.bookId).some((c) => lc.nameTester(q)(normalizeHebrew(c.name, { keepPunctuation: false })) || dict.bookMatchScore(q, c.name, c.categoryPath) > 0));
         assert.deepStrictEqual(ids(lc.filterTree(tree, q, extra)), ids(slowFilter(tree, q, slowExtra)), `filter "${q}"`);
       }
     }
@@ -13007,6 +13035,34 @@ async function responsivenessTests() {
     const t0 = Date.now();
     for (const q of ['ב', 'בר', 'ברכ', 'ברכות']) lc.filterTree(catalog.commentarySections, q, (n) => n.kind === 'book' && n.bookId != null && catalog.commentariesOf(n.bookId).some((c) => lc.titleMatches(q, c.name, c.categoryPath ?? undefined)));
     assert.ok(Date.now() - t0 < 1500, `4 keystrokes took ${Date.now() - t0} ms`);
+  });
+
+  await check('live filter: abbreviations typed WITHOUT gershayim match like the marked ones and never inside other words (real library)', () => {
+    const catalog = lc.buildLibraryCatalog({ categories, books: books.map(({ category_path, ...b }) => b) });
+    const hits = (q) => lc.filterHome(catalog, q).map((h) => (h.kind === 'node' ? h.node.title || h.node.name : h.commentary.title));
+    const pairs = [['רש"י', 'רשי'], ['שו"ע', 'שוע'], ['שו"ע או"ח', 'שוע אוח'], ['ב"ק', 'בק'], ['מ"ב', 'מב'], ['רמב"ן', 'רמבן'], ['ט"ז', 'טז'], ['ש"ך', 'שך'], ['רמב"ם שבת', 'רמבם שבת'], ['ראב"ע', 'ראבע'], ['רש"י בראשית', 'רשי בראשית']];
+    for (const [marked, plain] of pairs) {
+      const a = hits(marked);
+      assert.ok(a.length > 0, `"${marked}" finds books`);
+      assert.deepStrictEqual(hits(plain), a, `"${plain}" == "${marked}"`);
+      assert.deepStrictEqual(hits(marked.replace(/"/g, '״')), a, `"${marked}" with Hebrew gershayim`);
+    }
+    // Never inside another word: the real books lead.
+    const rashi = hits('רשי');
+    assert.ok(rashi.includes('רשי על בראשית') && rashi.includes('רשי על שבת'), 'every רש"י');
+    assert.ok(!rashi.some((t) => /מדרשי|שורשי|שרשי|רשימ/.test(t) && !/(^|\s)[והבלמ]?רשי(\s|$)/.test(t)), 'no מדרשי / שורשי / רשימות: ' + rashi.filter((t) => /מדרשי|שורשי|שרשי/.test(t)).slice(0, 3));
+    assert.ok(!rashi.includes('ספרא') && !rashi.includes('מכילתא דרבי ישמעאל'), 'the section "מדרשי הלכה" does not match רשי');
+    const sa = hits('שוע');
+    assert.strictEqual(sa[0], 'שולחן ערוך, הקדמה');
+    assert.ok(sa.includes('שולחן ערוך, אורח חיים') && !sa.includes('משמיע ישועה') && !sa.includes('שערי תורה חלק א'), 'שוע: no ישועה / שערי (an unexpanded שע is a whole word)');
+    const bk = hits('בק');
+    assert.ok(bk.includes('בבא קמא') && !bk.includes('חבקוק'), 'בק: no חבקוק');
+    assert.deepStrictEqual(hits('מב'), ['משנה ברורה', 'ביאור הלכה']);
+    assert.ok(hits('רמבן').some((t) => /הרמבן/.test(t)), 'one proclitic letter allowed (אגרת הרמבן)');
+    // A word being typed (not an abbreviation) keeps prefix matching.
+    assert.deepStrictEqual(hits('רשי ברא'), hits('רשי בראשית'));
+    assert.ok(hits('שולח').includes('שולחן ערוך, אורח חיים'));
+    assert.ok(dict.isAbbreviationWord('שוע') && dict.isAbbreviationWord('רש"י') && !dict.isAbbreviationWord('בראשית') && !dict.isAbbreviationWord('תוס'));
   });
 
   await check('Quick Jump warm-up (real library): built cooperatively in slices, the first keystroke then reuses it, results identical to a cold index', async () => {

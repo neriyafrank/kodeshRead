@@ -19,6 +19,7 @@ import { formatBytes, planPackages } from '../../shared/multipart';
 import { COPY, hasAnyLibrary, onboardingPlans, SCREEN_COUNT } from '../../shared/onboarding';
 import { CommentaryIcon, HistoryIcon, SearchIcon } from '../components/Icons';
 import { confirmAnyway, useCloudManifest } from '../components/library/CloudLibraryCard';
+import { OFFLINE_MESSAGE } from '../../shared/networkStatus';
 import { useLibrary } from '../db/LibraryContext';
 import { isWeb } from '../db/library';
 import { useAppNav } from '../lib/appNav';
@@ -245,7 +246,7 @@ function ActionPage({ onFinish, onPickCorpora }: { onFinish: () => void; onPickC
       {state.status === 'error' ? (
         <View style={s.gap}>
           <Text style={s.error} testID="onboarding-error">
-            {COPY.action.unavailable}
+            {state.offline ? `${OFFLINE_MESSAGE} ${COPY.action.unavailable}` : COPY.action.unavailable}
           </Text>
           <Pressable onPress={retry} accessibilityRole="button" testID="onboarding-retry">
             <Text style={s.link}>{COPY.action.retry}</Text>
