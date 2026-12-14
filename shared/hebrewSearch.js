@@ -630,9 +630,26 @@ function finish(must, not, o) {
     positiveMatch: c.positiveMatch,
     variantCount: c.variantCount,
     needsVerify: c.needsVerify,
-    terms: groupTerms(must),
+    terms: [...preferredPhraseTerms(must), ...groupTerms(must)],
     empty,
   };
+}
+
+/**
+ * Highlight terms "=a b" for a multi-word query: the words of the query IN ORDER. makeTermMatcher
+ * highlights (and centres the snippet on) these consecutive occurrences when the paragraph has any,
+ * and only falls back to the separate words when it has none. Capped cross product of the groups' variants.
+ */
+function preferredPhraseTerms(must) {
+  if (must.length < 2) return [];
+  let seqs = [[]];
+  for (const g of must) {
+    const alts = g.alts.map((a) => (a.kind === 'word' ? [a.pat] : a.pats));
+    const next = [];
+    for (const s of seqs) for (const a of alts) if (next.length < 24) next.push([...s, ...a]);
+    seqs = next;
+  }
+  return uniq(seqs.map((s) => '=' + s.join(' ')));
 }
 
 /** Consecutive single-word groups that spell a dictionary phrase ("קל וחומר") -> one group. */
