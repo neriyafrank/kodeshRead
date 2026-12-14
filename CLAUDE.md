@@ -520,6 +520,16 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > only for the latest tap while Home is focused. Self-tested (section 20 `query cache:` / `nav guard:` /
 > `live filter:` / `Quick Jump warm-up`).
 
+> **Filter acronyms without gershayim, offline settings, no Quick Jump chips (no schema change):** a typed word that is a dictionary
+> abbreviation (`hebrewTorahDict.isAbbreviationWord`: `רשי` / `רש"י`, `שוע`, `בק`, `מב` ...) is matched as a WHOLE word in book / section names
+> (`libraryCatalog.nameTester`: word start + one proclitic ו/ה/ב/ל/מ, word end when it is the last word; `bookMatcher` probes ending on the
+> unexpanded abbreviation need a word boundary), so marked and unmarked forms give identical results and never match inside another word
+> (`ישועה`, `חבקוק`, the section `מדרשי הלכה`). `shared/networkStatus.js` (`isOfflineError`, `friendlyErrorMessage`, `offlineError`):
+> `fetchCloudManifest` marks a request with no answer as offline; `useCloudManifest` state `error.offline` -> `CloudLibraryCard` `cloud-offline`
+> (`אין חיבור לאינטרנט` + what still works + נסה שוב; re-fetched on AppState `active` / `online`), onboarding / URL check / `DownloadedBooksCard`
+> use the Hebrew line (a check while offline never says `כל הספרים מעודכנים`). The Quick Jump example chips are gone. Self-tested (`live filter:
+> abbreviations typed WITHOUT gershayim`, `offline:`, `quick jump: no example chips`), `e2e:library` (`no internet:` step), `e2e:reader`.
+
 > **Performance benchmark & hot paths (`npm run perf:bench`):** `scripts/perf-bench.js` times the 4 core flows (library open /
 > catalog / filter / Quick Jump warm-up, daily-study resolve + jump, reader first window / scroll / on-open background work, Quick
 > Jump lookups / typing / deep jump) cold + warm over node:sqlite with the app's read PRAGMAs (`shared/dbPragmas.js`: query_only,

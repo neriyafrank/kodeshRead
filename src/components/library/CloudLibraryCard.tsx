@@ -13,10 +13,11 @@
  * "המשך הורדה" (continues from the saved bytes; with a newer cloud build it starts that one instead) and "בטל הורדה".
  */
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, AppState, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { libraryAction, libraryState, STAGE_TITLES, type Plan } from '../../../shared/libraryRelease';
 import { formatBytes, packageOf, planPackages, type CloudManifest } from '../../../shared/multipart';
+import { OFFLINE_BODY, OFFLINE_TITLE, friendlyErrorMessage, isOfflineError } from '../../../shared/networkStatus';
 import { useLibrary } from '../../db/LibraryContext';
 import { isWeb } from '../../db/library';
 import { alignRight, isolateLtr } from '../../lib/direction';
@@ -39,7 +40,7 @@ import { radius, spacing, useAppTheme, useThemedStyles, type Palette } from '../
 import { ErrorDetails } from './ErrorDetails';
 import { ProgressBar } from './JobStatus';
 
-type State = { status: 'loading' } | { status: 'ready'; manifest: CloudManifest } | { status: 'error'; message: string };
+type State = { status: 'loading' } | { status: 'ready'; manifest: CloudManifest } | { status: 'error'; message: string; offline: boolean };
 
 const fmtDate = (iso: string | null) => {
   if (!iso) return '—';
@@ -68,7 +69,11 @@ const DESCRIPTIONS = {
 
 export type CloudManifestState = ReturnType<typeof useCloudManifest>;
 
-/** Fetches the cloud manifest once and on `retry()` ("בדוק עדכונים"). */
+/**
+ * Fetches the cloud manifest once and on `retry()` ("בדוק עדכונים"). A failure with no connection is `offline`
+ * (shared/networkStatus.js: a Hebrew "אין חיבור לאינטרנט" instead of "Network request failed"); while offline the
+ * fetch is tried again when the app returns to the foreground or the browser reports it is online.
+ */
 export function useCloudManifest() {
   const manifestUrl = defaultCloudManifestUrl();
   const [state, setState] = useState<State>({ status: 'loading' });
@@ -79,12 +84,29 @@ export function useCloudManifest() {
     let live = true;
     fetchCloudManifest(manifestUrl).then(
       (manifest) => live && setState({ status: 'ready', manifest }),
-      (e) => live && setState({ status: 'error', message: e instanceof Error ? e.message : String(e) }),
+      (e) => live && setState({ status: 'error', message: friendlyErrorMessage(e), offline: isOfflineError(e) }),
     );
     return () => {
       live = false;
     };
   }, [manifestUrl, attempt]);
+
+  const offline = state.status === 'error' && state.offline;
+  // Back online (the app comes to the foreground, the browser's `online` event): read the manifest again.
+  useEffect(() => {
+    if (!offline) return;
+    const again = () => {
+      setState({ status: 'loading' });
+      setAttempt((n) => n + 1);
+    };
+    const sub = AppState.addEventListener('change', (st) => st === 'active' && again());
+    const w = typeof window !== 'undefined' && typeof window.addEventListener === 'function' ? window : null;
+    w?.addEventListener('online', again);
+    return () => {
+      sub.remove();
+      w?.removeEventListener('online', again);
+    };
+  }, [offline]);
 
   const retry = () => {
     setState({ status: 'loading' });
@@ -194,7 +216,15 @@ export function CloudLibraryCard({ cloud }: { cloud: CloudManifestState }) {
               : 'ההורדה ניתנת להפסקה והמשך: חלקים שכבר ירדו לא יורדים שוב.'}
         </Text>
         {checking ? <ActivityIndicator color={c.accent} testID="cloud-loading" /> : null}
-        {state.status === 'error' ? (
+        {state.status === 'error' && state.offline ? (
+          <View style={s.offline} testID="cloud-offline" accessibilityRole="alert">
+            <Text style={s.offlineTitle}>{OFFLINE_TITLE}</Text>
+            <Text style={s.hint}>{OFFLINE_BODY}</Text>
+            <Pressable onPress={retry} accessibilityRole="button" testID="cloud-retry">
+              <Text style={s.link}>נסה שוב</Text>
+            </Pressable>
+          </View>
+        ) : state.status === 'error' ? (
           <View style={s.gap}>
             <Text style={s.error} testID="cloud-error">
               {state.message}
@@ -388,6 +418,8 @@ const createStyles = (c: Palette) =>
     rowLabel: { fontSize: 13, color: c.textMuted, ...alignRight },
     rowValue: { fontSize: 14, fontWeight: '600', color: c.text, ...alignRight },
     error: { color: c.danger, fontSize: 14, ...alignRight },
+    offline: { gap: spacing.xs, backgroundColor: c.surfaceMuted, borderRadius: radius.sm, padding: spacing.md },
+    offlineTitle: { color: c.text, fontSize: 15, fontWeight: '700', ...alignRight },
     warn: { color: c.danger, fontSize: 14, fontWeight: '700', lineHeight: 20, backgroundColor: c.accentSoft, borderRadius: radius.sm, padding: spacing.sm, ...alignRight },
     ok: { color: c.text, fontSize: 14, fontWeight: '600', ...alignRight },
     hint: { color: c.textMuted, fontSize: 13, ...alignRight },

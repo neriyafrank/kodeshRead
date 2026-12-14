@@ -1109,6 +1109,17 @@ const NO_MATCH = () => 0;
 let lastMatcher = { query: null, fn: NO_MATCH };
 
 /**
+ * Is a typed word a dictionary abbreviation, with or without its gershayim (`שוע` / `שו"ע`, `רשי`, `בק`)?
+ * A truncation needs its geresh (`בר'`), as in Quick Open. Such a word is matched as a WHOLE word in book names
+ * (never inside another word: `שוע` is not `ישועה`, `בק` is not `חבקוק`).
+ */
+function isAbbreviationWord(raw) {
+  const s = String(raw || '').trim();
+  if (!s || /\s/.test(s)) return false;
+  return expandAbbreviation(s, { truncNeedsMark: true }).length > 0;
+}
+
+/**
  * `bookMatchScore` with the query side computed ONCE: `bookMatcher(q)(title, categoryPath)`.
  * A live filter scores thousands of titles per keystroke; expanding the typed abbreviations
  * (`canonicalForms`) for every title made each keystroke cost O(books x expansion). The book side
@@ -1119,10 +1130,16 @@ function bookMatcher(query) {
   if (lastMatcher.query === raw) return lastMatcher.fn;
   let fn = NO_MATCH;
   const q = normKey(raw).split(' ').filter(Boolean);
-  const qs = q.length ? canonicalForms(raw.split(/\s+/).filter(Boolean), 8, { typed: true }) : [];
+  const rawTokens = raw.split(/\s+/).filter(Boolean);
+  const qs = q.length ? canonicalForms(rawTokens, 8, { typed: true }) : [];
   if (qs.length) {
+    // A last word that is an abbreviation (typed with or without gershayim) is complete: the form that keeps it
+    // unexpanded (`שע`, `בק`, `רשי`) must end on a word boundary, or `שע` would match every `שערי ...`.
+    const lastRaw = rawTokens[rawTokens.length - 1];
+    const lastLiteral = isAbbreviationWord(lastRaw) ? skeletonCached(normKey(lastRaw)) : null;
+    const endsLiteral = (x) => lastLiteral != null && (x === lastLiteral || x.endsWith(' ' + lastLiteral));
     // Precomputed probes per query form (the same three tests as before, without per-title string building).
-    const probes = qs.map((x) => ({ x, word: ' ' + x + ' ', start: ' ' + x }));
+    const probes = qs.map((x) => ({ x, word: ' ' + x + ' ', start: ' ' + x, whole: endsLiteral(x) }));
     fn = (title, categoryPath) => {
       const keys = bookKeys(title, categoryPath);
       let best = 0;
@@ -1132,7 +1149,7 @@ function bookMatcher(query) {
           if (k === p.x) return 2;
           if (best) continue;
           if (lead === null) lead = ' ' + k;
-          if ((lead + ' ').includes(p.word) || k.startsWith(p.x) || lead.includes(p.start)) best = 1;
+          if ((lead + ' ').includes(p.word) || (!p.whole && (k.startsWith(p.x) || lead.includes(p.start)))) best = 1;
         }
       }
       return best;
@@ -1171,6 +1188,7 @@ module.exports = {
   canonicalForms,
   bookMatchScore,
   bookMatcher,
+  isAbbreviationWord,
   bookKeys,
   intToHebrewNumeral,
   isHebrewNumeral,

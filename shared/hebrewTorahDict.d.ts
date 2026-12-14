@@ -50,6 +50,7 @@ export function bookMatchScore(query: string, title: string, categoryPath?: stri
 /** Canonical (memoized) keys of a book title + folder path. */
 export function bookKeys(title: string, categoryPath?: string | null): string[];
 export function bookMatcher(query: string): (title: string, categoryPath?: string | null) => number;
+export function isAbbreviationWord(raw: string): boolean;
 
 /** 1..9999 -> normalized Hebrew numeral (328 -> "שכח", 15 -> "טו"). */
 export function intToHebrewNumeral(n: number): string | null;

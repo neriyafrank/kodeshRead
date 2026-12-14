@@ -4,6 +4,7 @@
  */
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { OFFLINE_MESSAGE, friendlyErrorMessage, isOfflineError } from '../../../shared/networkStatus';
 
 import { useLibrary, useLibraryController } from '../../db/LibraryContext';
 import { confirmAsk } from '../../lib/notify';
@@ -31,25 +32,30 @@ export function DownloadedBooksCard() {
     try {
       await f();
     } catch (e) {
-      setMsg(e instanceof Error ? e.message : String(e));
+      setMsg(friendlyErrorMessage(e));
     } finally {
       setWorking(false);
     }
   };
   /** The cloud's current index first (the cached one may be older), then the books whose published copy changed. */
-  const fresh = () => loadBookIndex({ force: true }).catch(() => undefined);
+  // Offline: say so (never "כל הספרים מעודכנים" from a stale index).
+  const fresh = async () => {
+    await loadBookIndex({ force: true }).catch(() => undefined);
+    const err = useBookLibrary.getState().error;
+    return !!err && isOfflineError(err);
+  };
   const check = () =>
     run(async () => {
-      await fresh();
+      if (await fresh()) return setMsg(OFFLINE_MESSAGE);
       const list = await downloads.outdated();
       setMsg(list.length ? `${list.length} ספרים עודכנו בענן` : 'כל הספרים מעודכנים');
     });
   const update = () =>
     run(async () => {
-      await fresh();
+      if (await fresh()) return setMsg(OFFLINE_MESSAGE);
       const r = await downloads.update();
       if (!r.done.length && !r.failed.length) return setMsg('כל הספרים מעודכנים');
-      setMsg(r.failed.length ? `${r.failed.length} ספרים לא עודכנו: ${r.failed[0].message}` : `עודכנו ${r.done.length} ספרים`);
+      setMsg(r.failed.length ? `${r.failed.length} ספרים לא עודכנו: ${friendlyErrorMessage(r.failed[0].message)}` : `עודכנו ${r.done.length} ספרים`);
     });
   const all = () =>
     run(async () => {
@@ -62,7 +68,7 @@ export function DownloadedBooksCard() {
         index.books.map((b) => b.appBookId),
         { bulk: true, label: `מוריד ${p.plan.entries.length} ספרים` },
       );
-      setMsg(r.failed.length ? `${r.failed.length} ספרים לא ירדו: ${r.failed[0].message}` : `ירדו ${r.done.length} ספרים`);
+      setMsg(r.failed.length ? `${r.failed.length} ספרים לא ירדו: ${friendlyErrorMessage(r.failed[0].message)}` : `ירדו ${r.done.length} ספרים`);
     });
   const remove = async () => {
     if (!(await confirmAsk('למחוק את הספרים שהורדו?', `${localBookCount} ספרים יימחקו מהמכשיר ויהיה אפשר להוריד אותם שוב בכל עת. ספרייה מלאה ופרטים אישיים לא ייפגעו.`, 'מחק'))) return;

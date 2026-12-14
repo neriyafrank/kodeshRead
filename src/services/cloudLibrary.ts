@@ -56,6 +56,7 @@ import { withJobService } from './jobService';
 import { safeSleep } from '../lib/safeSleep';
 import { withKeepAwake } from './keepAwake';
 import { hasLibrarySessions, sessionHoldsProcess, setSessionStage, waitForInstallWindow } from './librarySession';
+import { isOfflineError, offlineError } from '../../shared/networkStatus';
 
 const DEFAULT_REPO = 'neriyafrank/kodeshRead';
 const PARTS_DIR = CLOUD_PARTS_DIR;
@@ -71,7 +72,13 @@ export function defaultCloudManifestUrl(): string {
 /** Fetches + validates library-manifest.json. */
 export async function fetchCloudManifest(url: string = defaultCloudManifestUrl()): Promise<CloudManifest> {
   if (!/^https?:\/\//i.test(url)) throw new Error('כתובת לא תקינה (נדרש http/https)');
-  const res = await fetch(url, { headers: { Accept: 'application/json' }, cache: 'no-store' });
+  let res: Response;
+  try {
+    res = await fetch(url, { headers: { Accept: 'application/json' }, cache: 'no-store' });
+  } catch (e) {
+    // fetch() rejects only when no answer arrived (no connection, DNS, timeout): say so in Hebrew (shared/networkStatus.js).
+    throw e instanceof TypeError || isOfflineError(e) ? offlineError(e) : e;
+  }
   if (!res.ok) throw new Error(res.status === 404 ? 'עדיין לא פורסמה ספרייה בענן (404). הריצו את ה-Workflow ״Build cloud library״ ב-GitHub.' : `שגיאת רשת ${res.status}`);
   let json: unknown;
   try {

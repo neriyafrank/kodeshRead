@@ -27,7 +27,7 @@
 'use strict';
 
 const { aliasKey } = require('./hebrew');
-const { bookKeys, bookMatcher } = require('./hebrewTorahDict');
+const { bookKeys, bookMatcher, isAbbreviationWord } = require('./hebrewTorahDict');
 const pairing = require('./pairing');
 const commentaryRank = require('./commentaryRank');
 const bookRoles = require('./bookRoles');
@@ -614,6 +614,33 @@ function nameKey(s) {
 const MATCH_ALL = () => true;
 let lastTitleMatcher = { query: null, fn: MATCH_ALL };
 
+/** One proclitic letter allowed before a whole-word abbreviation (`הרמבן`, `לרמבן`, `ורשי`). */
+const PROCLITIC = '[והבלמ]';
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+let lastNameTest = { query: null, fn: null };
+
+/**
+ * The plain-text test of a typed filter against a normalized name: a substring, except when the query holds a
+ * dictionary abbreviation (`רשי`, `שוע אוח`, `בק`, with or without gershayim): then the query must start a word
+ * (one proclitic letter allowed) and, when its LAST word is the abbreviation, end one, so `רשי` never matches
+ * `מדרשי` / `שורשי`, `שוע` never `ישועה`, `בק` never `חבקוק`.
+ * @returns {(key: string) => boolean} over normalized keys (`nameKey`)
+ */
+function nameTester(query) {
+  const raw = String(query == null ? '' : query);
+  if (lastNameTest.query === raw) return lastNameTest.fn;
+  const q = norm(raw);
+  const tokens = raw.split(/\s+/).filter(Boolean);
+  let fn = (key) => key.includes(q);
+  if (q && tokens.some(isAbbreviationWord)) {
+    const tail = isAbbreviationWord(tokens[tokens.length - 1]) ? '(?=\\s|$)' : '';
+    const re = new RegExp('(?:^|\\s)' + PROCLITIC + '?' + escapeRe(q) + tail);
+    fn = (key) => re.test(key);
+  }
+  lastNameTest = { query: raw, fn };
+  return fn;
+}
+
 /**
  * `titleMatches` bound to one query: the query is normalized and its abbreviation forms expanded once
  * (hebrewTorahDict.bookMatcher), titles are normalized through a memo. The last query's matcher is reused,
@@ -627,7 +654,8 @@ function titleMatcher(query) {
   let fn = MATCH_ALL;
   if (q) {
     const abbr = bookMatcher(raw);
-    fn = (title, categoryPath) => nameKey(title).includes(q) || abbr(title, categoryPath) > 0;
+    const plain = nameTester(raw);
+    fn = (title, categoryPath) => plain(nameKey(title)) || abbr(title, categoryPath) > 0;
   }
   lastTitleMatcher = { query: raw, fn };
   return fn;
@@ -647,11 +675,12 @@ function filterTree(nodes, query, extra) {
   const q = norm(query);
   if (!q) return nodes;
   const matches = titleMatcher(query);
+  const plain = nameTester(query);
   const walk = (list, ancestorMatch) => {
     const out = [];
     for (const n of list) {
       if (n.kind === 'section') {
-        const selfMatch = ancestorMatch || nameKey(n.name).includes(q);
+        const selfMatch = ancestorMatch || plain(nameKey(n.name));
         const kids = walk(n.children, selfMatch);
         if (kids.length) out.push({ ...n, children: kids, count: kids.reduce((s, c) => s + c.count, 0) });
       } else if (ancestorMatch || matches(n.title, n.categoryPath) || (extra && extra(n))) out.push(n);
@@ -812,6 +841,7 @@ module.exports = {
   filterTree,
   titleMatches,
   titleMatcher,
+  nameTester,
   warmFilterKeys,
   treeBookIds,
   homeSections,

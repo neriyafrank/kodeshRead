@@ -128,11 +128,12 @@ try {
   const partsByName = new Map(Object.values(stages).flatMap((st) => st.pkg.parts.map((p, i) => [p.name, st.chunks[i]])));
   // Range-aware like GitHub's CDN: `Range: bytes=N-` -> 206 with the rest. `cloudNet.cutOnce` serves a part's FIRST
   // request cut in half (a dropped connection); `cloudNet.holdMs` keeps a part "in flight" so the test can pause it.
-  const cloudNet = { cutOnce: new Set(), holdMs: new Map(), offline: false };
+  const cloudNet = { cutOnce: new Set(), holdMs: new Map(), offline: false, manifestOffline: false };
   let cloudRanges = [];
   await page.route('**/releases/download/library-latest/**', async (route) => {
     const name = decodeURIComponent(route.request().url().split('/').pop());
     const cors = { 'access-control-allow-origin': '*', 'access-control-expose-headers': 'content-range, content-length' };
+    if (name === 'library-manifest.json' && cloudNet.manifestOffline) return route.abort('internetdisconnected');
     if (name === 'library-manifest.json') return route.fulfill({ status: 200, contentType: 'application/json', headers: cors, body: JSON.stringify(cloud.current) });
     const full = partsByName.get(name);
     if (!full) return route.fulfill({ status: 404, headers: cors, body: '' });
@@ -316,6 +317,22 @@ try {
     await shot('cloud-card');
     step('cloud card: exact core / extended sizes from the manifest; a monolithic older install is offered one update to both stages (combined size), RTL');
 
+    // --- No internet: the settings screen says so in Hebrew (never "Network request failed" / "Failed to fetch") -----------
+    cloudNet.manifestOffline = true;
+    await tid('check-update').click();
+    await tid('cloud-offline').waitFor({ timeout: 30000 });
+    const offlineText = await tid('cloud-offline').innerText();
+    assert.ok(/אין חיבור לאינטרנט/.test(offlineText) && /הספרים שכבר במכשיר זמינים/.test(offlineText), offlineText);
+    assert.ok(!/fetch|network|error/i.test(await tid('cloud-library-card').innerText()), 'no raw error text');
+    assert.strictEqual(await tid('cloud-error').count(), 0, 'not shown as an error');
+    await shot('manager-offline');
+    // Back online: the browser's `online` event reads the manifest again, the update button returns.
+    cloudNet.manifestOffline = false;
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await tid('cloud-download-update-full').waitFor({ timeout: 30000 });
+    assert.strictEqual(await tid('cloud-offline').count(), 0);
+    step('no internet: the manager shows "אין חיבור לאינטרנט" (not a raw error); back online it recovers by itself');
+
     /** Records every distinct progress line of the running job (the unified bar), starting now. */
     const watchProgress = () =>
       page.evaluate(() => {
@@ -372,7 +389,7 @@ try {
       await page.waitForFunction(
         () => {
           const card = [...document.querySelectorAll('[data-testid="cloud-library-card"]')].pop();
-          return !!card && (!!card.querySelector('[data-testid^="cloud-download"],[data-testid="cloud-error"],[data-testid="cloud-all-installed"]') || /✓ הגרסה/.test(card.innerText));
+          return !!card && (!!card.querySelector('[data-testid^="cloud-download"],[data-testid="cloud-error"],[data-testid="cloud-offline"],[data-testid="cloud-all-installed"]') || /✓ הגרסה/.test(card.innerText));
         },
         null,
         { timeout: 60000 },

@@ -11,6 +11,7 @@ import { HomeBackButton } from '../components/HomeBackButton';
 import { useAppNav } from '../lib/appNav';
 import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
+import { friendlyErrorMessage } from '../../shared/networkStatus';
 import { USER_ROOT_NAME } from '../../shared/sources';
 import { Collapsible } from '../components/Collapsible';
 import { CorpusDownloadCard } from '../components/library/CorpusDownloadCard';
@@ -84,7 +85,7 @@ export default function LibraryManagerScreen() {
       setCheck({ status: 'done', release: r });
       return r;
     } catch (e) {
-      setCheck({ status: 'error', message: e instanceof Error ? e.message : String(e) });
+      setCheck({ status: 'error', message: friendlyErrorMessage(e) });
       return null;
     }
   }, [actions, manifestUrl, setManifestUrl, urlDraft]);
