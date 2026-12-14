@@ -58,7 +58,10 @@ lightweight APK with downloadable / on-device-indexed libraries (M5, see
   * Scope sheet: Entire Library / a folder (`category_path LIKE 'folder/%'`, sub-folders included)
     / a single book (`book_id = ?`), with a filter box and a "book open in the reader" shortcut.
   * KWIC cards: book title + `toc_path` breadcrumb and a snippet around the first hit with the
-    matched words emphasized. Results stream in library order (keyset paging, 40 per page);
+    matched words emphasized. A multi-word query (and a quoted phrase) is highlighted, in the snippet and in the
+    reader's glow, **only where its words stand consecutively**, and the snippet is centred on that occurrence, so
+    the same words occurring separately earlier in the paragraph never take over; a paragraph without the
+    consecutive phrase still marks the separate words (`=a b` preferred-phrase terms in `makeTermMatcher`). Results stream in library order (keyset paging, 40 per page);
     the total is counted up to 1000+.
   * Tapping a result opens or re-uses the book's tab, jumps to the line and highlights it for 2 s.
   * The web preview's SQLite has no FTS5, so there (only) search falls back to a slower `LIKE`
