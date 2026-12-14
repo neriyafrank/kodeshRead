@@ -108,7 +108,11 @@ function parseExact(input) {
     tokens = tokens.slice(0, MAX_TERMS - count);
     if (!tokens.length) continue;
     count += tokens.length;
-    for (const t of tokens) if (!terms.includes(t)) terms.push(t);
+    if (seg.phrase && tokens.length > 1) {
+      // A quoted phrase is highlighted only where its words are consecutive (never its separate words).
+      const ph = tokens.join(' ');
+      if (!terms.includes(ph)) terms.push(ph);
+    } else for (const t of tokens) if (!terms.includes(t)) terms.push(t);
     if (seg.phrase && tokens.length > 1) {
       phrases.push(tokens);
       parts.push(`"${tokens.join(' ')}"`);
@@ -120,6 +124,8 @@ function parseExact(input) {
       }
     }
   }
+  // Several loose words: the consecutive query is preferred when the paragraph has it (see makeTermMatcher).
+  if (groups.length > 1 && !phrases.length) terms.unshift('=' + terms.join(' '));
   return { match: parts.join(' '), terms, phrases, groups, smart: false, empty: parts.length === 0 };
 }
 
@@ -751,8 +757,27 @@ function makeTermMatcher(terms) {
   const phrases = [];
   // "~x" (inflected), "^x" (prefixed) come from shared/hebrewSearch.js (Advanced Search).
   const parse = (w) => (/^[~^%]/.test(w) ? { fn: hs.compilePattern(w), text: w.slice(1) } : w.endsWith('*') ? { text: w.slice(0, -1), prefix: true } : { text: w, prefix: false });
+  // "=a b" = the query's words in order: when the paragraph holds it consecutively only that is marked
+  // (the separate words of the same query, wherever they are, are not); otherwise the words are.
+  const preferred = [];
+  const prefWords = new Set();
   for (const t of terms || []) {
+    if (typeof t === 'string' && t[0] === '=') {
+      const ws = t.slice(1).split(' ').filter(Boolean);
+      if (ws.length > 1) {
+        preferred.push(ws.map(parse));
+        ws.forEach((w) => prefWords.add(w));
+      }
+    }
+  }
+  const loose = [];
+  for (const t of terms || []) {
+    if (typeof t === 'string' && t[0] === '=') continue;
     const words = String(t || '').split(' ').filter(Boolean);
+    if (words.length === 1 && prefWords.has(words[0])) {
+      const w = parse(words[0]);
+      if (w.text) loose.push(w); // also registered below as an ordinary term (the fallback)
+    }
     if (words.length > 1) phrases.push(words.map(parse));
     else if (words.length === 1) {
       const w = parse(words[0]);
@@ -765,10 +790,32 @@ function makeTermMatcher(terms) {
   const tokHit = (tok) => exact.has(tok) || prefixes.some((p) => tok.startsWith(p)) || patterns.some((fn) => fn(tok));
   const wordMatches = (toks, pw) => toks.some((t) => (pw.fn ? pw.fn(t) : pw.prefix ? t.startsWith(pw.text) : t === pw.text));
   return {
-    empty: !exact.size && !prefixes.length && !patterns.length && !phrases.length,
+    empty: !exact.size && !prefixes.length && !patterns.length && !phrases.length && !loose.length && !preferred.length,
     /** @param {string[][]} words  tokens of each word */
     hits(words) {
       const flags = words.map((toks) => toks.some(tokHit));
+      if (preferred.length) {
+        const idx = [];
+        words.forEach((toks, i) => toks.length && idx.push(i));
+        const pf = words.map(() => false);
+        let found = false;
+        for (let k = 0; k < idx.length; k++) {
+          for (const ph of preferred) {
+            if (k + ph.length > idx.length) continue;
+            let ok = true;
+            for (let j = 0; j < ph.length && ok; j++) ok = wordMatches(words[idx[k + j]], ph[j]);
+            if (ok) {
+              found = true;
+              for (let j = 0; j < ph.length; j++) pf[idx[k + j]] = true;
+            }
+          }
+        }
+        if (found) {
+          // Only the consecutive query is marked (plus unrelated terms of the plan, never its separate words).
+          const other = words.map((toks) => toks.some(tokHit) && !toks.some((t) => loose.some((w) => (w.fn ? w.fn(t) : w.prefix ? t.startsWith(w.text) : t === w.text))));
+          return words.map((_, i) => pf[i] || other[i]);
+        }
+      }
       if (phrases.length) {
         // Phrases only count when their words are consecutive (empty "words" such as
         // punctuation-only pieces are skipped).

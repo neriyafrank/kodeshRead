@@ -232,7 +232,23 @@ async function main() {
     assert.strictEqual(p('   ').empty, true);
     assert.strictEqual(p('ב-ה (ג) *א^ :ד').match, '"ב" "ה" "ג" "א" "ד"');
     for (const ch of '"\'-*():^') assert.ok(!p(`x${ch}y ${ch}z`).match.replace(/"/g, '').includes(ch), `stripped ${ch}`);
-    assert.deepStrictEqual(p('"שני כחות" באדם').terms, ['שני', 'כחות', 'באדמ']);
+    assert.deepStrictEqual(p('"שני כחות" באדם').terms, ['שני כחות', 'באדמ']);
+  });
+  await check('search: a multi-word query marks / centres on the consecutive phrase, not its separate words', () => {
+    const hsm = require('../shared/hebrewSearch');
+    const text = 'לו אמר לי רבות והוא ויאמר אחר כך ויאמר לו שוב ולא לו';
+    const marked = (terms) => search.buildKwic(text, terms).segments.filter((x) => x.hit).map((x) => x.text).join('|');
+    for (const terms of [hsm.buildQuery('ויאמר לו').terms, search.parseSearchQuery('ויאמר לו').terms, search.parseSearchQuery('"ויאמר לו"').terms]) {
+      assert.strictEqual(marked(terms), 'ויאמר|לו', JSON.stringify(terms));
+      assert.deepStrictEqual(search.highlightRanges(text, terms).map((x) => text.slice(x.start, x.end)), ['ויאמר לו'], 'one merged range');
+      assert.strictEqual(search.markTerms(text, terms).split('<mark>').length, 3, 'only the phrase glows');
+    }
+    // Phrase after separate words: the snippet starts around the phrase.
+    const long = 'לו ' + 'מילה '.repeat(40) + 'ויאמר לו סוף';
+    const k = search.buildKwic(long, hsm.buildQuery('ויאמר לו').terms);
+    assert.ok(k.clippedStart && k.segments.some((x) => x.hit && x.text === 'ויאמר'), 'snippet centred on the phrase');
+    // No consecutive occurrence: the separate words are still marked.
+    assert.strictEqual(search.buildKwic('ויאמר הוא ואחר לו', hsm.buildQuery('ויאמר לו').terms).hitCount, 2);
   });
   await check('search: buildKwic highlights through niqqud/finals and clips', () => {
     const k = search.buildKwic('<b>וַיֹּ֥אמֶר</b> אֱלֹהִ֖ים יְהִ֣י א֑וֹר', search.parseSearchQuery('אלהים').terms);
