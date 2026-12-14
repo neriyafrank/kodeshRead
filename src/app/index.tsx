@@ -9,6 +9,7 @@ import type { JumpResult } from '../../shared/quickJump';
 import { SearchIcon } from '../components/Icons';
 import { DailyLearningCard } from '../components/learning/DailyLearning';
 import { JobStatus } from '../components/library/JobStatus';
+import { LibraryNotice } from '../components/library/LibraryNotice';
 import { OnboardingCard } from '../components/library/OnboardingCard';
 import { ResumeCards } from '../components/library/ResumeCard';
 import { LibraryColumns } from '../components/LibraryColumns';
@@ -125,6 +126,8 @@ export default function LibraryScreen() {
           </Pressable>
         </View>
       ) : null}
+      {/* Library not (fully) downloaded yet: why the tree / search are here and what a tap on a ☁ book does. */}
+      <LibraryNotice screen="home" testID="library-notice" onAction={() => nav.open('/library-manager')} />
       {layout.tree ? (
         <View style={s.tree}>
           <LibraryColumns

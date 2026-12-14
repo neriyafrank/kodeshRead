@@ -6,6 +6,8 @@ import { useMemo } from 'react';
 
 import { useLibrary } from '../db/LibraryContext';
 import { allBooksInstalled } from '../../shared/bookPack';
+import { libraryNotice } from '../../shared/homeLayout';
+import { useLibraryJobs } from '../state/libraryJobs';
 import { useBookLibrary } from '../state/bookLibraryStore';
 
 export interface BookAvailability {
@@ -45,4 +47,25 @@ export function useBookAvailability(): BookAvailability {
       allInstalled,
     };
   }, [lib.bookIndex, index, busy, failed, enabled, allInstalled]);
+}
+
+/**
+ * The "why can I browse / search although the library is not here" clarification (shared/homeLayout.js `libraryNotice`):
+ * installed cloud books are counted once per library generation / index load.
+ */
+export function useLibraryNotice(screen: 'home' | 'search') {
+  const lib = useLibrary();
+  const index = useBookLibrary((s) => s.index);
+  const bulk = useBookLibrary((s) => Object.values(s.jobs).some((j) => j.bulk));
+  const packageDownload = useLibraryJobs((s) => s.job?.kind === 'download');
+  const installed = useMemo(() => {
+    if (!index) return 0;
+    let n = 0;
+    for (const id of index.byApp.keys()) if (lib.bookIndex.books.has(id)) n++;
+    return n;
+  }, [index, lib.bookIndex]);
+  return useMemo(
+    () => libraryNotice({ onDemand: lib.onDemand, indexReady: !!index, installed, total: index ? index.byApp.size : 0, downloading: packageDownload || bulk, screen }),
+    [lib.onDemand, index, installed, packageDownload, bulk, screen],
+  );
 }

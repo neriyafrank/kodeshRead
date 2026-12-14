@@ -11699,6 +11699,31 @@ async function homeLayoutTests() {
     assert.strictEqual(homeLayout({ onDemand: false, indexReady: false, indexError: true }).notice, null, 'legacy library: nothing to load');
     assert.strictEqual(homeLayout({ onDemand: true, indexReady: false, indexError: false }).notice, null, 'still loading');
   });
+  await check('library notice: explains browsing / opening / search while the library is not (fully) on the device', () => {
+    const { libraryNotice } = require('../shared/homeLayout');
+    const base = { onDemand: true, indexReady: true, total: 100 };
+    const empty = libraryNotice({ ...base, installed: 0 });
+    assert.strictEqual(empty.kind, 'empty');
+    assert.ok(/☁/.test(empty.body) && /יירד ויפתח/.test(empty.body) && /רק ספרים שכבר במכשיר/.test(empty.body), 'tap = download + open; search = installed only');
+    assert.strictEqual(empty.action, 'להורדת הספרייה');
+    const dl = libraryNotice({ ...base, installed: 0, downloading: true });
+    assert.strictEqual(dl.kind, 'downloading');
+    assert.ok(/בינתיים אפשר/.test(dl.body) && dl.action === null);
+    assert.strictEqual(libraryNotice({ ...base, installed: 40 }), null, 'Home: partial libraries are told apart by the ☁ markers');
+    assert.strictEqual(libraryNotice({ ...base, installed: 40, downloading: true }).kind, 'downloading');
+    const sp = libraryNotice({ ...base, installed: 40, screen: 'search' });
+    assert.strictEqual(sp.kind, 'partial');
+    assert.ok(sp.body.includes('40 מתוך 100'));
+    assert.strictEqual(libraryNotice({ ...base, installed: 0, screen: 'search' }).kind, 'empty');
+    assert.strictEqual(libraryNotice({ ...base, installed: 100, screen: 'search' }), null, 'everything installed');
+    assert.strictEqual(libraryNotice({ ...base, installed: 100, downloading: true }), null);
+    assert.strictEqual(libraryNotice({ ...base, onDemand: false, installed: 0 }), null, 'legacy library');
+    assert.strictEqual(libraryNotice({ onDemand: true, indexReady: false, installed: 0, total: 0 }), null, 'no index yet');
+    const home = fs.readFileSync(path.join(ROOT, 'src/app/index.tsx'), 'utf8');
+    const search = fs.readFileSync(path.join(ROOT, 'src/app/search.tsx'), 'utf8');
+    assert.ok(home.includes('<LibraryNotice screen="home"') && home.indexOf('<LibraryNotice') < home.indexOf('<LibraryColumns'), 'Home shows it above the tree');
+    assert.ok(search.includes('<LibraryNotice screen="search"'), 'Search shows it');
+  });
   await check('home screen wiring: daily card unconditional and above the tree; no starter leftovers', () => {
     const index = fs.readFileSync(path.join(ROOT, 'src/app/index.tsx'), 'utf8');
     assert.ok(!/core \|\| userBookCount > 0 \? <DailyLearningCard/.test(index), 'the daily card is no longer conditional');
