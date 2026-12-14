@@ -1,5 +1,8 @@
 # Project Specification: Mobile Torah & Text Library (Otzaria-Compatible)
 
+> **Docs reminder:** `README.he.md` is the Hebrew README (language switchers at the top of both files). Keep it updated
+> alongside `README.md` whenever a major feature, npm script, file path or build / release step changes.
+
 ## 1. Vision & Core Architecture
 An ultra-fast, offline-first **Android** mobile application built with **Expo (React Native)** and **TypeScript**, inspired by **Bar-Ilan Responsa (פרויקט השו"ת)** and powered by **Otzaria (אוצריא)** structured text files.
 

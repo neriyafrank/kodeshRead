@@ -1,3 +1,5 @@
+[עברית](README.he.md) | **English**
+
 # קרן זוית
 
 (Repository: `kodeshRead`.) Offline-first Android Torah library (Expo + TypeScript) powered by
