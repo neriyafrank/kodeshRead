@@ -14,7 +14,7 @@
     },
     "android": {
       "package": "com.kerenzavit.app",
-      "versionCode": 3,
+      "versionCode": 4,
       "allowBackup": false,
       "adaptiveIcon": {
         "backgroundColor": "#16263B",

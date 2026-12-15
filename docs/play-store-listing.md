@@ -2,7 +2,7 @@
 
 Ready-to-paste copy for Play Console. Every claim below was checked against the code (see "Accuracy notes" at the end).
 Graphic assets: `assets/play-store-icon-512.png` (app icon, 512×512), `assets/play-store-feature-1024x500.png` (feature graphic,
-regenerate with `node scripts/render-feature-graphic.js`). Privacy policy: `docs/privacy.html`.
+regenerate with `node scripts/render-feature-graphic.js`). Privacy policy: `docs/privacy.html`, linked in the app from אודות > פרטיות (`ABOUT.privacyUrl` in `shared/about.js`; keep it equal to the Play Console URL).
 
 ## App name (max 30)
 
