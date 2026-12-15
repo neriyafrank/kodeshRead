@@ -1,6 +1,7 @@
 /**
  * "אודות": app description + version, and the license attribution of the library (source repository, CC BY-NC-SA 4.0,
- * indication of modifications, non-commercial / share-alike terms, no endorsement, no warranty).
+ * indication of modifications, non-commercial / share-alike terms, no endorsement, no warranty), and the privacy policy link
+ * that Google Play requires inside the app.
  * URLs and the license name come from shared/about.js. Header Back = normal stack back.
  */
 import Constants from 'expo-constants';
@@ -32,6 +33,11 @@ export default function AboutScreen() {
         <Pressable onPress={() => nav.open('/onboarding')} hitSlop={6} accessibilityRole="button" testID="about-open-onboarding">
           <Text style={s.link}>מדריך פתיחה — הצג שוב את מסכי הפתיחה</Text>
         </Pressable>
+      </Section>
+
+      <Section title="פרטיות" testID="about-privacy">
+        <P>האפליקציה אינה אוספת מידע אישי, אינה דורשת התחברות ואין בה פרסומות.</P>
+        <LinkRow label="מדיניות הפרטיות" url={ABOUT.privacyUrl} testID="about-privacy-link" />
       </Section>
 
       <Section title="מקור הספרייה ורישיון" testID="about-license">

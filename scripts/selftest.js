@@ -10319,9 +10319,11 @@ async function navHistoryTests() {
     assert.strictEqual(ABOUT.licenseName, 'Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (CC BY-NC-SA 4.0)');
     assert.strictEqual(ABOUT.licenseUrl, 'https://creativecommons.org/licenses/by-nc-sa/4.0/');
     assert.strictEqual(ABOUT.licenseDeedHeUrl, 'https://creativecommons.org/licenses/by-nc-sa/4.0/deed.he');
+    assert.ok(/^https:\/\/\S+\/privacy\.html$/.test(ABOUT.privacyUrl), 'About links the public copy of docs/privacy.html');
     const about = src('src/app/about.tsx');
     for (const needle of ['על האפליקציה', 'מקור הספרייה ורישיון', 'פירוט שינויים', 'תנאי שימוש ושיתוף זהה', 'הסתייגות', 'פרויקט אוצריא', 'לא מסחרי', 'רישיונות המקור',
-      'אינה מאושרת', 'ללא אחריות', 'Constants.expoConfig?.version', 'Linking.openURL(url)', 'url={ABOUT.sourceUrl}', 'url={ABOUT.licenseUrl}', 'url={ABOUT.licenseDeedHeUrl}', 'ltr(ABOUT.licenseName)']) {
+      'אינה מאושרת', 'ללא אחריות', 'Constants.expoConfig?.version', 'Linking.openURL(url)', 'url={ABOUT.sourceUrl}', 'url={ABOUT.licenseUrl}', 'url={ABOUT.licenseDeedHeUrl}', 'ltr(ABOUT.licenseName)',
+      'מדיניות הפרטיות', 'url={ABOUT.privacyUrl}', 'testID="about-privacy-link"']) {
       assert.ok(about.includes(needle), `about.tsx lacks: ${needle}`);
     }
     assert.ok(src('src/app/library-manager.tsx').includes("nav.open('/about')"), 'library-manager.tsx: entry to About');
