@@ -32,7 +32,7 @@
  *
  * Quoting commentary (פרשנות מצטטת, shared/quotingCommentary.js) on בראשית לט:ז: אונקלוס (פרק לט, inline (ז)) and רש"י on לט:ז
  * stay direct; רש"י on לז:ב (stored as plain `commentary`, like the published library) gets its own folded card under a
- * "פרשנות מצטטת (1)" header after the direct cards, badged, with its own location; filtering to רש"י shows both apart; the
+ * divider + "פרשנים מצטטים (1)" header after the direct cards (always shown, no switch), badged, with its own location; filtering to רש"י shows both apart; the
  * sliders row's persisted switch hides / shows the section.
  */
 'use strict';
@@ -511,16 +511,31 @@ try {
     assert.deepStrictEqual(await expandedFlags(), [true, true, true, false, true, false, false, false], 'user-opened ספורנו stays open on the next verse');
     step('cards expand / collapse; user choices persist across verses');
 
-    // Open all / collapse all (in the tools header).
+    // Close all / open all (in the tools header): the button reads the cards as shown. 4 of 8 are open -> "סגור הכל".
     await setTools(true);
-    assert.strictEqual((await tid('commentary-toggle-all').innerText()).trim(), 'פתח הכל');
+    const toggleAllText = () => tid('commentary-toggle-all').innerText().then((t) => t.trim());
+    const toggleAllIs = (want) => page.waitForFunction((w) => document.querySelector('[data-testid="commentary-toggle-all"]')?.innerText.trim() === w, want, { timeout: 5000 });
+    const everyHeader = (want) => page.waitForFunction((w) => [...document.querySelectorAll('[data-testid="commentary-group-header"]')].every((e) => e.getAttribute('aria-expanded') === w), want);
+    assert.strictEqual(await toggleAllText(), 'סגור הכל', 'some cards open -> סגור הכל');
+    assert.strictEqual(await tid('commentary-toggle-all').getAttribute('aria-label'), 'סגור את כל המפרשים');
     await tid('commentary-toggle-all').click();
-    await page.waitForFunction(() => [...document.querySelectorAll('[data-testid="commentary-group-header"]')].every((e) => e.getAttribute('aria-expanded') === 'true'));
-    assert.strictEqual((await tid('commentary-toggle-all').innerText()).trim(), 'כווץ הכל');
-    await tid('commentary-toggle-all').click();
-    await page.waitForFunction(() => [...document.querySelectorAll('[data-testid="commentary-group-header"]')].every((e) => e.getAttribute('aria-expanded') === 'false'));
+    await everyHeader('false');
     assert.strictEqual(await tid('commentary-entry').count(), 0);
-    step('פתח הכל / כווץ הכל');
+    await toggleAllIs('פתח הכל');
+    assert.strictEqual(await tid('commentary-toggle-all').getAttribute('aria-label'), 'פתח את כל המפרשים');
+    await tid('commentary-toggle-all').click();
+    await everyHeader('true');
+    await toggleAllIs('סגור הכל');
+    // One card opened by hand while all are folded -> סגור הכל again (the real state, not a stale flag).
+    await tid('commentary-toggle-all').click();
+    await everyHeader('false');
+    await toggleAllIs('פתח הכל');
+    await card('ספורנו').locator('[data-testid="commentary-group-header"]').click();
+    await toggleAllIs('סגור הכל');
+    await card('ספורנו').locator('[data-testid="commentary-group-header"]').click();
+    await toggleAllIs('פתח הכל');
+    assert.strictEqual(await tid('commentary-entry').count(), 0);
+    step('סגור הכל (some open) -> all folded -> פתח הכל -> all open -> סגור הכל; a card toggled by hand updates the button');
 
     // --- commentator dropdown: הכל + the commentators in priority order; no category entries --------------------
     await setTools(false);
@@ -1062,7 +1077,18 @@ try {
     await tid('quoting-group').waitFor({ timeout: 10000 });
     assert.deepStrictEqual(await tid('commentary-group-name').allInnerTexts(), ['אונקלוס', 'רש"י'], 'direct: אונקלוס (פרק לט, inline (ז)) + רש"י on לט:ז');
     assert.deepStrictEqual(await tid('quoting-group-name').allInnerTexts(), ['רש"י'], 'quoting: רש"י on לז:ב');
-    assert.strictEqual((await tid('quoting-section-title').innerText()).trim(), 'פרשנות מצטטת (1)');
+    assert.strictEqual((await tid('quoting-section-title').innerText()).trim(), 'פרשנים מצטטים (1)');
+    // Shown at once (no reveal button) under a clear divider: a full-width rule between the last direct card and the header.
+    assert.strictEqual(await tid('commentary-quoting-show').count(), 0, 'no reveal button');
+    assert.strictEqual(await tid('quoting-divider').count(), 1, 'one divider rule');
+    const lastDirect = await tid('commentary-group').last().boundingBox();
+    const rule = await tid('quoting-divider').boundingBox();
+    const sectionTitle = await tid('quoting-section-title').boundingBox();
+    const quotingCard = await tid('quoting-group').boundingBox();
+    assert.ok(lastDirect.y + lastDirect.height <= rule.y && rule.y + rule.height <= sectionTitle.y && sectionTitle.y < quotingCard.y, 'direct cards -> rule -> פרשנים מצטטים -> quoting card');
+    assert.ok(rule.width > lastDirect.width * 0.8 && rule.height >= 1, `a visible full-width rule (${rule.width}x${rule.height})`);
+    const ruleBg = await tid('quoting-divider').evaluate((e) => getComputedStyle(e).backgroundColor);
+    assert.ok(ruleBg !== 'rgba(0, 0, 0, 0)' && ruleBg !== 'transparent', `themed rule colour (${ruleBg})`);
     assert.deepStrictEqual((await tid('quoting-badge').allInnerTexts()).map((t) => t.trim()), ['פרשנות מצטטת']);
     assert.strictEqual((await tid('quoting-location').innerText()).trim(), 'פרק לז · פסוק ב');
     assert.strictEqual(await tid('commentary-tier').count(), 1, 'only אונקלוס (תרגומים) carries a role badge among the direct cards');
@@ -1084,7 +1110,7 @@ try {
     assert.strictEqual(await directRashi.locator('[data-testid="commentary-group-header"]').getAttribute('aria-expanded'), 'true', 'opening the quoting card never toggles the direct one');
     assert.deepStrictEqual(await pickerTexts(), ['הכל', 'אונקלוס', 'רש"י'], 'one dropdown row per commentator');
     await shot('16-quoting-section');
-    step('quoting commentary: אונקלוס + רש"י (לט:ז) direct, then "פרשנות מצטטת (1)" with רש"י · פרשנות מצטטת · פרק לז · פסוק ב (folded, separate card); title מפרשים (2) · מצטטים (1)');
+    step('quoting commentary: אונקלוס + רש"י (לט:ז) direct, then a divider + "פרשנים מצטטים (1)" with רש"י · פרשנות מצטטת · פרק לז · פסוק ב (folded, separate card); title מפרשים (2) · מצטטים (1)');
 
     // Filtering to רש"י: the direct card first, the quoting one below under its header, both labelled.
     await pickOnly('רש"י');
@@ -1100,27 +1126,48 @@ try {
     await pickAll();
     step('filter to רש"י: direct רש"י first, then "פרשנות מצטטת" with the quoting רש"י (badged), no merge');
 
-    // The persisted preference (sliders row): hide / show the quoting section.
+    // No show / hide switch any more: the sliders row holds only the name filter + סגור הכל / פתח הכל, and a stale stored
+    // `showQuoting: false` (the retired preference) never hides the section.
     await tid('commentary-tools-toggle').click();
-    await tid('commentary-quoting-toggle').waitFor();
-    assert.strictEqual(await tid('commentary-quoting-toggle').getAttribute('aria-checked'), 'true', 'on by default');
-    await tid('commentary-quoting-toggle').click();
-    await page.waitForFunction(() => !document.querySelector('[data-testid="quoting-group"]') && !document.querySelector('[data-testid="quoting-section"]'), null, { timeout: 5000 });
-    assert.deepStrictEqual(await tid('commentary-group-name').allInnerTexts(), ['אונקלוס', 'רש"י'], 'direct cards untouched');
-    assert.ok(!(await tid('commentary-title').innerText()).includes('מצטטים'), await tid('commentary-title').innerText());
-    assert.deepStrictEqual(await pickerTexts(), ['הכל', 'אונקלוס', 'רש"י']);
-    assert.strictEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('kodeshread.commentary')).state.showQuoting), false, 'persisted');
-    // Persisted across a reload.
+    await tid('commentary-toggle-all').waitFor();
+    assert.strictEqual(await tid('commentary-quoting-toggle').count(), 0, 'no quoting switch');
+    await tid('commentary-tools-toggle').click();
+    await page.evaluate(() => localStorage.setItem('kodeshread.commentary', JSON.stringify({ state: { pinned: [], showQuoting: false }, version: 1 })));
     await openVerse();
-    await page.waitForTimeout(500);
-    assert.strictEqual(await tid('quoting-group').count(), 0, 'still hidden after a reload');
-    await tid('commentary-tools-toggle').click();
-    assert.strictEqual(await tid('commentary-quoting-toggle').getAttribute('aria-checked'), 'false');
-    await tid('commentary-quoting-toggle').click();
     await tid('quoting-group').waitFor({ timeout: 5000 });
-    assert.strictEqual((await tid('quoting-section-title').innerText()).trim(), 'פרשנות מצטטת (1)');
-    assert.strictEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('kodeshread.commentary')).state.showQuoting), true);
-    step('"הצג פרשנות מצטטת" switch in the sliders row hides / shows the section (persisted across reloads)');
+    assert.strictEqual((await tid('quoting-section-title').innerText()).trim(), 'פרשנים מצטטים (1)', 'shown at once, no reveal tap');
+    assert.strictEqual(await tid('quoting-divider').count(), 1);
+    assert.strictEqual(await tid('commentary-quoting-show').count(), 0);
+    assert.ok(!('showQuoting' in (JSON.parse(await page.evaluate(() => localStorage.getItem('kodeshread.commentary')) || '{"state":{}}').state || {})), 'the old preference is dropped from storage');
+    step('quoting commentary is always shown: no switch in the sliders row, a stored "hide" from the old version is ignored + dropped');
+
+    // Bulk button on a fresh drawer whose commentaries are ALL open by default (אונקלוס + רש"י) next to a folded quoting card:
+    // it reads "סגור הכל" at once (it used to say "פתח הכל" because the folded quoting card counted as "not everything open").
+    await openVerse();
+    await tid('quoting-group').waitFor({ timeout: 5000 });
+    assert.deepStrictEqual(await tid('commentary-group-header').evaluateAll((els) => els.map((e) => e.getAttribute('aria-expanded'))), ['true', 'true'], 'every commentary open by default');
+    assert.strictEqual(await tid('quoting-group-header').getAttribute('aria-expanded'), 'false');
+    await tid('commentary-tools-toggle').click();
+    await tid('commentary-toggle-all').waitFor();
+    const bulkText = () => tid('commentary-toggle-all').innerText().then((t) => t.trim());
+    const bulkIs = (want) => page.waitForFunction((w) => document.querySelector('[data-testid="commentary-toggle-all"]')?.innerText.trim() === w, want, { timeout: 5000 });
+    const cardsExpanded = (want) =>
+      page.waitForFunction((w) => [...document.querySelectorAll('[data-testid="commentary-group-header"], [data-testid="quoting-group-header"]')].every((e) => e.getAttribute('aria-expanded') === w), want, { timeout: 5000 });
+    assert.strictEqual(await bulkText(), 'סגור הכל', 'all commentaries open on arrival -> סגור הכל');
+    assert.strictEqual(await tid('commentary-toggle-all').getAttribute('aria-label'), 'סגור את כל המפרשים');
+    assert.strictEqual(await tid('commentary-toggle-all').getAttribute('aria-expanded'), 'true');
+    await tid('commentary-toggle-all').click();
+    await cardsExpanded('false');
+    assert.strictEqual(await tid('commentary-entry').count(), 0, 'every card folded');
+    await bulkIs('פתח הכל');
+    assert.strictEqual(await tid('commentary-toggle-all').getAttribute('aria-label'), 'פתח את כל המפרשים');
+    assert.strictEqual(await tid('commentary-toggle-all').getAttribute('aria-expanded'), 'false');
+    await tid('commentary-toggle-all').click();
+    await cardsExpanded('true');
+    await tid('quoting-entry').first().waitFor({ timeout: 5000 });
+    await bulkIs('סגור הכל');
+    await tid('commentary-tools-toggle').click();
+    step('bulk toggle: drawer opens with every commentary open -> "סגור הכל"; tap = all folded -> "פתח הכל"; tap = all open -> "סגור הכל"');
 
     // --- "פתח בספר" -> Back returns to the source tab (the "↩" pill = Android system Back: readerReturnStore) ------------
     {

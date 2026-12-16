@@ -78,12 +78,16 @@ jobs:
             echo "::notice::ANDROID_KEYSTORE_* secrets not set: building with the debug keystore (installable, but not upgradeable from a build signed with another key)."
           fi
 
+      # app.json targets all four ABIs for the Google Play bundle (Play splits them per device). The side-loaded APK
+      # stays arm64-v8a only (~35-40 MB instead of ~100 MB): narrowed here, app.json untouched.
       - name: Expo prebuild (android)
+        env:
+          KODESHREAD_ABIS: arm64-v8a
         run: npx expo prebuild --platform android --clean
 
       - name: Gradle assembleRelease
         working-directory: android
-        run: ./gradlew assembleRelease --no-daemon --stacktrace
+        run: ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon --stacktrace
 
       - name: Collect signed APK
         id: apk

@@ -93,7 +93,9 @@ lightweight APK with downloadable / on-device-indexed libraries (M5, see
   * A tools row (from 4 commentators), folded away by default so the commentaries start right
     under the title bar; the sliders button in the title bar unfolds it, and carries a dot while a
     name filter is active. It holds a **חפש פרשן…** filter that understands Torah abbreviations
-    (`מ"ב`, `אב"ע`, `תוס'`, `רש`) and **פתח הכל / כווץ הכל**.
+    (`מ"ב`, `אב"ע`, `תוס'`, `רש`) and **סגור הכל / פתח הכל** (also shown when the paragraph has quoting commentary). The
+    button reads the cards as shown: **סגור הכל** while any card is open (the usual state when the drawer opens),
+    **פתח הכל** once every card is folded (`commentaryRank.bulkToggleState`).
   * **פתח בספר ↗** on a card opens the commentary at its whole block (highlighted); the small ↗
     beside each paragraph opens that exact line in a tab.
   * Drag the grabber to resize (or tap it to toggle short/tall; the size persists). Use → / ←
@@ -199,9 +201,10 @@ Layout: `raw_library/<source>/<Category>/<SubCategory>/<Book>.txt`. Headings use
     `commentary` (the published cloud release), so `shared/quotingCommentary.js` also detects them app-side from the
     linked commentary line's own `ref_links` unit (another base book, or a range on this book whose פרק / פסוק / דף /
     סימן / הלכה labels conflict with the passage; a chapter-level unit that holds the verse stays direct) or, without a
-    unit, from its breadcrumb. The drawer files them in their own folded cards under a `פרשנות מצטטת (N)` header after
-    every direct commentary and before the parallel works; the sliders row has a persisted switch to hide them. No
-    rebuild is needed.
+    unit, from its breadcrumb. The drawer ALWAYS shows them (there is no show / hide switch): their own folded cards
+    (badged `פרשנות מצטטת`) under a `פרשנים מצטטים (N)` header after every direct commentary and before the parallel
+    works, separated from the direct cards by a full-width divider rule (no rule when a paragraph has only quoting
+    commentary: the header then sits at the top). No rebuild is needed.
   * Book names are matched after normalization (niqqud, `"`/`״`/`''`, final letters, `.txt`,
     `_links` and folders ignored, aliases accepted, leading `מסכת`/`ספר`/`תלמוד בבלי`
     dropped). A name only matches a longer title as whole words and only if that is unique,
@@ -753,13 +756,25 @@ Settings (already configured):
 * `app.json`: `android.package` `com.kerenzavit.app` (display name `קרן זוית`, scheme `kerenzavit`), `versionCode` (bump it for every
   release), `expo-sqlite` `enableFTS`, `minSdkVersion` 24, `expo-updates` for the first-launch
   RTL reload, `extra.libraryManifestUrl` (where **הורד** looks for a library).
-* **arm64-v8a only** (APK ~100 MB -> ~35-40 MB): `expo-build-properties` `android.buildArchs`
-  limits what React Native / Expo modules compile (`reactNativeArchitectures`), and
-  `plugins/withAndroidAbiFilters.js` adds `defaultConfig { ndk { abiFilters "arm64-v8a" } }`
-  so prebuilt native libraries inside AARs are not packaged for the other ABIs either. Every
-  64-bit Android phone runs arm64-v8a. For an x86_64 emulator build, override at prebuild time:
-  `KODESHREAD_ABIS=arm64-v8a,x86_64 npx expo prebuild --platform android --clean` (EAS: set
-  `KODESHREAD_ABIS` in the build profile's `env`).
+* **Google Play device reach** (the `.aab`):
+  * `minSdkVersion` **24** (Android 7.0): the floor of the installed React Native 0.88 (its version catalog and the
+    ReactAndroid AARs declare minSdk 24, and so does Expo's autolinking default); a lower value fails the manifest merger.
+  * **All four ABIs** `armeabi-v7a`, `arm64-v8a`, `x86`, `x86_64`: `expo-build-properties` `android.buildArchs` (what
+    React Native / Expo modules compile, `reactNativeArchitectures`) and `plugins/withAndroidAbiFilters.js`
+    (`defaultConfig { ndk { abiFilters ... } }`, so prebuilt AAR libraries match), so 32-bit ARM phones and x86 tablets /
+    Chromebooks are eligible. `build-android-aab.yml` fails a bundle that lacks any of them.
+  * `plugins/withAndroidDeviceCompat.js`: `<supports-screens>` small / normal / large / xlarge + `anyDensity`,
+    `android:largeHeap="true"` (low-RAM phones), every hardware `<uses-feature>` Play could infer (touchscreen,
+    `screen.portrait` from the portrait activity, wifi, telephony, camera, location ...) declared `required="false"`, and
+    `bundle { abi / density / language { enableSplit = true } }`: Play delivers each device only its own ABI, density
+    and language, so the four ABIs cost a device nothing.
+  * R8 + resource shrinking in release (`enableMinifyInReleaseBuilds`, `enableShrinkResourcesInReleaseBuilds`) with
+    `extraProguardRules` keeping `expo.modules.sqlite.**`, the three local modules' packages and WorkManager worker
+    constructors (JNI / reflection); the modules' notification icons are framework resources, so shrinking is safe.
+* **Side-loaded APK stays arm64-v8a** (~35-40 MB instead of ~100 MB): `build-android-apk.yml` narrows the ABIs at build
+  time (`KODESHREAD_ABIS=arm64-v8a` for prebuild + `-PreactNativeArchitectures=arm64-v8a` for Gradle) without touching
+  `app.json`. Locally: `KODESHREAD_ABIS=arm64-v8a,x86_64 npx expo prebuild --platform android --clean` for an emulator
+  build (EAS: set `KODESHREAD_ABIS` in the build profile's `env`).
 * **App icon** (`scripts/render-icons.js`, dev-time only: Playwright Chromium + Pillow): an open book whose outer
   page corner is folded over (the "זוית"), parchment + gold on navy `#16263B`. SVG sources in `assets/icon-src/`
   (generated by the script: edit the script, then `node scripts/render-icons.js`; `--check` only verifies).

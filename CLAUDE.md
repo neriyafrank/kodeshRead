@@ -15,7 +15,9 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > **Resumable ingestion (schema v3):** `books.is_complete` plus `ingestion_state` / `ingestion_errors`
 > checkpoint tables (written in the same transaction as the books); per-book SAVEPOINT error isolation;
 > pause on `AppState` background + auto-resume; `expo-keep-awake` during jobs; on-device core builds in
-> `core_library.build.db` until complete. APKs target `arm64-v8a` only (`plugins/withAndroidAbiFilters.js`).
+> `core_library.build.db` until complete. The Play bundle (`.aab`) targets all four ABIs (`armeabi-v7a` / `arm64-v8a` / `x86` /
+> `x86_64`, `app.json` `buildArchs` + `plugins/withAndroidAbiFilters.js`); the side-loaded APK workflow narrows it to `arm64-v8a`
+> (`KODESHREAD_ABIS` + `-PreactNativeArchitectures`). See "Google Play device reach".
 
 > **Commentary reference alignment (schema v4):** `ref_links` (base/commentary line ranges + canonical
 > `ref_key` like `פרק א|פסוק א`) is built in the links phase by `shared/refAlign.js` (`indexer.indexRefLinks`,
@@ -166,11 +168,15 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > by `groupKey(bookId, quoting)` (own card next to the direct one, never deduplicated against it; `pendingGroups` too).
 > `commentaryRank`: kind `quoting` / `isQuoting`, sort section direct (+ pinned parallels) -> quoting -> parallels (a ⭐ never lifts a
 > quoting card), same commentator `key` (dropdown selection / ⭐ cover both), `expandKey` (`quoting:` prefix, folded by default),
-> `pickerItems` (one dropdown row per commentator, `· מצטט` when quoting only), `withoutQuoting`, `kindCounts().quoting`.
-> `CommentaryPane`: `quoting-section` header `פרשנות מצטטת (N)` after the direct cards, `quoting-group` cards with `quoting-badge` +
-> `quoting-location` (`פרק לז · פסוק ב`, prefixed with the base book when `otherBase`), title `מפרשים (2) · מצטטים (1) · מקבילים (1)`;
-> the sliders row has the persisted switch `commentary-quoting-toggle` (`commentaryStore.showQuoting`, default on; empty state
-> `commentary-quoting-show`). Self-tested (`quoting commentary:`), `e2e:commentary` (sample בראשית לט:ז, stored as plain `commentary`).
+> `pickerItems` (one dropdown row per commentator, `· מצטט` when quoting only), `kindCounts().quoting`.
+> `CommentaryPane`: quoting cards are ALWAYS shown (the `showQuoting` switch / `commentary-quoting-toggle` / `commentary-quoting-show`
+> and `withoutQuoting` are gone; `commentaryStore` v2 drops the stored flag): `quoting-section` = a full-width rule `quoting-divider`
+> (only when direct cards precede it; quoting-only paragraph = header at the top) + header `פרשנים מצטטים (N)` after the direct cards,
+> `quoting-group` cards with `quoting-badge` (`פרשנות מצטטת`) + `quoting-location` (`פרק לז · פסוק ב`, prefixed with the base book when
+> `otherBase`), title `מפרשים (2) · מצטטים (1) · מקבילים (1)`; the sliders row (name filter + bulk toggle) is offered whenever quoting
+> cards exist. Bulk toggle = `commentaryRank.bulkToggleState(visible, isOpen)` from the cards as rendered: any open -> `סגור הכל`,
+> all folded -> `פתח הכל` (`commentary-toggle-all`, patch over direct + quoting keys). Self-tested (`quoting commentary:`, `commentary
+> bulk toggle:`), `e2e:commentary` (sample בראשית לט:ז, stored as plain `commentary`).
 >
 > **Cross-references by category (`shared/linkCategories.js`, no schema change, no rebuild):** measured on Sivan22/otzaria-library
 > `links/` (4.9M rows): `commentary` 3.72M, untyped 1.07M, `ein mishpat / ner mitsvah`, `mesorat hashas`, `targum`, `super_commentary`,
@@ -487,6 +493,14 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > `on-demand: download-all strategy`, UI source guards), `e2e:library` (pill -> commentaries, filter, everything downloaded -> no buttons ->
 > remove -> buttons back).
 
+> **Google Play device reach (`.aab`, no schema change):** `minSdkVersion` 24 = the React Native 0.88 floor (version catalog,
+> ReactAndroid AARs; lower fails the manifest merger), `buildArchs` + `abiFilters` = all four ABIs, `enableMinifyInReleaseBuilds` +
+> `enableShrinkResourcesInReleaseBuilds` with `extraProguardRules` (keep `expo.modules.sqlite.**`, the 3 local modules, WorkManager
+> worker constructors). `plugins/withAndroidDeviceCompat.js`: `<supports-screens>` every size + `anyDensity` + `resizeable`,
+> `application android:largeHeap="true"`, every inferable hardware `<uses-feature>` `required="false"` (existing ones downgraded),
+> `bundle { abi / density / language { enableSplit = true } }`. `build-android-aab.yml` fails a bundle missing an ABI. Self-tested
+> (`android device reach:`).
+>
 > **APK on GitHub Actions:** `.github/workflows/build-android-apk.yml` (workflow_dispatch, `publish_release` input) builds the
 > arm64 APK on `ubuntu-latest` without EAS (`db:ensure` -> `expo prebuild` -> `assembleRelease` -> `keren-zavit-<short-sha>.apk`,
 > uploaded as an artifact; with `publish_release` also attached to the non-"latest" `app-latest` release). Optional secrets

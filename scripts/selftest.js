@@ -1916,6 +1916,97 @@ async function auditFixTests() {
     }
   });
 
+  await check('android device reach: minSdk 24 (RN 0.88 floor), all four ABIs, R8 + resource shrinking, every screen, largeHeap, optional hardware, bundle splits', () => {
+    const app = JSON.parse(src('app.json')).expo;
+    const bp = app.plugins.find((p) => Array.isArray(p) && p[0] === 'expo-build-properties')[1].android;
+    // minSdk = the lowest the installed native stack builds with: React Native's version catalog (ReactAndroid AARs) and the
+    // Expo autolinking default are both 24; a lower value fails the manifest merger.
+    const rnToml = path.join(ROOT, 'node_modules/react-native/gradle/libs.versions.toml');
+    if (fs.existsSync(rnToml)) assert.strictEqual(bp.minSdkVersion, Number(/^minSdk\s*=\s*"(\d+)"/m.exec(fs.readFileSync(rnToml, 'utf8'))[1]), 'minSdk = React Native floor');
+    assert.strictEqual(bp.minSdkVersion, 24, 'Android 7.0');
+    const ALL = ['armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64'];
+    assert.deepStrictEqual(bp.buildArchs, ALL, 'compiled for every standard ABI (32-bit ARM phones, x86 tablets / Chromebooks)');
+    const abiPlugin = app.plugins.find((p) => Array.isArray(p) && p[0] === './plugins/withAndroidAbiFilters');
+    assert.deepStrictEqual(abiPlugin[1].abiFilters, ALL, 'packaged ABIs == compiled ABIs');
+    const abis = require('../plugins/withAndroidAbiFilters');
+    assert.deepStrictEqual(abis.ALL_ABIS, ALL);
+    const env = process.env.KODESHREAD_ABIS;
+    delete process.env.KODESHREAD_ABIS;
+    try {
+      assert.deepStrictEqual(abis.resolveAbis({}), ALL, 'default = every ABI');
+      process.env.KODESHREAD_ABIS = 'arm64-v8a';
+      assert.deepStrictEqual(abis.resolveAbis({ abiFilters: ALL }), ['arm64-v8a'], 'the APK workflow narrows it from the environment');
+    } finally {
+      if (env == null) delete process.env.KODESHREAD_ABIS;
+      else process.env.KODESHREAD_ABIS = env;
+    }
+    assert.strictEqual(bp.enableMinifyInReleaseBuilds, true, 'R8 in release');
+    assert.strictEqual(bp.enableShrinkResourcesInReleaseBuilds, true, 'resource shrinking in release');
+    for (const pkg of ['expo.modules.sqlite', 'expo.modules.clouddownload', 'expo.modules.importforegroundservice', 'expo.modules.streamingdownload']) {
+      assert.ok(bp.extraProguardRules.includes(`-keep class ${pkg}.** { *; }`), `R8 keeps ${pkg} (JNI / reflection)`);
+    }
+    assert.ok(/-keep class \* extends androidx\.work\.ListenableWorker/.test(bp.extraProguardRules), 'WorkManager instantiates CloudDownloadWorker by name');
+    // Local modules: none hard-codes a minSdk above the app's, and notification icons are framework resources (shrink-safe).
+    for (const m of ['cloud-download', 'import-foreground-service', 'streaming-download']) {
+      const g = src(`modules/${m}/android/build.gradle`);
+      const n = /minSdk(?:Version)?\s*(?:=\s*)?(\d+)/.exec(g);
+      assert.ok(!n || Number(n[1]) <= bp.minSdkVersion, `${m}: minSdk ${n && n[1]}`);
+    }
+    // Manifest + bundle plugin.
+    assert.ok(app.plugins.includes('./plugins/withAndroidDeviceCompat'), 'withAndroidDeviceCompat registered');
+    const dc = require('../plugins/withAndroidDeviceCompat');
+    const mf = { manifest: { $: {}, 'uses-feature': [{ $: { 'android:name': 'android.hardware.camera', 'android:required': 'true' } }], application: [{ $: { 'android:name': '.MainApplication' } }] } };
+    dc.applyDeviceCompat(mf);
+    dc.applyDeviceCompat(mf);
+    assert.deepStrictEqual(mf.manifest['supports-screens'], [{ $: { 'android:smallScreens': 'true', 'android:normalScreens': 'true', 'android:largeScreens': 'true', 'android:xlargeScreens': 'true', 'android:anyDensity': 'true', 'android:resizeable': 'true' } }]);
+    assert.strictEqual(mf.manifest.application[0].$['android:largeHeap'], 'true');
+    assert.strictEqual(mf.manifest.application[0].$['android:name'], '.MainApplication', 'other application attributes kept');
+    const feats = mf.manifest['uses-feature'].map((f) => f.$);
+    assert.ok(feats.every((f) => f['android:required'] === 'false'), 'every hardware feature optional (an existing required one downgraded)');
+    assert.strictEqual(new Set(feats.map((f) => f['android:name'])).size, feats.length, 'idempotent: no duplicate feature');
+    for (const f of ['android.hardware.touchscreen', 'android.hardware.screen.portrait', 'android.hardware.wifi', 'android.hardware.telephony']) {
+      assert.ok(feats.some((x) => x['android:name'] === f), `${f} declared optional (Play would infer it)`);
+    }
+    const gradle = 'android {\n    ndkVersion rootProject.ext.ndkVersion\n}\n';
+    const patched = dc.patchBundleSplits(gradle);
+    assert.strictEqual(dc.patchBundleSplits(patched), patched, 'idempotent');
+    for (const k of ['abi', 'density', 'language']) assert.ok(new RegExp(`${k} \\{\\s*enableSplit = true\\s*\\}`).test(patched), `${k} split`);
+    assert.throws(() => dc.patchBundleSplits('nothing'), /android \{/);
+    // CI: the AAB checks every ABI is in the bundle; the side-loaded APK stays arm64-only on its own (app.json untouched).
+    const aab = src('.github/workflows/build-android-aab.yml');
+    assert.ok(/for abi in armeabi-v7a arm64-v8a x86 x86_64/.test(aab) && /bundleRelease/.test(aab));
+    const apk = src('.github/workflows/build-android-apk.yml');
+    assert.ok(/KODESHREAD_ABIS: arm64-v8a/.test(apk) && /-PreactNativeArchitectures=arm64-v8a/.test(apk));
+  });
+
+  await check('commentary bulk toggle: "סגור הכל" while ANY shown card is open, "פתח הכל" only when all are folded; patch = that action on every shown card', () => {
+    const items = [{ key: 'a' }, { key: 'b' }, { key: 'c', isParallel: true }, { key: 'a', isQuoting: true }];
+    const openSet = (keys) => (r) => keys.includes(rank.expandKey(r));
+    // Every commentary open by default, the folded quoting / parallel cards notwithstanding: סגור הכל.
+    let st = rank.bulkToggleState(items, openSet(['a', 'b']));
+    assert.deepStrictEqual([st.action, st.label, st.a11yLabel, st.open, st.total], ['collapse', 'סגור הכל', 'סגור את כל המפרשים', 2, 4]);
+    assert.deepStrictEqual(st.patch, { a: false, b: false, c: false, 'quoting:a': false }, 'collapses every shown card (quoting key apart)');
+    st = rank.bulkToggleState(items, openSet([]));
+    assert.deepStrictEqual([st.action, st.label, st.a11yLabel], ['expand', 'פתח הכל', 'פתח את כל המפרשים']);
+    assert.deepStrictEqual(st.patch, { a: true, b: true, c: true, 'quoting:a': true });
+    assert.strictEqual(rank.bulkToggleState(items, openSet(['c'])).action, 'collapse', 'one card opened by hand -> סגור הכל');
+    assert.strictEqual(rank.bulkToggleState(items, () => true).label, 'סגור הכל');
+    assert.deepStrictEqual([rank.bulkToggleState([], () => true).action, rank.bulkToggleState(null, () => true).total], ['expand', 0], 'nothing shown');
+    // Applying the patch flips the derived state (toggle round trip).
+    let overrides = {};
+    const isOpen = (r) => overrides[rank.expandKey(r)] ?? (['a', 'b'].includes(r.key) && !r.isQuoting && !r.isParallel);
+    for (const want of ['collapse', 'expand', 'collapse']) {
+      st = rank.bulkToggleState(items, isOpen);
+      assert.strictEqual(st.action, want);
+      overrides = { ...overrides, ...st.patch };
+    }
+    // The pane derives it from the rendered state, never a separate flag; no "כווץ הכל" left.
+    const pane = src('src/components/reader/CommentaryPane.tsx');
+    assert.ok(/bulkToggleState\(visible, \(g\) => focusMode \|\| isExpanded\(g\)\)/.test(pane), 'same rule as the card render');
+    assert.ok(pane.includes('setExpanded(bulk.patch)') && pane.includes('{bulk.label}') && pane.includes('accessibilityLabel={bulk.a11yLabel}'));
+    assert.ok(!pane.includes('allExpanded') && !pane.includes('כווץ הכל'));
+  });
+
   await check('reader return stack: "פתח בספר" pushes the origin tab + line, Back returns tab by tab (same-book jumps restore the line, closed tabs skipped), empty = Back as before', () => {
     const r = require('../shared/readerReturn');
     const tabs = [{ tabId: 'A', bookId: 1, currentLineIndex: 1197 }, { tabId: 'B', bookId: 4, currentLineIndex: 3 }];
@@ -6471,7 +6562,7 @@ async function quotingCommentaryTests() {
         assert.deepStrictEqual([rank.expandKey(r[1]), rank.expandKey(r[2])], ['רשי', 'quoting:רשי']);
         const open = rank.defaultExpandedKeys(r);
         assert.ok(open.has('רשי') && open.has(r[0].key) && !open.has('quoting:רשי'), 'quoting starts folded');
-        assert.deepStrictEqual(rank.withoutQuoting(r).map((g) => g.isQuoting), [false, false], 'preference off: hidden');
+        assert.strictEqual(rank.withoutQuoting, undefined, 'no show / hide preference: quoting commentary is always part of the drawer');
         // Never deduplicated against the direct card, even with the same name.
         assert.strictEqual(commentary.dedupeCommentaryGroups([{ ...r[1], entries: r[2].entries }, r[2]]).length, 2);
       });
@@ -6562,16 +6653,22 @@ async function quotingCommentaryTests() {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 
-  await check('quoting commentary: the drawer UI - section after the direct cards, badge + location, title counts, persisted toggle in the sliders row', () => {
+  await check('quoting commentary: the drawer UI - always shown, "פרשנים מצטטים" section + divider after the direct cards, badge + location, title counts, no show / hide switch', () => {
     const strip = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
     const pane = strip(fs.readFileSync(path.join(ROOT, 'src', 'components', 'reader', 'CommentaryPane.tsx'), 'utf8'));
     const store = fs.readFileSync(path.join(ROOT, 'src', 'state', 'commentaryStore.ts'), 'utf8');
-    for (const id of ['quoting-section', 'quoting-section-title', 'quoting-group', 'quoting-group-name', 'quoting-badge', 'quoting-location', 'quoting-entry', 'commentary-quoting-toggle', 'commentary-quoting-show']) assert.ok(pane.includes(id), id);
-    assert.ok(/if \(g\.isQuoting && !focusMode && \(i === 0 \|\| !visible\[i - 1\]\.isQuoting\)\) out\.push\(\{ kind: 'quoting-section'/.test(pane), 'section header before the first quoting card');
-    assert.ok(pane.includes('withoutQuoting(rankedAll)') && pane.includes('showQuoting ? rankedAll'), 'the preference hides the quoting cards');
+    for (const id of ['quoting-section', 'quoting-section-title', 'quoting-divider', 'quoting-group', 'quoting-group-name', 'quoting-badge', 'quoting-location', 'quoting-entry']) assert.ok(pane.includes(id), id);
+    // The retired show / hide switch and its empty-state button are gone: the quoting cards are always ranked in.
+    for (const gone of ['commentary-quoting-toggle', 'commentary-quoting-show', 'showQuoting', 'setShowQuoting', 'withoutQuoting', 'rankedAll']) assert.ok(!pane.includes(gone), `no ${gone}`);
+    assert.ok(/const ranked = useMemo\(\(\) => rankCommentaries\(groups/.test(pane), 'every linked card (quoting included) is ranked into the drawer');
+    // Section header before the first quoting card; the rule only when direct cards precede it (quoting-only = header at the top).
+    assert.ok(/if \(g\.isQuoting && !focusMode && \(i === 0 \|\| !visible\[i - 1\]\.isQuoting\)\) out\.push\(\{ kind: 'quoting-section', count: quoting, divider: i > 0 \}\)/.test(pane), 'section header + divider rule');
+    assert.ok(/\{item\.divider \? <View style=\{s\.quotingRule\} testID="quoting-divider" \/> : null\}/.test(pane), 'the rule renders only with item.divider');
+    assert.ok(pane.includes("const QUOTING_SECTION_LABEL = 'פרשנים מצטטים'") && pane.includes('`${QUOTING_SECTION_LABEL} (${item.count})`'), 'section label פרשנים מצטטים (N)');
+    assert.ok(/quotingRule: \{[^}]*backgroundColor: c\.textMuted/.test(pane), 'the rule takes the theme colour (light / sepia / dark)');
     assert.ok(pane.includes('`מצטטים (${counts.quoting})`'), 'the title counts quoting commentary apart');
     assert.ok(pane.includes('expandedOverrides[expandKey(g)]') && !pane.includes('expandedOverrides[g.key]'), 'quoting cards have their own open / closed state');
-    assert.ok(/showQuoting: true,/.test(store) && /partialize: \(\{ pinned, showQuoting \}\) => \(\{ pinned, showQuoting \}\)/.test(store), 'persisted, on by default');
+    assert.ok(!/showQuoting:|setShowQuoting/.test(store) && /version: 2,/.test(store) && /partialize: \(\{ pinned \}\) => \(\{ pinned \}\)/.test(store), 'no stored preference (v2 drops it)');
     assert.strictEqual(q.QUOTING_LABEL, 'פרשנות מצטטת');
   });
 }

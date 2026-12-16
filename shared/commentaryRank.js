@@ -602,6 +602,29 @@ function expandKey(r) {
   return r && r.isQuoting ? 'quoting:' + r.key : r ? r.key : '';
 }
 
+/** Hebrew texts of the drawer's bulk open / close button (`commentary-toggle-all`). */
+const BULK_TOGGLE_TEXT = {
+  collapse: { label: 'סגור הכל', a11yLabel: 'סגור את כל המפרשים' },
+  expand: { label: 'פתח הכל', a11yLabel: 'פתח את כל המפרשים' },
+};
+
+/**
+ * State of the drawer's bulk "סגור הכל" / "פתח הכל" button, derived from the cards actually SHOWN (never a separate flag):
+ * `isOpen(item)` is the same rule the card uses to render open. Any open card -> `collapse` ("סגור הכל": every shown card
+ * folds); every shown card folded (or none shown) -> `expand` ("פתח הכל": every shown card opens). `patch` = the
+ * `commentaryStore.setExpanded` overrides for that action (keys by `expandKey`, so a quoting card never touches its
+ * direct one). Recomputed on every render: a new paragraph / book / filter / a card tapped by hand is reflected at once.
+ */
+function bulkToggleState(items, isOpen) {
+  const list = items || [];
+  let open = 0;
+  for (const r of list) if (isOpen(r)) open++;
+  const action = open > 0 ? 'collapse' : 'expand';
+  const patch = {};
+  for (const r of list) patch[expandKey(r)] = action === 'expand';
+  return { action, open, total: list.length, label: BULK_TOGGLE_TEXT[action].label, a11yLabel: BULK_TOGGLE_TEXT[action].a11yLabel, patch };
+}
+
 /**
  * Cross-reference sections of ranked items, in order: [{ category, label, count }] (one per category present).
  */
@@ -614,11 +637,6 @@ function referenceSections(ranked) {
     else at.set(r.category, { category: r.category, label: r.categoryLabel, order: r.categoryOrder, count: 1 });
   }
   return [...at.values()].sort((a, b) => a.order - b.order).map(({ category, label, count }) => ({ category, label, count }));
-}
-
-/** Ranked items without the quoting commentary (the drawer's `פרשנות מצטטת` preference turned off). */
-function withoutQuoting(ranked) {
-  return (ranked || []).filter((r) => !r.isQuoting);
 }
 
 /**
@@ -696,7 +714,8 @@ function scopeSelection(state, bookId, availableKeys) {
 
 module.exports = {
   expandKey,
-  withoutQuoting,
+  bulkToggleState,
+  BULK_TOGGLE_TEXT,
   referenceSections,
   pickerItems,
   nextSelection,

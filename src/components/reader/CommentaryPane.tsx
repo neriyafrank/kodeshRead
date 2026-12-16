@@ -36,9 +36,10 @@
  *
  * Quoting commentary ("פרשנות מצטטת", shared/quotingCommentary.js): a commentary on ANOTHER passage that cites this one
  * (reading בראשית לט:ז, רש"י on לז:ב) is never merged into the commentator's direct card: it gets its own card, badged
- * `פרשנות מצטטת` with the passage it is really on, under a `פרשנות מצטטת (N)` section header after every direct
- * commentary and before the parallel works; the title counts it apart. The tools row (sliders) has a persisted switch
- * that hides / shows the section (commentaryStore.showQuoting).
+ * `פרשנות מצטטת` with the passage it is really on. Quoting cards are ALWAYS part of the drawer (no show / hide switch):
+ * after every direct commentary and before the parallel works, under the `פרשנים מצטטים (N)` section header, which a
+ * horizontal rule (`quoting-divider`) separates from the direct cards above it (no rule when the paragraph has only
+ * quoting commentary: the header then sits at the top). The title counts them apart.
  *
  * Cross-references (shared/linkCategories.js): linked books that are not commentaries (a midrash on the verse, the Talmud /
  * a halacha work / a responsum citing it, another Tanakh book, a dictionary ...) come last, one section per category
@@ -63,6 +64,7 @@ import { createCommentaryLoad, type CommentaryLoad, type CommentarySnapshot } fr
 import {
   defaultExpandedKeys,
   expandKey,
+  bulkToggleState,
   filterCommentaries,
   kindCounts,
   pickerItems,
@@ -71,7 +73,6 @@ import {
   scopeSelection,
   selectCommentaries,
   selectionLabel,
-  withoutQuoting,
   type Ranked,
 } from '../../../shared/commentaryRank';
 import { findParallels } from '../../../shared/parallelWorks';
@@ -99,7 +100,7 @@ import { formatCrumbs, tocCrumbs } from '../../../shared/tocNormalize';
 type RankedGroup = Ranked<CommentaryGroup>;
 type ListRow =
   | { kind: 'section' }
-  | { kind: 'quoting-section'; count: number }
+  | { kind: 'quoting-section'; count: number; divider: boolean }
   | { kind: 'reference-section'; category: string; label: string; count: number }
   | { kind: 'card'; g: RankedGroup };
 
@@ -205,6 +206,8 @@ export function commentaryPaneHeight(areaHeight: number, ratio: number): number 
 }
 /** Below this many commentators the name filter / open-all row (and its sliders toggle) is not needed. */
 const TOOLS_MIN_GROUPS = 4;
+/** Header of the drawer's quoting commentary section (the cards keep their `פרשנות מצטטת` badge). */
+const QUOTING_SECTION_LABEL = 'פרשנים מצטטים';
 
 interface Props {
   bookId: number;
@@ -252,8 +255,6 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
   const selectCommentator = useCommentaryPrefs((x) => x.selectCommentator);
   const clearSelection = useCommentaryPrefs((x) => x.clearSelection);
   const rescope = useCommentaryPrefs((x) => x.rescope);
-  const showQuoting = useCommentaryPrefs((x) => x.showQuoting);
-  const setShowQuoting = useCommentaryPrefs((x) => x.setShowQuoting);
 
   // --- data --------------------------------------------------------------------
   // Progressive, viewport-first loads (shared/commentaryLoad.js), cached per library generation
@@ -307,10 +308,9 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
   }, [complete, neighbourSig, loads, adapter, bookId]);
 
   // --- priority, filter, expansion ------------------------------------------------
-  const rankedAll = useMemo(() => rankCommentaries(groups ?? [], { pinned, context: { title: bookTitle } }), [groups, pinned, bookTitle]);
-  // "פרשנות מצטטת" off (the tools row's switch): the quoting cards are not part of the drawer at all.
-  const ranked = useMemo(() => (showQuoting ? rankedAll : withoutQuoting(rankedAll)), [rankedAll, showQuoting]);
-  const quotingTotal = useMemo(() => rankedAll.filter((g) => g.isQuoting).length, [rankedAll]);
+  // Quoting commentary is always included (its own section after the direct cards, see the rows below).
+  const ranked = useMemo(() => rankCommentaries(groups ?? [], { pinned, context: { title: bookTitle } }), [groups, pinned, bookTitle]);
+  const quotingTotal = useMemo(() => ranked.filter((g) => g.isQuoting).length, [ranked]);
   const pickerRows = useMemo(() => pickerItems(ranked), [ranked]);
   const [query, setQuery] = useState('');
   // Dropdown selection: sticky across the verses of one book; on another book only the commentators that exist there
@@ -353,7 +353,10 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
   // Chosen commentators read open, stacked one after another; הכל keeps the smart default.
   // (A quoting card has its own key: opening רש"י's quoting card never opens its direct one, and it starts folded.)
   const isExpanded = (g: RankedGroup) => expandedOverrides[expandKey(g)] ?? (selecting || defaults.has(expandKey(g)));
-  const allExpanded = visible.length > 0 && visible.every(isExpanded);
+  // The bulk "סגור הכל" / "פתח הכל" button reads the cards as they are RENDERED (focus mode shows its card open): any open
+  // card -> סגור הכל, all folded -> פתח הכל. Derived every render, so a new paragraph / book / filter or a card tapped by hand
+  // is reflected at once.
+  const bulk = bulkToggleState(visible, (g) => focusMode || isExpanded(g));
   // Cards the USER opened whose text is not read yet (a card header tapped, a commentator picked, a name filter): read them
   // now, ahead of the background queue (the card shows a small spinner meanwhile, never an empty state). Cards open by
   // default come first in the background order anyway (right after the first frame).
@@ -364,9 +367,10 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
   useEffect(() => {
     if (openPending) void session.want(openPending.split(',').map(Number));
   }, [openPending, session]);
-  const toggleAll = () => setExpanded(Object.fromEntries(visible.map((g) => [expandKey(g), !allExpanded])));
+  const toggleAll = () => setExpanded(bulk.patch);
   const filtering = !!query.trim();
-  // The sliders also hold the פרשנות מצטטת switch: shown whenever this paragraph has quoting commentary (shown or hidden).
+  // A paragraph with quoting commentary has two sections of cards: the sliders (name filter + סגור הכל / פתח הכל) are offered
+  // even below TOOLS_MIN_GROUPS cards.
   const showTools = ranked.length >= TOOLS_MIN_GROUPS || !!query || quotingTotal > 0;
   // The tools row (name filter + open-all) is folded by default and toggled by the sliders button.
   const [toolsOpen, setToolsOpen] = useState(false);
@@ -534,7 +538,8 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
     const quoting = visible.filter((g) => g.isQuoting).length;
     const refSections = new Map(referenceSections(visible).map((x) => [x.category, x]));
     visible.forEach((g, i) => {
-      if (g.isQuoting && !focusMode && (i === 0 || !visible[i - 1].isQuoting)) out.push({ kind: 'quoting-section', count: quoting });
+      // The rule separates the section from the direct cards above it; quoting cards first (nothing direct) = header only.
+      if (g.isQuoting && !focusMode && (i === 0 || !visible[i - 1].isQuoting)) out.push({ kind: 'quoting-section', count: quoting, divider: i > 0 });
       if (g.isParallel && !focusMode && (i === 0 || !visible[i - 1].isParallel)) out.push({ kind: 'section' });
       const sec = g.isReference && g.category ? refSections.get(g.category) : undefined;
       if (sec && !focusMode && (i === 0 || visible[i - 1].category !== g.category || !visible[i - 1].isReference)) out.push({ kind: 'reference-section', ...sec });
@@ -780,34 +785,14 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
               disabled={!visible.length}
               style={s.toggleAll}
               accessibilityRole="button"
-              accessibilityLabel={allExpanded ? 'כווץ את כל המפרשים' : 'פתח את כל המפרשים'}
+              accessibilityLabel={bulk.a11yLabel}
+              aria-expanded={bulk.action === 'collapse'}
+              accessibilityState={{ expanded: bulk.action === 'collapse', disabled: !visible.length }}
               testID="commentary-toggle-all"
             >
-              <Text style={s.toggleAllText}>{allExpanded ? 'כווץ הכל' : 'פתח הכל'}</Text>
+              <Text style={s.toggleAllText}>{bulk.label}</Text>
             </Pressable>
           </View>
-          {quotingTotal > 0 ? (
-            // Persisted preference (commentaryStore.showQuoting): commentaries on OTHER passages that cite this one.
-            <Pressable
-              onPress={() => setShowQuoting(!showQuoting)}
-              style={s.prefRow}
-              accessibilityRole="switch"
-              aria-checked={showQuoting}
-              accessibilityState={{ checked: showQuoting }}
-              accessibilityLabel={`${showQuoting ? 'הסתר' : 'הצג'} ${QUOTING_LABEL} (${quotingTotal})`}
-              testID="commentary-quoting-toggle"
-            >
-              <View style={[s.prefBox, showQuoting && { backgroundColor: c.accent, borderColor: c.accent }]}>
-                {showQuoting ? <Text style={s.prefTick}>✓</Text> : null}
-              </View>
-              <Text style={s.prefText} numberOfLines={1}>
-                {`הצג ${QUOTING_LABEL} (${quotingTotal})`}
-              </Text>
-              <Text style={s.prefHint} numberOfLines={1}>
-                פירוש על מקום שונה המצטט קטע זה
-              </Text>
-            </Pressable>
-          ) : null}
       </Collapsible>
 
       {copyMode.state.mode !== 'idle' ? (
@@ -849,12 +834,6 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
             אין מפרשים לפסקה זו
           </Text>
           <MissingBooks bookId={bookId} line={line} />
-          {quotingTotal > 0 && !showQuoting ? (
-            // Only quoting commentary here, and the preference hides it: one tap turns it back on.
-            <Pressable onPress={() => setShowQuoting(true)} style={[s.openBtn, { marginTop: spacing.sm }]} accessibilityRole="button" testID="commentary-quoting-show">
-              <Text style={s.openText}>{`הצג ${QUOTING_LABEL} (${quotingTotal})`}</Text>
-            </Pressable>
-          ) : null}
         </View>
       ) : !visible.length ? (
         <View style={{ alignItems: 'center' }}>
@@ -910,14 +889,18 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
           keyExtractor={rowKey}
           renderItem={({ item }) =>
             item.kind === 'quoting-section' ? (
-              // Commentaries on OTHER passages that cite this one: after every direct commentary, before the parallels.
-              <View style={s.sectionRow} accessibilityRole="header" testID="quoting-section">
-                <Text style={[s.sectionTitle, s.sectionQuoting]} numberOfLines={1} testID="quoting-section-title">
-                  {`${QUOTING_LABEL} (${item.count})`}
-                </Text>
-                <Text style={s.sectionHint} numberOfLines={1}>
-                  מצטטים קטע זה ממקום אחר
-                </Text>
+              // Commentaries on OTHER passages that cite this one: always shown, after every direct commentary, before the
+              // parallels. A full-width rule above the header marks the transition (none when nothing direct precedes it).
+              <View style={s.quotingSection} testID="quoting-section">
+                {item.divider ? <View style={s.quotingRule} testID="quoting-divider" /> : null}
+                <View style={s.sectionRow} accessibilityRole="header" accessibilityLabel={`${QUOTING_SECTION_LABEL}, ${item.count}`}>
+                  <Text style={[s.sectionTitle, s.sectionQuoting]} numberOfLines={1} testID="quoting-section-title">
+                    {`${QUOTING_SECTION_LABEL} (${item.count})`}
+                  </Text>
+                  <Text style={s.sectionHint} numberOfLines={1}>
+                    מצטטים קטע זה ממקום אחר
+                  </Text>
+                </View>
               </View>
             ) : item.kind === 'reference-section' ? (
               // Linked books that are not commentaries, one section per category (shared/linkCategories.js), after everything else.
@@ -1095,16 +1078,14 @@ const createStyles = (c: Palette) =>
     // Quoting commentary: a subtle dotted frame + an italic-free muted badge (another passage's note, not this one's).
     cardQuoting: { borderStyle: 'dotted', borderColor: c.textMuted },
     tierQuoting: { flexShrink: 0, color: c.textMuted, borderColor: c.textMuted, borderStyle: 'dotted' },
-    sectionQuoting: { color: c.textMuted },
+    sectionQuoting: { color: c.text },
+    // "פרשנים מצטטים" section: a clear full-width rule between the direct cards and the quoting ones.
+    quotingSection: { marginTop: spacing.sm },
+    quotingRule: { height: 1.5, marginHorizontal: spacing.sm, marginBottom: spacing.xs, borderRadius: 1, backgroundColor: c.textMuted, opacity: 0.45 },
     // Cross-references: a plain frame and a text-coloured name (a book of its own, not a commentator).
     cardReference: { borderColor: c.border },
     groupNameReference: { color: c.text },
     sectionReference: { color: c.text },
-    prefRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 32 },
-    prefBox: { width: 18, height: 18, borderRadius: 4, borderWidth: 1.5, borderColor: c.textMuted, alignItems: 'center', justifyContent: 'center' },
-    prefTick: { fontSize: 12, fontWeight: '700', color: c.surface, lineHeight: 14 },
-    prefText: { fontSize: 13, fontWeight: '600', color: c.text },
-    prefHint: { flex: 1, fontSize: 11, color: c.textMuted, ...alignRight },
     groupCount: {
       minWidth: 22,
       textAlign: 'center',

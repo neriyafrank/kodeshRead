@@ -83,8 +83,12 @@ export function kindCounts(ranked: Partial<CommentaryClass>[]): { commentary: nu
 export function referenceSections(ranked: Partial<CommentaryClass>[]): { category: string; label: string; count: number }[];
 /** Open / closed card key: the commentator key, `quoting:`-prefixed for a quoting card. */
 export function expandKey(item: { key: string; isQuoting?: boolean }): string;
+export const BULK_TOGGLE_TEXT: Record<'collapse' | 'expand', { label: string; a11yLabel: string }>;
+export function bulkToggleState<T extends { key: string; isQuoting?: boolean }>(
+  items: readonly T[] | null | undefined,
+  isOpen: (item: T) => boolean,
+): { action: 'collapse' | 'expand'; open: number; total: number; label: string; a11yLabel: string; patch: Record<string, boolean> };
 /** The ranked items without quoting commentary (the `פרשנות מצטטת` preference off). */
-export function withoutQuoting<T extends { isQuoting?: boolean }>(ranked: T[]): T[];
 /** Dropdown rows: one per key in rank order, the commentators first, then (flagged `isParallel` / `isReference`) the books that are not commentators. */
 export function pickerItems<T extends { key: string; isParallel?: boolean; isReference?: boolean }>(ranked: T[]): T[];
 /** Dropdown gesture: `only` = the row's name (just this commentator), `toggle` = its checkbox (in / out of the set). */

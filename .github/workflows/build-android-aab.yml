@@ -110,6 +110,12 @@ jobs:
           if grep -qi 'CN=Android Debug' "$RUNNER_TEMP/jarsigner.txt"; then
             echo "::error::AAB is signed with the Android debug key; refusing to upload it"; exit 1
           fi
+          # Device reach: native libraries for all four ABIs (Play delivers each device only its own split).
+          libs=$(unzip -Z1 "$src" | sed -n 's#^base/lib/\([^/]*\)/.*#\1#p' | sort -u | tr '\n' ' ')
+          echo "ABIs in the bundle: $libs"
+          for abi in armeabi-v7a arm64-v8a x86 x86_64; do
+            echo " $libs " | grep -q " $abi " || { echo "::error::AAB has no native libraries for $abi (app.json buildArchs / withAndroidAbiFilters)"; exit 1; }
+          done
           name="keren-zavit-${VN}-${VC}.aab"
           rm -rf dist-aab && mkdir -p dist-aab
           cp "$src" "dist-aab/$name"
@@ -133,6 +139,7 @@ jobs:
           {
             echo "### AAB: \`${{ steps.aab.outputs.name }}\`"
             echo "- versionName ${{ steps.ver.outputs.versionName }}, versionCode ${{ steps.ver.outputs.versionCode }}"
+            echo "- minSdk 24 (Android 7.0), ABIs armeabi-v7a / arm64-v8a / x86 / x86_64, R8 + resource shrinking, abi / density / language splits."
             echo "- Signed with the release keystore (secrets). Upload it in Play Console; bump \`expo.android.versionCode\` for every new upload."
             echo "- Download: the run's **Artifacts** section (no GitHub release is published)."
           } >> "$GITHUB_STEP_SUMMARY"
