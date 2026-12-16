@@ -22,6 +22,7 @@ import { AppState, type AppStateStatus } from 'react-native';
 import { useLibrary } from '../db/LibraryContext';
 import { useLibraryJobs } from '../state/libraryJobs';
 import * as importService from './importForegroundService';
+import { runAfterRender } from '../lib/perf';
 import { pendingCloudDownload, shouldAutoResumeCloudDownload } from './cloudLibrary';
 import { useLibraryActions } from './libraryActions';
 import { findInterruptedImports, reopenSource, type InterruptedImport } from './localIndexer';
@@ -106,11 +107,14 @@ export function CloudDownloadLifecycle() {
   useEffect(() => {
     if (done.current) return;
     done.current = true; // once per app launch (also under StrictMode's double effect)
-    (async () => {
-      const p = await pendingCloudDownload();
-      if (!p || useLibraryJobs.getState().job || !(await shouldAutoResumeCloudDownload(p))) return;
-      void actions.downloadCloud(p.manifest, p.manifestUrl, p.plan);
-    })().catch((e) => console.warn('saved cloud download unreadable', e));
+    // Cold start: the saved download state is read after the first screen painted (it never delays the first frame).
+    runAfterRender(() => {
+      (async () => {
+        const p = await pendingCloudDownload();
+        if (!p || useLibraryJobs.getState().job || !(await shouldAutoResumeCloudDownload(p))) return;
+        void actions.downloadCloud(p.manifest, p.manifestUrl, p.plan);
+      })().catch((e) => console.warn('saved cloud download unreadable', e));
+    });
   }, [actions]);
   return null;
 }

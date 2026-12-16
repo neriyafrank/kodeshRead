@@ -29,3 +29,12 @@ export function corpusName(ids: string[], bookCount: number): string;
 export function countText(n: number): string;
 /** Presets -> a `books` scope that remembers its presets; no preset = `{ kind: 'all' }`. */
 export function corpusScope(books: CorpusBook[], ids: string[], opts?: CorpusOptions): SearchScope;
+
+export interface CorpusIndex {
+  /** = corpusCounts(books, opts) */
+  counts: Record<string, number>;
+  /** = corpusScope(books, ids, opts) */
+  scope(ids: string[]): SearchScope;
+}
+export function corpusIndex(books: CorpusBook[], opts?: CorpusOptions): CorpusIndex;
+export function corpusIndexAsync(books: CorpusBook[], opts: CorpusOptions | undefined, pause: (() => Promise<void>) | null, slice?: number): Promise<CorpusIndex>;

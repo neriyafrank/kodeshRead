@@ -20,24 +20,34 @@ const { normalizeTocNodes } = require('./tocNormalize');
  * @returns {{ roots: object[], children: Map<number|null, object[]>, byId: Map<number, object>, depth: number }}
  *   depth: number of heading levels (1 for a single-level book).
  */
+const byLine = (a, b) => a.start_line - b.start_line || a.level - b.level;
+/** Already ordered by (start_line, level)? */
+function inLineOrder(list) {
+  for (let i = 1; i < list.length; i++) if (byLine(list[i - 1], list[i]) > 0) return false;
+  return true;
+}
+
 function buildTocTree(nodes) {
   // Empty headings (`<h2></h2>`) are no entries: their sub-headings take their place (shared/tocNormalize.js).
-  const sorted = normalizeTocNodes(nodes || []).slice().sort((a, b) => a.start_line - b.start_line || a.level - b.level);
+  // Rows arrive in this order from SQL (ORDER BY start_line, level): one linear check replaces the sort (a 25k-node TOC
+  // was re-sorted on every build).
+  const list = normalizeTocNodes(nodes || []);
+  const sorted = inLineOrder(list) ? list : list.slice().sort(byLine);
   const byId = new Map(sorted.map((n) => [n.id, n]));
   const children = new Map();
   for (const n of sorted) {
     // A parent missing from the list (should not happen) makes the node a root.
     const p = n.parent_id != null && byId.has(n.parent_id) ? n.parent_id : null;
-    const list = children.get(p) || [];
-    list.push(n);
-    children.set(p, list);
+    const kids = children.get(p);
+    if (kids) kids.push(n);
+    else children.set(p, [n]);
   }
   let depth = 0;
   const walk = (p, d) => {
-    for (const n of children.get(p) || []) {
-      depth = Math.max(depth, d);
-      walk(n.id, d + 1);
-    }
+    const kids = children.get(p);
+    if (!kids) return; // a leaf (most nodes): no empty list allocated per node
+    if (d > depth) depth = d;
+    for (let i = 0; i < kids.length; i++) walk(kids[i].id, d + 1);
   };
   walk(null, 1);
   return { roots: children.get(null) || [], children, byId, depth };

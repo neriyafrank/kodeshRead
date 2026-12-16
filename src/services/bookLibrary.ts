@@ -28,7 +28,9 @@ import {
 } from '../../shared/bookPack';
 import { useLibrary, useLibraryController, coveredByPackages, type Library } from '../db/LibraryContext';
 import { toWriter } from '../db/library';
+import { runAfterRender } from '../lib/perf';
 import { safeSleep } from '../lib/safeSleep';
+import { indexRefreshDelay, reuseIndexText } from '../../shared/bootPlan';
 import { useBookLibrary, type DownloadJob } from '../state/bookLibraryStore';
 import { readIndexCache, writeIndexCache } from './bookIndexCache';
 
@@ -58,8 +60,19 @@ async function timedFetch(url: string, ms: number, init?: RequestInit): Promise<
 // --- index -------------------------------------------------------------------
 
 let indexLoad: Promise<void> | null = null;
+/** The text the published index was parsed from: a network refresh with the same text changes nothing (shared/bootPlan.js). */
+let indexText: { text: string | null; index: BookIndex | null } = { text: null, index: null };
 
-/** Loads the book index: the cached copy at once (so the tree paints offline), then the network to refresh it. */
+const parseIndex = (text: string): BookIndex => validateBookIndex(JSON.parse(text));
+
+/** Resolves after the next painted frame and `ms` more (the network refresh never competes with the first screen). */
+const afterIdle = (ms: number) => new Promise<void>((resolve) => runAfterRender(() => (ms > 0 ? setTimeout(resolve, ms) : resolve())));
+
+/**
+ * Loads the book index: the cached copy at once (so the tree paints offline), then the network to refresh it. With a
+ * cached copy the refresh waits until the first screen is idle (shared/bootPlan.js indexRefreshDelay), and an
+ * unchanged answer keeps the parsed index (no re-parse, no cache rewrite, no re-render); `force` refreshes at once.
+ */
 export function loadBookIndex(opts?: { force?: boolean }): Promise<void> {
   if (indexLoad) return indexLoad;
   const store = useBookLibrary.getState();
@@ -70,19 +83,26 @@ export function loadBookIndex(opts?: { force?: boolean }): Promise<void> {
     if (!cached) {
       try {
         const text = await readIndexCache();
-        if (text) cached = validateBookIndex(JSON.parse(text));
+        if (text) {
+          cached = parseIndex(text);
+          indexText = { text, index: cached };
+        }
       } catch {
         cached = null;
       }
     }
     useBookLibrary.getState().setIndex({ status: 'loading', error: null, ...(cached ? { index: cached, stale: true } : {}) });
+    const delay = indexRefreshDelay({ cached: !!cached && !had, force: !!opts?.force });
+    if (delay) await afterIdle(delay);
     try {
       const res = await timedFetch(booksIndexUrl(), INDEX_TIMEOUT_MS);
       if (!res.ok) throw new Error(res.status === 404 ? 'רשימת הספרים עדיין לא פורסמה בענן (404)' : `שגיאת רשת ${res.status}`);
       const text = await res.text();
-      const index = validateBookIndex(JSON.parse(text));
+      const current = useBookLibrary.getState().index;
+      const { index, changed } = reuseIndexText(current && indexText.index === current ? indexText : null, text, parseIndex);
+      indexText = { text, index };
       useBookLibrary.getState().setIndex({ status: 'ready', index, stale: false, error: null });
-      void writeIndexCache(text);
+      if (changed) void writeIndexCache(text);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       // A cached index keeps the whole tree usable offline.

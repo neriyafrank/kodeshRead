@@ -18,7 +18,9 @@ import { AppearanceSheet } from '../components/reader/AppearanceSheet';
 import { BookReader } from '../components/reader/BookReader';
 import { TabStrip } from '../components/reader/TabStrip';
 import { TabSwitcher } from '../components/reader/TabSwitcher';
-import { TocDrawer } from '../components/reader/TocDrawer';
+import { prefetchToc, TocDrawer } from '../components/reader/TocDrawer';
+import { useLibrary } from '../db/LibraryContext';
+import { runAfterRender } from '../lib/perf';
 import { useBookVocalization } from '../db/useBookVocalization';
 import { VocalizationToggles } from '../components/reader/VocalizationToggles';
 import { peekReturn } from '../../shared/readerReturn';
@@ -27,6 +29,9 @@ import { returnToPreviousSource, useReaderReturns } from '../state/readerReturnS
 import { selectActiveTab, useTabs } from '../state/tabsStore';
 import { radius, spacing, useThemedStyles, type Palette } from '../theme';
 import { useAppNav } from '../lib/appNav';
+
+/** After a tab is shown: its first window has loaded and the user is reading (the build never competes with it). */
+const TOC_PREFETCH_MS = 1200;
 
 export default function ReaderWorkspace() {
   useCrashTestHook('reader');
@@ -57,6 +62,20 @@ export default function ReaderWorkspace() {
       return () => sub.remove();
     }, []),
   );
+  // The TOC opens from the cache: the active book's table of contents is built in the background once the reader has
+  // settled (TOC_PREFETCH_MS after the tab is shown) and on press-in of the TOC button (a head start of the press).
+  const { adapter, bookIndex } = useLibrary();
+  const prefetchActiveToc = useCallback(() => {
+    if (activeTab) prefetchToc(adapter, bookIndex, activeTab.bookId, activeTab.bookTitle, activeTab.part);
+  }, [adapter, bookIndex, activeTab]);
+  const tocBook = activeTab ? `${activeTab.bookId}:${activeTab.part ?? ''}` : '';
+  useEffect(() => {
+    if (!tocBook) return;
+    const t = setTimeout(() => runAfterRender(prefetchActiveToc), TOC_PREFETCH_MS);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tocBook, adapter]);
+
   // In-session only: leaving the Reader (Home, a Back that pops it) forgets the return steps.
   useEffect(() => () => useReaderReturns.getState().clear(), []);
 
@@ -64,17 +83,18 @@ export default function ReaderWorkspace() {
     <View style={s.screen}>
       <Stack.Screen options={{ headerShown: false, title: activeTab ? partBookTitle(activeTab.bookTitle, activeTab.part) : 'קורא' }} />
       <View style={[s.toolbar, { paddingTop: insets.top + 2 }]}>
-        <Pressable onPress={goLibrary} hitSlop={8} style={s.iconBtn} accessibilityRole="button" accessibilityLabel="דף הבית" testID="reader-home">
+        <Pressable onPress={goLibrary} hitSlop={8} style={({ pressed }) => [s.iconBtn, pressed && s.pressed]} accessibilityRole="button" accessibilityLabel="דף הבית" testID="reader-home">
           <HomeIcon size={19} />
         </Pressable>
         <TabStrip onOpenSwitcher={() => setSwitcherOpen(true)} />
       </View>
       <View style={s.displayBar} testID="reader-tools">
         <Pressable
+          onPressIn={prefetchActiveToc}
           onPress={() => setTocOpen((v) => !v)}
           disabled={!activeTab}
           hitSlop={6}
-          style={s.iconBtn}
+          style={({ pressed }) => [s.iconBtn, pressed && s.pressed]}
           accessibilityRole="button"
           accessibilityLabel="תוכן עניינים"
           testID="toc-button"
@@ -89,7 +109,7 @@ export default function ReaderWorkspace() {
               : nav.open('/search')
           }
           hitSlop={6}
-          style={s.iconBtn}
+          style={({ pressed }) => [s.iconBtn, pressed && s.pressed]}
           accessibilityRole="button"
           accessibilityLabel="חיפוש בספר"
           testID="reader-search"
@@ -115,7 +135,7 @@ export default function ReaderWorkspace() {
         <Pressable
           onPress={() => setAppearanceOpen(true)}
           hitSlop={6}
-          style={[s.iconBtn, s.aaBtn]}
+          style={({ pressed }) => [s.iconBtn, s.aaBtn, pressed && s.pressed]}
           accessibilityRole="button"
           accessibilityLabel="הגדרות תצוגה"
           testID="aa-button"
@@ -200,6 +220,8 @@ const createStyles = (c: Palette) =>
     flex: { flex: 1 },
     barLabel: { fontSize: 13, fontWeight: '600', color: c.accent },
     iconBtn: { minWidth: 36, height: 34, paddingHorizontal: 4, flexDirection: 'row', gap: 4, alignItems: 'center', justifyContent: 'center', borderRadius: radius.md },
+    /** Immediate press feedback (the action follows on release). */
+    pressed: { opacity: 0.55, backgroundColor: c.surfaceMuted },
     iconText: { fontSize: 20, color: c.accent },
     aaBtn: { backgroundColor: c.accentSoft },
     returnBtn: { maxWidth: 150, height: 34, paddingHorizontal: spacing.sm, justifyContent: 'center', borderRadius: 999, backgroundColor: c.accentSoft },

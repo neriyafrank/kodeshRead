@@ -16,7 +16,10 @@
 const BLANK_RE = /[\s​-‏‪-‮⁦-⁩﻿]+/g;
 
 /** Empty, whitespace-only or bidi-marks-only title. */
-const isBlankTitle = (t) => !String(t == null ? '' : t).replace(BLANK_RE, '');
+// Same character class, negated: a title is blank unless it has ONE other character (no string is rebuilt per row:
+// the check runs over every node of a TOC on every build).
+const NON_BLANK_RE = new RegExp('[^' + BLANK_RE.source.slice(1, -2) + ']');
+const isBlankTitle = (t) => (t == null ? true : !NON_BLANK_RE.test(typeof t === 'string' ? t : String(t)));
 
 const normalized = new WeakSet(); // arrays this module returned (idempotent fast path)
 
@@ -31,7 +34,10 @@ const normalized = new WeakSet(); // arrays this module returned (idempotent fas
 function normalizeTocNodes(nodes) {
   const list = nodes || [];
   if (normalized.has(list) || !list.some((n) => n && isBlankTitle(n.title))) return list;
-  const order = list.slice().sort((a, b) => a.start_line - b.start_line || a.level - b.level || a.id - b.id);
+  const cmp = (a, b) => a.start_line - b.start_line || a.level - b.level || a.id - b.id;
+  let ordered = true;
+  for (let i = 1; i < list.length && ordered; i++) if (cmp(list[i - 1], list[i]) > 0) ordered = false;
+  const order = ordered ? list : list.slice().sort(cmp);
   const ids = new Set(order.map((n) => n.id));
   const kids = new Map();
   for (const n of order) {
@@ -43,20 +49,24 @@ function normalizeTocNodes(nodes) {
   const out = new Map(); // id -> normalized copy
   const seen = new Set();
   // `target(n)` = the level n takes; `parent` = its nearest kept ancestor's id.
-  const walk = (parentKey, parent, targetOf) => {
-    for (const n of kids.get(parentKey) || []) {
+  // The level a child takes: `fixed` >= 0 = that level (children of an empty row), else `base` + its distance to the
+  // kept parent (`from` = the parent's original level); the roots keep their own (base < 0). No closure per node.
+  const walk = (parentKey, parent, fixed, base, from) => {
+    const list = kids.get(parentKey);
+    if (!list) return;
+    for (const n of list) {
       if (seen.has(n.id)) continue;
       seen.add(n.id);
-      const level = targetOf(n);
+      const level = fixed >= 0 ? fixed : base < 0 ? n.level : base + Math.max(1, n.level - from);
       if (isBlankTitle(n.title)) {
-        walk(n.id, parent, () => level);
+        walk(n.id, parent, level, -1, 0);
       } else {
         out.set(n.id, Object.assign({}, n, { parent_id: parent, level }));
-        walk(n.id, n.id, (c) => level + Math.max(1, c.level - n.level));
+        walk(n.id, n.id, -1, level, n.level);
       }
     }
   };
-  walk(null, null, (n) => n.level);
+  walk(null, null, -1, -1, 0);
   const res = order.filter((n) => out.has(n.id)).map((n) => out.get(n.id));
   normalized.add(res);
   return res;

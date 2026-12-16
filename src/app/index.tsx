@@ -89,19 +89,19 @@ export default function LibraryScreen() {
               <Pressable
                 onPress={() => nav.open('/library-manager')}
                 hitSlop={8}
-                style={s.searchBtn}
+                style={({ pressed }) => [s.searchBtn, pressed && s.pressed]}
                 accessibilityRole="button"
                 accessibilityLabel="הגדרות"
                 testID="open-library-manager"
               >
                 <Text style={s.tabsBtnText}>הגדרות</Text>
               </Pressable>
-              <Pressable onPress={() => nav.open('/search')} hitSlop={8} style={s.searchBtn} accessibilityRole="button" accessibilityLabel="חיפוש בטקסט" testID="open-search">
+              <Pressable onPress={() => nav.open('/search')} hitSlop={8} style={({ pressed }) => [s.searchBtn, pressed && s.pressed]} accessibilityRole="button" accessibilityLabel="חיפוש בטקסט" testID="open-search">
                 <SearchIcon size={18} />
                 <Text style={s.tabsBtnText}>חיפוש</Text>
               </Pressable>
               {tabCount ? (
-                <Pressable onPress={() => nav.open('/reader')} hitSlop={8} style={s.tabsBtn} accessibilityRole="button" testID="open-workspace">
+                <Pressable onPress={() => nav.open('/reader')} hitSlop={8} style={({ pressed }) => [s.tabsBtn, pressed && s.pressed]} accessibilityRole="button" testID="open-workspace">
                   <Text style={s.tabsBtnText}>לשוניות</Text>
                   <View style={s.badge}>
                     <Text style={s.badgeText}>{tabCount}</Text>
@@ -154,6 +154,8 @@ const createStyles = (c: Palette) =>
     searchBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: spacing.sm },
     tabsBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: spacing.sm },
     tabsBtnText: { color: c.accent, fontSize: 15, fontWeight: '600' },
+    /** Immediate press feedback on the header actions. */
+    pressed: { opacity: 0.55 },
     badge: { minWidth: 22, height: 22, borderRadius: radius.md, backgroundColor: c.accent, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 5 },
     badgeText: { color: c.surface, fontSize: 12, fontWeight: '700' },
   });

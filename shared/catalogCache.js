@@ -108,7 +108,8 @@ async function loadCatalogCached(db, { stages = '', store = null, pause, now = D
     }
   }
   const t2 = now();
-  const data = remote ? mergeRemoteData(remote.data, await loadCatalog(personalOnly(db))) : await loadCatalog(db);
+  // Remote rows are derived from the parsed book index only now, on a miss (a hit never builds them).
+  const data = remote ? mergeRemoteData(typeof remote.data === 'function' ? remote.data() : remote.data, await loadCatalog(personalOnly(db))) : await loadCatalog(db);
   timing.queryMs = now() - t2;
   const t3 = now();
   const catalog = await buildLibraryCatalogAsync(data, pause);

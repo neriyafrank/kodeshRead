@@ -533,6 +533,23 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > use the Hebrew line (a check while offline never says `כל הספרים מעודכנים`). The Quick Jump example chips are gone. Self-tested (`live filter:
 > abbreviations typed WITHOUT gershayim`, `offline:`, `quick jump: no example chips`), `e2e:library` (`no internet:` step), `e2e:reader`.
 
+> **Startup & tap responsiveness (no schema change):** `shared/bootPlan.js` is the boot rule set. The root layout (`_layout.tsx`)
+> holds the native splash (`SplashScreen.preventAutoHideAsync`) only until `bootReady` (RTL check + persisted stores), hides it
+> then (cap `BOOT_SPLASH_MAX_MS`), and never waits for fonts or the library: fonts load from module scope (`fonts.ts`
+> `loadReaderFonts`; reader surfaces use `useReaderFont`, which re-renders once they are registered; the natively embedded Taamey
+> Frank is usable at once) and `src/components/BootShell.tsx` (`boot-shell`, themed Home frame, no data) is the LibraryProvider
+> fallback (e2e hold: `__KODESHREAD_BOOT_DELAY_MS__`). `LibraryProvider` opens core / user / extended / local in parallel (local
+> after the others on web only). Cloud book index: the cached copy paints first, the network refresh waits
+> `indexRefreshDelay` (none on first launch / `force`), `reuseIndexText` keeps the parsed object for an unchanged answer (no
+> parse, no cache rewrite). `catalogCache.loadCatalogCached` takes `remote.data` as a function (index rows built only on a miss).
+> Preset corpora: `corpora.corpusIndex` / `corpusIndexAsync` (once per catalog, `src/services/corpusIndexCache.ts`, warmed after
+> the catalog + filter keys), never in the Search first render. TOC: `TocDrawer` `loadTocData` / `prefetchToc` (reader idle
+> `TOC_PREFETCH_MS` + TOC button press-in; an uncached load starts after the drawer frame); `buildTocTree` / `normalizeTocNodes`
+> skip the sort for SQL-ordered rows and allocate nothing per leaf. `CloudDownloadLifecycle` reads its state after the first
+> paint. Header buttons (Home, Reader toolbar) have pressed states. Self-tested (section 27 `startup:` / `TOC:` / `search:` /
+> `tap feedback:`), `e2e:library` (boot shell), `e2e:reader` (cached TOC re-open, rapid open / close), `e2e:commentary` (rapid
+> paragraph taps), `e2e:search` (rapid typing).
+
 > **Performance benchmark & hot paths (`npm run perf:bench`):** `scripts/perf-bench.js` times the 4 core flows (library open /
 > catalog / filter / Quick Jump warm-up, daily-study resolve + jump, reader first window / scroll / on-open background work, Quick
 > Jump lookups / typing / deep jump) cold + warm over node:sqlite with the app's read PRAGMAs (`shared/dbPragmas.js`: query_only,

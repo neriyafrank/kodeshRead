@@ -6,7 +6,7 @@
  */
 import { Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 
-import { READER_FONTS, readerFont } from '../../fonts';
+import { READER_FONTS, readerFont, useReaderFont } from '../../fonts';
 import { FONT_SIZE, LINE_HEIGHT, effectiveLineHeight, useSettings, type ThemeName } from '../../state/settingsStore';
 import { palettes, radius, spacing, useThemedStyles, type Palette } from '../../theme';
 import { prepareDisplayText } from '../../../shared/reader';
@@ -42,7 +42,7 @@ export function AppearanceSheet({ visible, onClose, hasNikud = true, hasTaamim =
   const showCantillation = useSettings((x) => x.showCantillation);
   const set = useSettings((x) => x.set);
   const reset = useSettings((x) => x.reset);
-  const font = readerFont(fontFamily);
+  const font = useReaderFont(fontFamily);
   const marks = { showNikkud, showCantillation };
   const effective = effectiveLineHeight({ lineHeight, ...marks });
   const extra = Math.round((effective - lineHeight) * 100) / 100;

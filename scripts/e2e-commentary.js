@@ -1170,6 +1170,28 @@ try {
       step(`Tur: the drawer of או"ח סימן א is titled "${title}" (no part, no "סעיף א"), בית יוסף on the siman`);
     }
 
+    {
+      // Rapid taps across paragraphs (no waits in between): every tap is answered (the selection follows at once) and the
+      // drawer settles on the LAST tapped paragraph - no stale load of an earlier tap overwrites it, no page error.
+      const before = errors.length;
+      await page.evaluate(() => localStorage.clear()); // no commentator selection / folded cards from earlier steps
+      await page.goto(BASE + '/', { timeout: 180000 });
+      await tid('quick-jump-input').waitFor({ timeout: 180000 });
+      await tid('quick-jump-input').fill('שבת ב.');
+      await tid('quick-jump-result').first().click();
+      await tid('para-3').waitFor({ timeout: 20000 });
+      const order = ['para-4', 'para-3', 'para-4', 'para-3', 'para-4', 'para-3'];
+      for (const id of order) await tid(id).click({ delay: 0 });
+      await page.waitForFunction(() => document.querySelector('[data-testid="para-3"]')?.getAttribute('aria-selected') === 'true', null, { timeout: 5000 });
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="commentary-group-name"]').length === 2, null, { timeout: 10000 });
+      assert.deepStrictEqual(await tid('commentary-group-name').allInnerTexts(), ['רש"י', 'תוספות'], 'the last tapped paragraph (1) is shown');
+      await page.waitForTimeout(600);
+      assert.deepStrictEqual(await tid('commentary-group-name').allInnerTexts(), ['רש"י', 'תוספות'], 'no late load of paragraph 2 replaced it');
+      assert.strictEqual(await tid('commentary-loading').count(), 0, 'settled');
+      assert.deepStrictEqual(errors.slice(before), [], 'rapid taps: no page error');
+      step('rapid paragraph taps: selection follows every tap, the drawer settles on the last one, no stale overwrite');
+    }
+
     const real = errors.filter((e) => !/favicon|DevTools|Download the React DevTools/.test(e));
     assert.deepStrictEqual(real, [], 'console errors');
     console.log('\nall commentary e2e checks passed');

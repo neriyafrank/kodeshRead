@@ -81,7 +81,7 @@ import type { LibraryDb } from '../../../shared/sources';
 import { lineHeightPx } from '../../../shared/typography';
 import { useLibrary } from '../../db/LibraryContext';
 import { MissingBooks } from './MissingBooks';
-import { readerFont } from '../../fonts';
+import { useReaderFont } from '../../fonts';
 import { alignRight, inputAlignRight } from '../../lib/direction';
 import { runAfterRender } from '../../lib/perf';
 import { commentaryLoads } from '../../services/readerCaches';
@@ -241,7 +241,7 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
   const fontFamily = useSettings((x) => x.fontFamily);
   const showNikkud = useSettings((x) => x.showNikkud);
   const showCantillation = useSettings((x) => x.showCantillation);
-  const font = readerFont(fontFamily);
+  const font = useReaderFont(fontFamily);
   const pinned = useCommentaryPrefs((x) => x.pinned);
   const togglePinned = useCommentaryPrefs((x) => x.togglePinned);
   const expandedOverrides = useCommentaryPrefs((x) => x.expanded);

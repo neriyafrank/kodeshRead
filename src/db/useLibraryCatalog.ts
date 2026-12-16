@@ -15,6 +15,7 @@ import { loadCatalogCached } from '../../shared/catalogCache';
 import { warmFilterKeys, type LibraryCatalog } from '../../shared/libraryCatalog';
 import { openTimings, perfLog, runAfterRender, sinceStart } from '../lib/perf';
 import { catalogStore } from '../services/catalogCache';
+import { warmCorpora } from '../services/corpusIndexCache';
 import { useBookLibrary } from '../state/bookLibraryStore';
 import { USER_ID_BASE } from '../../shared/sources';
 import { useLibrary, type Library } from './LibraryContext';
@@ -37,17 +38,21 @@ export function loadLibraryCatalog(adapter: Parameters<typeof loadCatalogCached>
   const remoteKey = remote ? `${remote.dbVersion}:${remote.books.length}:${userSig}` : '';
   if (remote && lastRemote && lastRemote.key === remoteKey) return lastRemote.promise;
   if (!remote && last && last.generation === generation && last.adapter === adapter && last.remoteKey === remoteKey) return last.promise;
-  let rows = remote ? remoteRows.get(remote) : undefined;
-  if (remote && !rows) {
-    rows = catalogDataFromIndex(remote);
-    remoteRows.set(remote, rows);
-  }
+  // The index rows (every cloud book) are built only on a snapshot miss: a cache hit restores the tree without them.
+  const rowsOf = (index: BookIndex) => {
+    let rows = remoteRows.get(index);
+    if (!rows) {
+      rows = catalogDataFromIndex(index);
+      remoteRows.set(index, rows);
+    }
+    return rows;
+  };
   const promise = loadCatalogCached(adapter, {
     stages,
     store: catalogStore,
     pause,
     schedule: runAfterRender,
-    remote: remote && rows ? { key: `${remote.dbVersion}:${remote.books.length}`, data: rows } : null,
+    remote: remote ? { key: `${remote.dbVersion}:${remote.books.length}`, data: () => rowsOf(remote) } : null,
     onTiming: (t) =>
       perfLog('library-load', {
         dbOpen: openTimings.dbOpen,
@@ -66,7 +71,14 @@ export function loadLibraryCatalog(adapter: Parameters<typeof loadCatalogCached>
   // After the first paint: pre-compute the live-filter keys in small slices, so the first keystroke in the library /
   // scope filter is as fast as the next ones (once per catalog).
   promise.then(
-    (catalog) => runAfterRender(() => void warmFilterKeys(catalog, pause).catch(() => undefined)),
+    (catalog) =>
+      runAfterRender(() => {
+        // Then the Search presets' per-book membership (Search opens with finished counts / scopes).
+        void warmFilterKeys(catalog, pause)
+          .catch(() => undefined)
+          .then(() => warmCorpora(catalog))
+          .catch(() => undefined);
+      }),
     () => undefined,
   );
   // A failed build must not stick: the next caller retries.

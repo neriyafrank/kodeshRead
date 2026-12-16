@@ -1790,6 +1790,10 @@ async function main() {
   // 26. Audit fixes: Quick Jump "פרק:פסוק" / out-of-range chapters / fast Enter, history remap after renumbering,
   //     Android blocked permissions, the reader return stack after "פתח בספר", the app-wide error screen.
   await auditFixTests();
+  // 27. Startup & tap responsiveness: shell before the library, fonts off the boot path, deferred / reused book index,
+  //     lazy index rows on a catalog-cache hit, preset corpora off the Search first render, fast large-TOC builds,
+  //     prefetched TOC, stale search ids, press feedback.
+  await startupResponsivenessTests();
 
   console.log(`\n${passes} passed, ${failures} failed`);
   process.exit(failures ? 1 : 0);
@@ -2801,7 +2805,7 @@ async function finalizeSessionTests() {
     // manifest: the permissions the service needs are declared once by the existing plugins (no new permission)
     const perms = require('../plugins/withStreamingDownload').PERMISSIONS;
     assert.deepStrictEqual(perms, ['android.permission.FOREGROUND_SERVICE', 'android.permission.FOREGROUND_SERVICE_DATA_SYNC', 'android.permission.POST_NOTIFICATIONS', 'android.permission.WAKE_LOCK']);
-    assert.strictEqual(JSON.parse(src('app.json')).expo.android.versionCode, 3, 'versionCode = release 3');
+    assert.strictEqual(JSON.parse(src('app.json')).expo.android.versionCode, 4, 'versionCode = release 4 (Play production upload)');
   });
 }
 
@@ -10350,7 +10354,7 @@ async function navHistoryTests() {
     assert.strictEqual(nb[1].style, 'dark', 'windowLightNavigationBar = dark buttons before JS runs (Light default)');
     assert.ok(expo.plugins.includes('expo-status-bar'));
     assert.ok(JSON.parse(src('package.json')).dependencies['expo-navigation-bar'], 'dependency');
-    assert.strictEqual(expo.android.versionCode, 3, 'versionCode = release 3');
+    assert.strictEqual(expo.android.versionCode, 4, 'versionCode = release 4 (Play production upload)');
     const layout = src('src/app/_layout.tsx');
     assert.ok(layout.includes("from 'expo-navigation-bar'") && layout.includes('<NavigationBar style={theme.navigationBar} />'), 'navigation buttons follow the theme');
     assert.ok(layout.includes('<StatusBar style={theme.statusBar} />'), 'status bar follows the theme');
@@ -10751,7 +10755,7 @@ async function libraryHandoffTests() {
       const utils = fs.readFileSync(path.join(ROOT, 'src/db/dbUtils.ts'), 'utf8');
       assert.ok(utils.includes('releaseConnection(releasable(db)') && utils.includes('exec: (sql) => db.execAsync(sql), close: () => db.closeAsync()'));
       const appJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'app.json'), 'utf8'));
-      assert.strictEqual(appJson.expo.android.versionCode, 3, 'versionCode = release 3');
+      assert.strictEqual(appJson.expo.android.versionCode, 4, 'versionCode = release 4 (Play production upload)');
     });
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -13489,4 +13493,287 @@ async function perfLayerTests() {
   } finally {
     base.close();
   }
+}
+
+/**
+ * Startup & tap responsiveness (section 27): what the first frame waits for, the work pushed behind it, the caches that
+ * make the second open instant, and the guards that keep rapid input from committing stale results.
+ */
+async function startupResponsivenessTests() {
+  const src = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
+  const boot = require('../shared/bootPlan');
+
+  await check('startup: the app shell waits for RTL + persisted stores only (never fonts, never the library); the splash has a hard cap', () => {
+    assert.strictEqual(boot.bootReady({ rtl: 'ready', storesHydrated: true, fontsLoaded: false }), true, 'fonts still loading: the shell paints');
+    assert.strictEqual(boot.bootReady({ rtl: 'ready', storesHydrated: false }), false);
+    assert.strictEqual(boot.bootReady({ rtl: 'reloading', storesHydrated: true }), false, 'an RTL reload never paints the shell');
+    assert.strictEqual(boot.bootReady({ rtl: 'loading', storesHydrated: true }), false);
+    assert.ok(boot.BOOT_SPLASH_MAX_MS > 0 && boot.BOOT_SPLASH_MAX_MS <= 3000, 'the native splash never outlives 3 s');
+    const layout = src('src/app/_layout.tsx');
+    assert.ok(!/useFonts\(/.test(layout), 'the root layout no longer blocks on useFonts');
+    assert.ok(/SplashScreen\.preventAutoHideAsync\(\)/.test(layout) && /SplashScreen\.hide\(\)/.test(layout), 'splash held until the themed shell, then hidden');
+    assert.ok(/bootReady\(/.test(layout) && /BOOT_SPLASH_MAX_MS/.test(layout), 'boot gate + safety timeout from shared/bootPlan.js');
+    assert.ok(/void loadReaderFonts\(\)/.test(layout), 'fonts load in the background from module load');
+    assert.ok(/<BootShell error=\{error\} \/>/.test(layout) && /<BootShell error=\{null\} \/>/.test(layout), 'the app shell (not a spinner) is the library fallback');
+    const shell = src('src/components/BootShell.tsx');
+    assert.ok(/testID="boot-shell"/.test(shell) && /useThemedStyles/.test(shell) && !/useLibrary|getAllAsync/.test(shell), 'themed shell, no data, no query');
+  });
+
+  await check('startup: reader fonts never gate the shell; reader surfaces re-render when the files are registered', () => {
+    const fonts = src('src/fonts.ts');
+    assert.ok(/export function useReaderFont/.test(fonts) && /useSyncExternalStore/.test(fonts), 'useReaderFont subscribes to the font state');
+    assert.ok(/EMBEDDED = new Set<string>\(\[TAAMEY_FRANK\.regular, TAAMEY_FRANK\.bold\]\)/.test(fonts), 'the natively embedded default font is usable at once');
+    for (const f of ['src/components/reader/BookReader.tsx', 'src/components/reader/CommentaryPane.tsx', 'src/components/search/ResultCard.tsx', 'src/components/reader/AppearanceSheet.tsx']) {
+      assert.ok(/useReaderFont\(/.test(src(f)), `${f} re-renders when fonts arrive`);
+    }
+  });
+
+  await check('startup: the databases open in parallel (the on-demand library no longer waits for core / user / extended); cold-start background work runs after the first paint', () => {
+    const ctx = src('src/db/LibraryContext.tsx');
+    const open = ctx.slice(ctx.indexOf('const tOpen = Date.now()'), ctx.indexOf('openTimings.dbOpen = Date.now() - tOpen'));
+    assert.ok(/const localFirst = isWeb \? null : openLocal\(\);/.test(open), 'local open started before the other three are awaited');
+    assert.ok(open.indexOf('const localFirst') < open.indexOf('await Promise.all(['), 'local starts first');
+    assert.ok(/__KODESHREAD_BOOT_DELAY_MS__/.test(open), 'e2e hook to inspect the shell');
+    const life = src('src/services/ingestionLifecycle.tsx');
+    const cloud = life.slice(life.indexOf('export function CloudDownloadLifecycle'));
+    assert.ok(/runAfterRender\(\(\) => \{/.test(cloud) && cloud.indexOf('runAfterRender') < cloud.indexOf('pendingCloudDownload()'), 'saved download state read after the first paint');
+    assert.ok(/runAfterRender\(\(\) => \{\s*cleanupOrphanedStreamTempsOnStartup/.test(ctx), 'orphan cleanup after the first paint');
+  });
+
+  await check('startup: the cached cloud book index paints first; the network refresh waits for an idle screen, an unchanged answer is not parsed / rewritten / re-published', () => {
+    assert.strictEqual(boot.indexRefreshDelay({ cached: true }), boot.INDEX_REFRESH_DELAY_MS);
+    assert.ok(boot.INDEX_REFRESH_DELAY_MS >= 500 && boot.INDEX_REFRESH_DELAY_MS <= 3000);
+    assert.strictEqual(boot.indexRefreshDelay({ cached: false }), 0, 'first launch (no cache): at once');
+    assert.strictEqual(boot.indexRefreshDelay({ cached: true, force: true }), 0, 'בדוק עדכונים / a stale index: at once');
+    let parses = 0;
+    const parse = (t) => (parses++, JSON.parse(t));
+    const text = JSON.stringify({ formatVersion: 1, books: [{ bookId: 1 }] });
+    const prev = { text, index: { parsed: true } };
+    const same = boot.reuseIndexText(prev, String(text), parse);
+    assert.strictEqual(same.changed, false);
+    assert.strictEqual(same.index, prev.index, 'the very same object: nothing downstream re-renders');
+    assert.strictEqual(parses, 0, 'no JSON.parse for an unchanged index');
+    const next = boot.reuseIndexText(prev, text.replace('"bookId":1', '"bookId":2'), parse);
+    assert.strictEqual(next.changed, true);
+    assert.strictEqual(parses, 1);
+    assert.strictEqual(boot.reuseIndexText(null, text, parse).changed, true, 'no previous text: parsed');
+    assert.throws(() => boot.reuseIndexText(prev, '{broken', parse), 'a broken answer still throws (the cached index stays)');
+    const lib = src('src/services/bookLibrary.ts');
+    assert.ok(/reuseIndexText\(/.test(lib) && /indexRefreshDelay\(/.test(lib) && /if \(changed\) void writeIndexCache\(text\)/.test(lib), 'bookLibrary uses both rules');
+  });
+
+  await check('startup: a catalog snapshot hit never builds the ~7,700 index rows (remote data is lazy); a miss builds them once', async () => {
+    const catalogCache = require('../shared/catalogCache');
+    const bookPack = require('../shared/bookPack');
+    const sources = require('../shared/sources');
+    const lines = fs.readFileSync(path.join(ROOT, 'otzaria_index_only.txt'), 'utf8').split('\n').filter((l) => l.endsWith('.txt')).slice(0, 1200);
+    let off = 0;
+    const books = lines.map((l, i) => {
+      const p = l.replace(/^\.\//, '');
+      const cut = p.lastIndexOf('/');
+      const e = { bookId: i + 1, offset: off, length: 100, sha256: 'a'.repeat(64), title: p.slice(cut + 1, -4), category: p.slice(0, cut), filePath: p, totalLines: 10 };
+      off += 100;
+      return e;
+    });
+    const index = bookPack.validateBookIndex({ formatVersion: 1, dbVersion: 'v1', packBytes: off, books });
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kodesh-lazy-'));
+    try {
+      const u = openWritable(path.join(tmp, 'user.db'));
+      await indexer.ensureSchema(u.w, { kind: 'user' });
+      const router = sources.createRouter([{ name: 'user', adapter: u.read, idBase: sources.USER_ID_BASE, categoryRoot: sources.USER_ROOT_NAME }]);
+      const m = { text: null };
+      const store = { read: async () => m.text, write: async (t) => void (m.text = t) };
+      let built = 0;
+      const remote = () => ({ key: `${index.dbVersion}:${index.books.length}`, data: () => (built++, bookPack.catalogDataFromIndex(index)) });
+      const timings = [];
+      const opts = () => ({ store, remote: remote(), pause: () => Promise.resolve(), onTiming: (t) => timings.push(t) });
+      const first = await catalogCache.loadCatalogCached(router, opts());
+      assert.strictEqual(timings.at(-1).cache, 'miss');
+      assert.strictEqual(built, 1, 'a miss builds the rows once');
+      const again = await catalogCache.loadCatalogCached(router, opts());
+      assert.strictEqual(timings.at(-1).cache, 'hit');
+      assert.strictEqual(built, 1, 'a hit restores the tree without building the index rows');
+      assert.deepStrictEqual(again.bookInfos, first.bookInfos);
+      // A plain object still works (older callers).
+      const plain = await catalogCache.loadCatalogCached(router, { store: null, remote: { key: 'x', data: bookPack.catalogDataFromIndex(index) }, pause: () => Promise.resolve() });
+      assert.strictEqual(plain.bookInfos.length, first.bookInfos.length);
+      u.raw.close();
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+    const hook = src('src/db/useLibraryCatalog.ts');
+    assert.ok(/data: \(\) => rowsOf\(remote\)/.test(hook), 'the app passes the rows lazily');
+  });
+
+  await check('search open: preset corpora are classified once per catalog in slices (corpusIndex == corpusCounts / corpusScope), never in the Search first render', async () => {
+    const corpora = require('../shared/corpora');
+    const books = fs
+      .readFileSync(path.join(ROOT, 'otzaria_index_only.txt'), 'utf8')
+      .split('\n')
+      .filter((l) => l.endsWith('.txt'))
+      .map((l, i) => {
+        const p = l.replace(/^\.\//, '');
+        const cut = p.lastIndexOf('/');
+        return { id: i + 1, title: p.slice(cut + 1, -4), categoryPath: p.slice(0, cut) };
+      });
+    const isCommentary = (id) => id % 97 === 0;
+    for (const opts of [undefined, { isCommentary }]) {
+      const idx = corpora.corpusIndex(books, opts);
+      assert.deepStrictEqual(idx.counts, corpora.corpusCounts(books, opts));
+      let pauses = 0;
+      const lazy = await corpora.corpusIndexAsync(books, opts, async () => void pauses++, 400);
+      assert.ok(pauses >= Math.floor(books.length / 400), `cooperative (${pauses} pauses)`);
+      assert.deepStrictEqual(lazy.counts, idx.counts);
+      for (const ids of [[], ['bavli'], ['tanach', 'mishna'], ['rambam', 'shulchan-aruch'], ['mefarshim'], ['nope']]) {
+        assert.deepStrictEqual(idx.scope(ids), corpora.corpusScope(books, ids, opts), ids.join('+'));
+        assert.deepStrictEqual(lazy.scope(ids), idx.scope(ids));
+      }
+    }
+    assert.ok(corpora.corpusIndex(books).counts.bavli >= 30, 'real counts');
+    const hook = src('src/db/useCorpora.ts');
+    assert.ok(!/corpusCounts\(/.test(hook) && /runAfterRender\(/.test(hook) && /builtCorpora\(catalog\)/.test(hook), 'useCorpora reads the cached index and builds it after the paint');
+    assert.ok(/warmCorpora\(catalog\)/.test(src('src/db/useLibraryCatalog.ts')), 'warmed after the catalog loads');
+  });
+
+  await check('TOC: large-TOC build is linear and allocation-light (25k nodes, with and without empty headings) and equals the reference build', () => {
+    const tc = require('../shared/tocColumns');
+    const tn = require('../shared/tocNormalize');
+    // Reference = the earlier implementation (sort + per-node closures), kept here to prove equality.
+    const refBlank = (t) => !String(t == null ? '' : t).replace(/[\s​-‏‪-‮⁦-⁩﻿]+/g, '');
+    const refNormalize = (list) => {
+      if (!list.some((n) => refBlank(n.title))) return list;
+      const order = list.slice().sort((a, b) => a.start_line - b.start_line || a.level - b.level || a.id - b.id);
+      const ids = new Set(order.map((n) => n.id));
+      const kids = new Map();
+      for (const n of order) {
+        const p = n.parent_id != null && ids.has(n.parent_id) && n.parent_id !== n.id ? n.parent_id : null;
+        kids.set(p, [...(kids.get(p) || []), n]);
+      }
+      const out = new Map();
+      const seen = new Set();
+      const walk = (pk, parent, targetOf) => {
+        for (const n of kids.get(pk) || []) {
+          if (seen.has(n.id)) continue;
+          seen.add(n.id);
+          const level = targetOf(n);
+          if (refBlank(n.title)) walk(n.id, parent, () => level);
+          else {
+            out.set(n.id, Object.assign({}, n, { parent_id: parent, level }));
+            walk(n.id, n.id, (c) => level + Math.max(1, c.level - n.level));
+          }
+        }
+      };
+      walk(null, null, (n) => n.level);
+      return order.filter((n) => out.has(n.id)).map((n) => out.get(n.id));
+    };
+    const synth = (n2, n3, n4, blankEvery) => {
+      const rows = [];
+      let id = 1;
+      let line = 1;
+      for (let a = 0; a < n2; a++) {
+        const pa = id++;
+        rows.push({ id: pa, parent_id: null, level: 2, title: blankEvery && a % blankEvery === 0 ? (a % 4 ? '' : '‏ ') : `חלק ${a}`, ref_key: String(a), start_line: line++ });
+        for (let b = 0; b < n3; b++) {
+          const pb = id++;
+          rows.push({ id: pb, parent_id: pa, level: 3, title: blankEvery && b === 3 ? '' : `סימן ${b}`, ref_key: String(b), start_line: line++ });
+          for (let c = 0; c < n4; c++) rows.push({ id: id++, parent_id: pb, level: 4, title: `סעיף ${c}`, ref_key: String(c), start_line: line++ });
+        }
+      }
+      return rows;
+    };
+    for (const ch of ['', ' ', '\t\n', '‏', '​‪', '⁦⁩', '﻿', 'א', ' א ', '‏א', 'x']) assert.strictEqual(tn.isBlankTitle(ch), refBlank(ch), JSON.stringify(ch));
+    assert.strictEqual(tn.isBlankTitle(null), true);
+    assert.strictEqual(tn.isBlankTitle(0), false);
+    for (const blanks of [0, 2]) {
+      const rows = synth(4, 700, 8, blanks); // 25,204 nodes (a Shulchan-Aruch-sized TOC with se'ifim)
+      assert.deepStrictEqual(tn.normalizeTocNodes(rows), refNormalize(rows), `normalize == reference (blanks ${blanks})`);
+      const times = [];
+      let tree;
+      for (let k = 0; k < 5; k++) {
+        const t = process.hrtime.bigint();
+        tree = tc.buildTocTree(rows);
+        times.push(Number(process.hrtime.bigint() - t) / 1e6);
+      }
+      times.sort((a, b) => a - b);
+      assert.ok(times[2] < 150, `25k-node TOC built in ${times[2].toFixed(1)} ms (median)`);
+      const ref = refNormalize(rows);
+      assert.strictEqual(tree.byId.size, ref.length);
+      assert.deepStrictEqual(tree.roots.map((n) => n.id), ref.filter((n) => n.parent_id == null).map((n) => n.id));
+      assert.strictEqual(tree.depth, blanks ? 3 : 3);
+      // Shuffled input (another source order) builds the same tree.
+      const shuffled = rows.slice().reverse();
+      assert.deepStrictEqual(tc.buildTocTree(shuffled).roots.map((n) => n.id), tree.roots.map((n) => n.id));
+    }
+    // A single root keeps its children; depth counts levels that hold nodes.
+    const small = tc.buildTocTree([{ id: 1, parent_id: null, level: 2, title: 'א', ref_key: 'א', start_line: 1 }, { id: 2, parent_id: 1, level: 3, title: 'ב', ref_key: 'ב', start_line: 2 }]);
+    assert.strictEqual(small.depth, 2);
+    assert.strictEqual(tc.buildTocTree([]).depth, 0);
+  });
+
+  await check('TOC: cached per library generation (re-open = hit, new generation = miss, concurrent opens share one load); prefetched by the reader and opened after the drawer frame', async () => {
+    const { createQueryCache } = require('../shared/queryCache');
+    const cache = createQueryCache({ maxEntries: 24 });
+    const genA = {};
+    const genB = {};
+    let loads = 0;
+    const load = async () => (loads++, { tree: 'built' });
+    const [a, b] = await Promise.all([cache.get(genA, '12', load), cache.get(genA, '12', load)]);
+    assert.strictEqual(a, b);
+    assert.strictEqual(loads, 1, 'prefetch + open at once share one load');
+    assert.ok(cache.peek(genA, '12'), 're-open renders from peek() on the first frame');
+    assert.strictEqual(cache.peek(genB, '12'), undefined, 'a new library generation (install / update / removal) misses');
+    await cache.get(genB, '12', load);
+    assert.strictEqual(loads, 2);
+    await cache.get(genB, '12:יורה דעה', load);
+    assert.strictEqual(loads, 3, 'a Tur part is its own key');
+    const drawer = src('src/components/reader/TocDrawer.tsx');
+    assert.ok(/export function prefetchToc\(/.test(drawer), 'prefetchToc exported');
+    const panel = drawer.slice(drawer.indexOf('function TocPanel('));
+    const effect = panel.slice(panel.indexOf('useEffect(() => {'), panel.indexOf('const ready ='));
+    assert.ok(/runAfterRender\(\(\) => \{/.test(effect) && effect.indexOf('runAfterRender') < effect.indexOf('loadTocData('), 'an uncached TOC loads after the drawer frame');
+    const reader = src('src/app/reader.tsx');
+    assert.ok(/onPressIn=\{prefetchActiveToc\}/.test(reader), 'TOC button warms the cache on press-in');
+    assert.ok(/TOC_PREFETCH_MS/.test(reader) && /runAfterRender\(prefetchActiveToc\)/.test(reader), 'the active book is prefetched once the reader settled');
+  });
+
+  await check('search: rapid typing - only the newest request id commits rows; an older stream / end is dropped; ביטול stops at once', () => {
+    const { initialLifecycle, lifecycleReducer, viewOf } = require('../shared/searchLifecycle');
+    let st = initialLifecycle();
+    const keys = ['א', 'אב', 'אבר', 'אברה', 'אברהם'];
+    keys.forEach((key, i) => (st = lifecycleReducer(st, { type: 'start', id: i + 1, key, now: i })));
+    assert.strictEqual(viewOf(st, 'אברהם', false).phase, 'searching', 'the loading state is immediate for the newest key');
+    const base = (key) => ({ key, terms: [key], elapsed: 1 });
+    // Late answers of superseded keystrokes.
+    st = lifecycleReducer(st, { type: 'batch', id: 3, base: base('אבר'), rows: [{ id: 'stale' }], cursor: null });
+    st = lifecycleReducer(st, { type: 'end', id: 2, base: base('אב'), count: { count: 9, capped: false }, hasMore: false, cursor: null });
+    assert.strictEqual(st.results, null, 'nothing of an older keystroke is shown');
+    st = lifecycleReducer(st, { type: 'batch', id: 5, base: base('אברהם'), rows: [{ id: 'fresh' }], cursor: null });
+    assert.deepStrictEqual(st.results.rows.map((r) => r.id), ['fresh']);
+    // ביטול while rows stream in: what is shown stays, the stream stops, a late batch is ignored.
+    st = lifecycleReducer(st, { type: 'cancel', id: 5 });
+    assert.strictEqual(st.streaming, false);
+    st = lifecycleReducer(st, { type: 'batch', id: 5, base: base('אברהם'), rows: [{ id: 'late' }], cursor: null });
+    assert.deepStrictEqual(st.results.rows.map((r) => r.id), ['fresh'], 'a batch after ביטול is ignored');
+    // ביטול before the first rows: the cancelled state at once.
+    let st2 = lifecycleReducer(initialLifecycle(), { type: 'start', id: 9, key: 'משה', now: 0 });
+    st2 = lifecycleReducer(st2, { type: 'cancel', id: 9 });
+    assert.strictEqual(viewOf(st2, 'משה', false).phase, 'cancelled');
+    const hook = src('src/components/search/usePlanResults.ts');
+    assert.ok(hook.indexOf("dispatch({ type: 'start'") < hook.indexOf('const timer = setTimeout('), 'loading state dispatched before the debounce timer');
+  });
+
+  await check('tap feedback: Home header, Reader toolbar and the TOC button show a pressed state at once', () => {
+    const home = src('src/app/index.tsx');
+    for (const id of ['open-library-manager', 'open-search', 'open-workspace']) {
+      const at = home.indexOf(`testID="${id}"`);
+      const tag = home.slice(home.lastIndexOf('<Pressable', at), at);
+      assert.ok(/\(\{ pressed \}\) =>/.test(tag), `${id} has a pressed style`);
+    }
+    const reader = src('src/app/reader.tsx');
+    for (const id of ['reader-home', 'toc-button', 'reader-search', 'aa-button']) {
+      const at = reader.indexOf(`testID="${id}"`);
+      const tag = reader.slice(reader.lastIndexOf('<Pressable', at), at);
+      assert.ok(/\(\{ pressed \}\) =>/.test(tag), `${id} has a pressed style`);
+    }
+  });
 }

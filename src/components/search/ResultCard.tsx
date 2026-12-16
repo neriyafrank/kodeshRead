@@ -7,7 +7,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { RLM, needsRtlMark } from '../../../shared/reader';
 import { buildKwic, formatTocPath, type SearchRow } from '../../../shared/search';
-import { readerFont } from '../../fonts';
+import { useReaderFont } from '../../fonts';
 import { useSettings } from '../../state/settingsStore';
 import { radius, spacing, useThemedStyles, type Palette } from '../../theme';
 
@@ -21,7 +21,7 @@ export const ResultCard = memo(function ResultCard({ row, terms, onPress }: Prop
   const s = useThemedStyles(createStyles);
   const showNikkud = useSettings((x) => x.showNikkud);
   const fontKey = useSettings((x) => x.fontFamily);
-  const font = readerFont(fontKey);
+  const font = useReaderFont(fontKey);
   const showCantillation = useSettings((x) => x.showCantillation);
   const kwic = useMemo(() => buildKwic(row.display_text, terms, { showNikkud, showCantillation }), [row.display_text, terms, showNikkud, showCantillation]);
   const crumb = formatTocPath(row.toc_path);

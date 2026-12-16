@@ -1481,6 +1481,36 @@ try {
     await last('library-daily-toggle').click();
     step('לימוד יומי bar: no location switch; the device time zone picks the parsha (Asia/Jerusalem בהעלותך, elsewhere נשא; unknown -> Israel), missing books greyed, tap opens the aliyah');
 
+    {
+      // Cold start: while the databases open (held back by __KODESHREAD_BOOT_DELAY_MS__) the themed app shell is on screen
+      // (header, Quick Jump field, daily bar, tree placeholders), not a blank page / centred spinner; then Home replaces it.
+      // The shell is logged before the library (`boot-shell` precedes `library-open` in __KODESHREAD_PERF__).
+      const bctx = await browser.newContext({ viewport: { width: 400, height: 820 }, timezoneId: 'Asia/Jerusalem' });
+      const bp = await bctx.newPage();
+      const berr = [];
+      bp.on('pageerror', (e) => berr.push(String(e)));
+      await bp.addInitScript(() => {
+        globalThis.__KODESHREAD_SKIP_ONBOARDING__ = true;
+        globalThis.__KODESHREAD_TODAY__ = '2026-05-25';
+        globalThis.__KODESHREAD_BOOT_DELAY_MS__ = 2500;
+      });
+      await bp.goto(BASE + '/', { timeout: 180000 });
+      const shell = bp.locator('[data-testid="boot-shell"]');
+      await shell.waitFor({ timeout: 180000 });
+      assert.strictEqual(await bp.locator('[data-testid="quick-jump-input"]').count(), 0, 'the shell holds no data');
+      assert.ok((await shell.innerText()).includes('ספרייה'), 'the shell looks like Home');
+      const bg = await shell.evaluate((el) => getComputedStyle(el).backgroundColor);
+      assert.ok(bg && bg !== 'rgba(0, 0, 0, 0)', `themed background (${bg})`);
+      await bp.locator('[data-testid="quick-jump-input"]').waitFor({ timeout: 60000 });
+      assert.strictEqual(await shell.count(), 0, 'Home replaced the shell');
+      const tags = await bp.evaluate(() => (globalThis.__KODESHREAD_PERF__ || []).map((e) => e.tag));
+      assert.ok(tags.includes('boot-shell') && tags.includes('library-open'), tags.join(','));
+      assert.ok(tags.indexOf('boot-shell') < tags.indexOf('library-open'), 'the shell paints before the library is open');
+      assert.deepStrictEqual(berr, [], 'boot: no page errors');
+      await bctx.close();
+      step('cold start: the themed app shell paints at once (before the library opens), then Home replaces it');
+    }
+
     assert.deepStrictEqual(errors, [], 'no page errors');
     console.log('\ne2e library manager: all passed');
   } catch (e) {

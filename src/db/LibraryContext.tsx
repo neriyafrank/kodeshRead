@@ -9,7 +9,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { loadBookIndex, warmQuickJump, type BookIndex, type QueryAdapter } from '../../shared/quickJump';
 import { booksScope, hasFts5 } from '../../shared/search';
 import { createRouter, EXTENDED_ID_BASE, USER_ID_BASE, USER_ROOT_NAME, type LibraryRouter, type LibrarySource } from '../../shared/sources';
-import { openTimings, perfLog, runAfterRender } from '../lib/perf';
+import { openTimings, perfLog, runAfterRender, sinceStart } from '../lib/perf';
 import { safeSleep } from '../lib/safeSleep';
 import { setHistoryBooks } from '../state/historyStore';
 import { setPartsLibrary } from '../services/bookParts';
@@ -307,8 +307,19 @@ export function LibraryProvider({ fallback, children }: ProviderProps) {
     (async () => {
       try {
         const tOpen = Date.now();
-        // Everything that opens a file starts at once; the expansion is dropped below when there is no (matching) core.
+        // e2e: `__KODESHREAD_BOOT_DELAY_MS__` holds the open back, so the app shell (BootShell) can be inspected.
+        const hold = (globalThis as { __KODESHREAD_BOOT_DELAY_MS__?: number }).__KODESHREAD_BOOT_DELAY_MS__;
+        if (hold && hold > 0) await new Promise((r) => setTimeout(r, hold));
+        // The starter database of earlier versions is gone (a file delete, nothing to wait for).
+        removeLegacyStarterDatabase();
+        // The on-demand library (books downloaded one by one) is always open.
+        const openLocal = () => openLocalDatabase().catch((e) => (console.warn('local library unavailable', e), null));
+        // Everything that opens a file starts at once (on a device the on-demand library too: it used to wait for the
+        // other three; the web preview's storage keeps it after them, see buildLibrary); the expansion is dropped below
+        // when there is no (matching) core.
+        const localFirst = isWeb ? null : openLocal();
         const [core, user, extended0] = await Promise.all([openCoreDatabase(), openUserDatabase(), openExtendedDatabase().catch(() => null)]);
+        const local = localFirst ? await localFirst : await openLocal();
         // The expansion pack only works next to a core library of the same build; a stale one is ignored (replaced on update).
         let extended = extended0;
         if (!core && extended) {
@@ -319,13 +330,10 @@ export function LibraryProvider({ fallback, children }: ProviderProps) {
           await closeQuietly(extended.db);
           extended = null;
         }
-        // The on-demand library (books downloaded one by one) is always open; the starter database of earlier versions is gone.
-        removeLegacyStarterDatabase();
-        const local = await openLocalDatabase().catch((e) => (console.warn('local library unavailable', e), null));
         openTimings.dbOpen = Date.now() - tOpen;
         const lib = await buildLibrary(core, user, local, ++generation.current, extended);
         openTimings.total = Date.now() - tOpen;
-        perfLog('library-open', { dbOpen: openTimings.dbOpen, bookIndex: openTimings.bookIndex, fts: openTimings.fts, total: openTimings.total, books: String(lib.bookIndex.books.size) });
+        perfLog('library-open', { dbOpen: openTimings.dbOpen, bookIndex: openTimings.bookIndex, fts: openTimings.fts, total: openTimings.total, books: String(lib.bookIndex.books.size), sinceStart: sinceStart() });
         if (alive) publish(lib);
       } catch (e) {
         console.error(e);

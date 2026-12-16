@@ -78,7 +78,7 @@ import { parallelMember } from '../../../shared/parallelWorks';
 import type { ReaderWindow } from '../../../shared/prefetchCache';
 import type { LineDivider } from '../../../shared/torahParshiot';
 import { useLibrary } from '../../db/LibraryContext';
-import { readerFont } from '../../fonts';
+import { useReaderFont } from '../../fonts';
 import { useChumashBook, useChumashDividers } from '../../services/parshiotNav';
 import { cancelPrefetch, takePrefetched } from '../../services/searchPrefetch';
 import { runAfterRender } from '../../lib/perf';
@@ -215,7 +215,7 @@ function BookReaderImpl({ tab }: Props) {
   const epochRef = useRef(win ? win.epoch : 0);
 
   // --- typography -----------------------------------------------------------
-  const font = readerFont(fontFamily);
+  const font = useReaderFont(fontFamily);
   const effectiveLineHeight = lineHeightMultiplier(lineHeight, { showNikkud, showCantillation });
   const typo = useMemo<Typography>(
     () => ({ fontSize, lineHeight: effectiveLineHeight, regular: font.regular, bold: font.bold, showNikkud, showCantillation, palette }),

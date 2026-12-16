@@ -187,6 +187,23 @@ try {
     assert.ok(await page.evaluate(() => [...document.querySelectorAll('[data-testid="search-hit"]')].every((el) => el.textContent.replace(/[^א-ת]/g, '') === 'אמר')), 'late results of the superseded query never appear');
     step('newer query supersedes a slow one');
 
+    // Rapid typing (one key every 25 ms): the searching indicator shows from the first keystroke, typing is never blocked,
+    // and only the final word's results ever land (every intermediate request is superseded / dropped).
+    await setDelay(300, 0);
+    await tid('search-input').fill('');
+    await tid('search-input').click();
+    const typed = Date.now();
+    await page.keyboard.type('אמר', { delay: 25 });
+    const typingMs = Date.now() - typed;
+    assert.strictEqual(await tid('search-input').inputValue(), 'אמר', 'every keystroke landed');
+    await searchingBarVisible('search-progress-bar');
+    await page.waitForFunction(() => [...document.querySelectorAll('[data-testid="search-hit"]')].length > 0 && [...document.querySelectorAll('[data-testid="search-hit"]')].every((el) => el.textContent.replace(/[^א-ת]/g, '') === 'אמר'), null, { timeout: 15000 });
+    await page.waitForTimeout(800);
+    assert.ok(await page.evaluate(() => [...document.querySelectorAll('[data-testid="search-hit"]')].every((el) => el.textContent.replace(/[^א-ת]/g, '') === 'אמר')), 'no intermediate keystroke (א / אמ) ever lands');
+    assert.ok(typingMs < 3000, `typing stays responsive (${typingMs} ms for 3 keys)`);
+    await setDelay(0, 0);
+    step(`rapid typing: instant searching state, typing never blocked (${typingMs} ms), only the last word's results land`);
+
     // Progressive results: the first batch shows immediately, the rest streams in behind a subtle, non-blocking
     // indicator (dimmed sweep bar, "N+ … מחפש עוד…"), the jump / filter bar counts grow in place.
     await page.evaluate(() => {

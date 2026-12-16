@@ -62,6 +62,7 @@ import { parshaForLine, type ChumashBook, type ResolvedParsha } from '../../../s
 import { useLibrary } from '../../db/LibraryContext';
 import { useChumashBook, useResolvedParshiot } from '../../services/parshiotNav';
 import { tocCache } from '../../services/readerCaches';
+import { runAfterRender } from '../../lib/perf';
 import { useLearning } from '../../state/learningStore';
 import { LEFT_CHEVRON, alignRight, inputAlignRight, nativeDir, setWebDir } from '../../lib/direction';
 import { radius, spacing, useAppTheme, useThemedStyles, type Palette } from '../../theme';
@@ -93,6 +94,42 @@ interface Props {
 
 type TocData = { bookId: number; part: string | null; tree: TocTree<TocNode>; grouped: TocTree<TocNode> | null; total: number };
 const tocKey = (bookId: number, part?: string | null) => (part ? `${bookId}:${part}` : String(bookId));
+
+type LibraryDb = ReturnType<typeof useLibrary>['adapter'];
+type BookIndexLike = ReturnType<typeof useLibrary>['bookIndex'];
+
+/**
+ * The TOC of one book (or one Tur part), built once per library generation and kept in `tocCache` (a concurrent
+ * call shares the running load). Used by the drawer and by `prefetchToc`.
+ */
+function loadTocData(adapter: LibraryDb, bookIndex: BookIndexLike, bookId: number, bookTitle: string, part: string | null): Promise<TocData> {
+  const known = bookIndex.books.get(bookId);
+  return tocCache.get(adapter, tocKey(bookId, part), async (): Promise<TocData> => {
+    const a = adapter.forBook(bookId);
+    const [list, b] = await Promise.all([
+      a.all<TocNode>('SELECT id, parent_id, level, title, ref_key, start_line FROM toc_nodes WHERE book_id = ? ORDER BY start_line, level', [bookId]),
+      // The line count is in the in-memory book index; the query is only a fallback.
+      known ? Promise.resolve([{ total_lines: known.totalLines }]) : a.all<{ total_lines: number }>('SELECT total_lines FROM books WHERE id = ?', [bookId]),
+    ]);
+    let total = b[0]?.total_lines ?? 0;
+    // A Tur part: its own rows only (the part heading / empty wrapper gone), its last line as the end.
+    const scope = part ? partByTitle(partsFromNodes(list, total), part) : null;
+    if (scope) total = scope.end;
+    const tree = buildTocTree(scope ? scopeTocNodes(list, scope) : list);
+    // Shulchan Aruch / Tur with topic data: a second, grouped view (הלכות topics -> simanim); null = plain TOC only.
+    const grouped = groupTocTree(tree, { title: scope ? partBookTitle(bookTitle, scope.title) : bookTitle, categoryPath: known?.categoryPath });
+    return { bookId, part, tree, grouped: grouped !== tree ? grouped : null, total };
+  }) as Promise<TocData>;
+}
+
+/**
+ * Warms the TOC cache for a book (background: the reader once it is idle, the TOC button on press-in). Never throws;
+ * a cached book costs nothing.
+ */
+export function prefetchToc(adapter: LibraryDb, bookIndex: BookIndexLike, bookId: number, bookTitle: string, part?: string | null): void {
+  if (tocCache.peek(adapter, tocKey(bookId, part || null))) return;
+  loadTocData(adapter, bookIndex, bookId, bookTitle, part || null).catch(() => undefined);
+}
 
 const ROW_H = 44;
 /** Narrowest drawer / panel: keeps the title, filter box and close button usable. */
@@ -149,36 +186,25 @@ function TocPanel({ bookId, bookTitle, part: tabPart, currentLine, onClose, onSe
     onSelect(line);
     if (!docked) onClose();
   };
-  // Cached per library generation (src/services/readerCaches.ts): re-opening the drawer renders the tree at once.
+  // Cached per library generation (src/services/readerCaches.ts): re-opening the drawer renders the tree at once, and
+  // the reader prefetches the active book's TOC once it is idle (and on press-in of the TOC button), so a first open
+  // usually renders from the cache too.
   const [loaded, setLoaded] = useState<TocData | null>(null);
   const data = (tocCache.peek(adapter, tocKey(bookId, part)) as TocData | undefined) ?? loaded;
 
   useEffect(() => {
     if (tocCache.peek(adapter, tocKey(bookId, part))) return;
     let alive = true;
-    const known = bookIndex.books.get(bookId);
-    tocCache
-      .get(adapter, tocKey(bookId, part), async (): Promise<TocData> => {
-        const a = adapter.forBook(bookId);
-        const [list, b] = await Promise.all([
-          a.all<TocNode>('SELECT id, parent_id, level, title, ref_key, start_line FROM toc_nodes WHERE book_id = ? ORDER BY start_line, level', [bookId]),
-          // The line count is in the in-memory book index; the query is only a fallback.
-          known ? Promise.resolve([{ total_lines: known.totalLines }]) : a.all<{ total_lines: number }>('SELECT total_lines FROM books WHERE id = ?', [bookId]),
-        ]);
-        let total = b[0]?.total_lines ?? 0;
-        // A Tur part: its own rows only (the part heading / empty wrapper gone), its last line as the end.
-        const scope = part ? partByTitle(partsFromNodes(list, total), part) : null;
-        if (scope) total = scope.end;
-        const tree = buildTocTree(scope ? scopeTocNodes(list, scope) : list);
-        // Shulchan Aruch / Tur with topic data: a second, grouped view (הלכות topics -> simanim); null = plain TOC only.
-        const grouped = groupTocTree(tree, { title: scope ? partBookTitle(bookTitle, scope.title) : bookTitle, categoryPath: known?.categoryPath });
-        return { bookId, part, tree, grouped: grouped !== tree ? grouped : null, total };
-      })
-      .then(
-        (next) => alive && setLoaded(next as TocData),
+    // Not cached: the drawer (header + loading row) slides in first; the query and the tree build start after that
+    // frame painted, so the opening animation never waits for them.
+    runAfterRender(() => {
+      if (!alive) return;
+      loadTocData(adapter, bookIndex, bookId, bookTitle, part).then(
+        (next) => alive && setLoaded(next),
         // A failed read shows the empty state instead of an endless spinner (and is retried on the next open).
         () => alive && setLoaded({ bookId, part, tree: buildTocTree<TocNode>([]), grouped: null, total: 0 }),
       );
+    });
     return () => {
       alive = false;
     };

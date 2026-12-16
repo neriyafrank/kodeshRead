@@ -246,6 +246,13 @@ before, and a bare `בראשית` lists the book first with the parsha below it;
 
 ## Reader display & library browser
 
+- **Fast start & immediate taps:** the native splash goes as soon as the persisted settings are read
+  (`shared/bootPlan.js`); a themed Home shell (`src/components/BootShell.tsx`) shows while the databases open
+  (in parallel). Fonts load in the background (`useReaderFont` re-renders the reader surfaces), the cached cloud
+  book index paints first and is refreshed from the network only once the screen is idle (an unchanged answer is
+  not parsed again), search presets are classified once per catalog after the first paint, and the reader
+  prefetches the open book's table of contents. Header buttons show a pressed state at once. Self-tested
+  (section 27) and covered by the four e2e suites.
 - **טעמים / ניקוד** pills in the reader toolbar (also in the `Aa` sheet), persisted as `showCantillation` /
   `showNikkud` (both on by default). Hiding טעמים strips U+0591–U+05AF only, so vowels, dagesh, shin/sin dots
   and maqaf stay. Hiding ניקוד strips the vowel points and the trope too. The same toggles apply to the

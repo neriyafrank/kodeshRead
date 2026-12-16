@@ -228,4 +228,43 @@ function corpusScope(books, ids, opts) {
   return { kind: 'books', ids: bookIds, name: corpusName(chosen, bookIds.length), corpora: chosen };
 }
 
-module.exports = { CORPORA, inCorpus, isCommentaryTitle, isCommentaryDir, folderFacts, resolveCorpusBooks, corpusCounts, corpusName, corpusScope, countText };
+/**
+ * Every book's presets computed ONCE (the per-book folder / title / commentary checks are the cost: tens of ms on a
+ * desktop for ~7,700 books, far more on a phone), then counts and scopes are array walks. Same results as
+ * corpusCounts / corpusScope. Built per catalog by the app (src/db/useCorpora.ts) after the first paint, so opening
+ * Search never runs it during its first render.
+ */
+function corpusIndexFrom(books, perBook) {
+  const counts = {};
+  for (const c of CORPORA) counts[c.id] = 0;
+  for (const ids of perBook) for (const id of ids) counts[id]++;
+  return {
+    counts,
+    scope(ids) {
+      const chosen = CORPORA.filter((c) => (ids || []).includes(c.id)).map((c) => c.id);
+      if (!chosen.length) return { kind: 'all' };
+      const wanted = new Set(chosen);
+      const bookIds = [];
+      for (let i = 0; i < books.length; i++) if (perBook[i].some((id) => wanted.has(id))) bookIds.push(books[i].id);
+      return { kind: 'books', ids: bookIds, name: corpusName(chosen, bookIds.length), corpora: chosen };
+    },
+  };
+}
+
+function corpusIndex(books, opts) {
+  const list = books || [];
+  return corpusIndexFrom(list, list.map((b) => corporaOf(b, opts)));
+}
+
+/** corpusIndex in slices of `slice` books with `pause()` between them (never one long task on the JS thread). */
+async function corpusIndexAsync(books, opts, pause, slice = 400) {
+  const list = books || [];
+  const perBook = [];
+  for (let i = 0; i < list.length; i++) {
+    perBook.push(corporaOf(list[i], opts));
+    if (pause && (i + 1) % slice === 0) await pause();
+  }
+  return corpusIndexFrom(list, perBook);
+}
+
+module.exports = { CORPORA, corpusIndex, corpusIndexAsync, inCorpus, isCommentaryTitle, isCommentaryDir, folderFacts, resolveCorpusBooks, corpusCounts, corpusName, corpusScope, countText };

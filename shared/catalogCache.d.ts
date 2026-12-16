@@ -26,6 +26,7 @@ export function loadCatalogCached(
   db: LibraryDb,
   opts?: { stages?: string; store?: CatalogStore | null; pause?: () => Promise<void>; now?: () => number; onTiming?: (t: CatalogTiming) => void; schedule?: (fn: () => void) => void;
     /** The whole library comes from the cloud book index (shared/bookPack.js catalogDataFromIndex); `key` = its version. */
-    remote?: { key: string; data: { categories: unknown[]; books: unknown[] } } | null;
+    /** `data` may be a function: it is called only on a cache miss (the index rows are not built for a hit). */
+    remote?: { key: string; data: { categories: unknown[]; books: unknown[] } | (() => { categories: unknown[]; books: unknown[] }) } | null;
   },
 ): Promise<LibraryCatalog>;

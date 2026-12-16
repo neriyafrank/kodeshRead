@@ -420,6 +420,28 @@ function legacyEmptyHeadingDb() {
     await page.waitForFunction(() => !document.querySelector('[data-testid="toc-col-0"]'));
     step('TOC button opens the drawer immediately (loading state, then the TOC)');
 
+    // Re-opening is served from the per-generation cache (the reader also prefetches the active book's TOC once it is
+    // idle): the columns are on the first frame and the loading row never appears; rapid open / close settles cleanly.
+    await page.evaluate(() => {
+      globalThis.__tocLoadingSeen = false;
+      const mo = new MutationObserver(() => {
+        if (document.querySelector('[data-testid="toc-loading"]')) globalThis.__tocLoadingSeen = true;
+      });
+      mo.observe(document.body, { childList: true, subtree: true });
+      globalThis.__tocMo = mo;
+    });
+    for (let i = 0; i < 3; i++) {
+      await tid('toc-button').click({ delay: 0 });
+      await tid('toc-close').click({ delay: 0 });
+    }
+    await tid('toc-button').click();
+    await tid('toc-col-0').waitFor({ timeout: 3000 });
+    assert.strictEqual(await page.evaluate(() => globalThis.__tocLoadingSeen), false, 'cached TOC: no loading row on re-open');
+    await page.evaluate(() => globalThis.__tocMo.disconnect());
+    await tid('toc-close').click();
+    await page.waitForFunction(() => !document.querySelector('[data-testid="toc-col-0"]'));
+    step('TOC re-open renders from the cache (no loading row); rapid open / close settles cleanly');
+
     // Quick filter: gematria / digits / chapter + verse.
     await openTools();
     await tid('toc-button').click();
