@@ -6561,7 +6561,12 @@ async function quotingCommentaryTests() {
         assert.deepStrictEqual(rank.pickerItems(r).map((g) => g.displayName), ['אונקלוס', 'רש"י'], 'one dropdown row per commentator');
         assert.deepStrictEqual([rank.expandKey(r[1]), rank.expandKey(r[2])], ['רשי', 'quoting:רשי']);
         const open = rank.defaultExpandedKeys(r);
-        assert.ok(open.has('רשי') && open.has(r[0].key) && !open.has('quoting:רשי'), 'quoting starts folded');
+        assert.ok(open.has('רשי') && open.has(r[0].key) && open.has('quoting:רשי'), 'quoting cards start open (their own key)');
+        // Quoting cards never take a direct card's place in the top 3 / the short-list rule.
+        const many = ['א', 'ב', 'ג', 'ד'].map((k, i) => ({ key: k, displayName: k, rank: i }));
+        const withQuotes = [...many, { key: 'א', displayName: 'א', isQuoting: true }, { key: 'ה', displayName: 'ה', isQuoting: true }];
+        assert.deepStrictEqual([...rank.defaultExpandedKeys(withQuotes)].sort(), ['quoting:א', 'quoting:ה', 'א', 'ב', 'ג'].sort(), 'top 3 direct + every quoting card');
+        assert.deepStrictEqual([...rank.defaultExpandedKeys(withQuotes.slice(4))].sort(), ['quoting:א', 'quoting:ה'], 'quoting only: all open');
         assert.strictEqual(rank.withoutQuoting, undefined, 'no show / hide preference: quoting commentary is always part of the drawer');
         // Never deduplicated against the direct card, even with the same name.
         assert.strictEqual(commentary.dedupeCommentaryGroups([{ ...r[1], entries: r[2].entries }, r[2]]).length, 2);
@@ -6816,7 +6821,9 @@ async function linkCategoriesTests() {
         // Commentators first, then the books that are not commentators (flagged, in category order); the same key never twice.
         assert.deepStrictEqual(rank.pickerItems(r).map((g) => [g.displayName, !!g.isReference]), [['רש"י', false], ['בן יהוידע', false], ['ישעיהו', true], ['חגיגה', true], ['בראשית רבה', true], ['באר מים חיים', true], ['מחברת מנחם', true]]);
         assert.deepStrictEqual(rank.pickerItems(r).filter((g) => g.isReference).map((g) => g.categoryLabel), ['תנ"ך', 'תלמוד', 'מדרש', 'חסידות', 'מילונים וספרי יעץ']);
-        assert.deepStrictEqual([...rank.defaultExpandedKeys(r)], [r[0].key], 'only the commentator opens; references and quoting start folded');
+        const quotingKeys = r.filter((g) => g.isQuoting).map((g) => rank.expandKey(g));
+        assert.ok(quotingKeys.length >= 1 && quotingKeys.every((k) => k.startsWith('quoting:')));
+        assert.deepStrictEqual([...rank.defaultExpandedKeys(r)].sort(), [r[0].key, ...quotingKeys].sort(), 'the commentator + the quoting card open; references start folded');
         assert.deepStrictEqual(rank.selectCommentaries(r, [r[0].key]).map((g) => g.displayName), ['רש"י'], 'a picked commentator hides the cross-references');
         // A ⭐ never lifts a cross-reference.
         assert.strictEqual(rank.rankCommentaries(r, { pinned: ['reference:בראשית רבה'] }).find((g) => g.isReference).displayName, 'ישעיהו');

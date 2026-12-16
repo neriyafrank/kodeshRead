@@ -351,7 +351,7 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
     if (narrowKeys) setExpanded(Object.fromEntries(narrowKeys.split('\n').map((k) => [k, true])));
   }, [narrowKeys, setExpanded]);
   // Chosen commentators read open, stacked one after another; הכל keeps the smart default.
-  // (A quoting card has its own key: opening רש"י's quoting card never opens its direct one, and it starts folded.)
+  // (A quoting card has its own key: folding רש"י's quoting card never folds its direct one; quoting cards start open.)
   const isExpanded = (g: RankedGroup) => expandedOverrides[expandKey(g)] ?? (selecting || defaults.has(expandKey(g)));
   // The bulk "סגור הכל" / "פתח הכל" button reads the cards as they are RENDERED (focus mode shows its card open): any open
   // card -> סגור הכל, all folded -> פתח הכל. Derived every render, so a new paragraph / book / filter or a card tapped by hand

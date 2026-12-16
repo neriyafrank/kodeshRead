@@ -481,15 +481,17 @@ function rankCommentaries(groups, opts) {
 }
 
 /**
- * Commentator keys expanded by default: pinned favorites + the first `top` (3) others in
+ * Expansion keys (`expandKey`) open by default: pinned favorites + the first `top` (3) others in
  * priority order (the primary commentators whenever the passage has any). Short lists
- * (<= `allBelow`, default 3 groups) open entirely.
+ * (<= `allBelow`, default 3 groups) open entirely. Every quoting card (`quoting:<key>`) is open too,
+ * under its `פרשנים מצטטים` section header; it never counts toward `top` / `allBelow`.
  */
 function defaultExpandedKeys(ranked, opts) {
   const top = opts && opts.top != null ? opts.top : 3;
   const allBelow = opts && opts.allBelow != null ? opts.allBelow : 3;
   const out = new Set();
-  // Quoting commentary starts folded, under its own section header (a tap opens a card).
+  // Quoting commentary opens by default (its own section after the direct cards); the direct rules below ignore it.
+  for (const r of ranked) if (r.isQuoting) out.add(expandKey(r));
   ranked = ranked.filter((r) => !r.isQuoting);
   // Parallel works and cross-references start folded (one tap on their header shows the passage), unless they are all
   // the passage has.

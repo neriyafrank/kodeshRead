@@ -1097,20 +1097,23 @@ try {
     assert.deepStrictEqual(order, ['commentary-group', 'commentary-group', 'quoting-section', 'quoting-group']);
     const title = (await tid('commentary-title').innerText()).trim();
     assert.ok(/^מפרשים \(2\) · מצטטים \(1\)/.test(title), title);
-    // The direct רש"י keeps its own note (rank #2, right after אונקלוס); the quoting one starts folded, opens on a tap, and is
-    // never merged into it.
+    // The direct רש"י keeps its own note (rank #2, right after אונקלוס); the quoting one starts OPEN (its text shown at once),
+    // folds / unfolds on a tap of its own header, and is never merged into the direct card.
     const directRashi = page.locator('[data-testid="commentary-group"]', { has: page.locator(`[data-testid="commentary-group-name"]:text-is('רש"י')`) });
     assert.ok((await directRashi.innerText()).includes('משנעשה מושל') && !(await directRashi.innerText()).includes('דבתם רעה'), 'direct רש"י = לט:ז only');
-    assert.strictEqual(await tid('quoting-group-header').getAttribute('aria-expanded'), 'false', 'quoting starts folded');
-    assert.strictEqual(await tid('quoting-entry').count(), 0);
+    assert.strictEqual(await tid('quoting-group-header').getAttribute('aria-expanded'), 'true', 'quoting starts open');
+    await tid('quoting-entry').first().waitFor({ timeout: 5000 });
+    assert.ok((await tid('quoting-entry').first().innerText()).includes('דבתם רעה'), 'the quoting card is רש"י on לז:ב, shown without a tap');
     await tid('quoting-group-header').click();
-    await tid('quoting-entry').first().waitFor();
-    assert.ok((await tid('quoting-entry').first().innerText()).includes('דבתם רעה'), 'the quoting card is רש"י on לז:ב');
+    await page.waitForFunction(() => !document.querySelector('[data-testid="quoting-entry"]'), null, { timeout: 5000 });
+    assert.strictEqual(await tid('quoting-group-header').getAttribute('aria-expanded'), 'false', 'a tap folds it');
     assert.ok((await directRashi.innerText()).includes('משנעשה מושל'), 'the direct card is unchanged');
-    assert.strictEqual(await directRashi.locator('[data-testid="commentary-group-header"]').getAttribute('aria-expanded'), 'true', 'opening the quoting card never toggles the direct one');
+    assert.strictEqual(await directRashi.locator('[data-testid="commentary-group-header"]').getAttribute('aria-expanded'), 'true', 'folding the quoting card never toggles the direct one');
+    await tid('quoting-group-header').click();
+    await tid('quoting-entry').first().waitFor({ timeout: 5000 });
     assert.deepStrictEqual(await pickerTexts(), ['הכל', 'אונקלוס', 'רש"י'], 'one dropdown row per commentator');
     await shot('16-quoting-section');
-    step('quoting commentary: אונקלוס + רש"י (לט:ז) direct, then a divider + "פרשנים מצטטים (1)" with רש"י · פרשנות מצטטת · פרק לז · פסוק ב (folded, separate card); title מפרשים (2) · מצטטים (1)');
+    step('quoting commentary: אונקלוס + רש"י (לט:ז) direct, then a divider + "פרשנים מצטטים (1)" with רש"י · פרשנות מצטטת · פרק לז · פסוק ב (open by default, separate card); title מפרשים (2) · מצטטים (1)');
 
     // Filtering to רש"י: the direct card first, the quoting one below under its header, both labelled.
     await pickOnly('רש"י');
@@ -1141,12 +1144,12 @@ try {
     assert.ok(!('showQuoting' in (JSON.parse(await page.evaluate(() => localStorage.getItem('kodeshread.commentary')) || '{"state":{}}').state || {})), 'the old preference is dropped from storage');
     step('quoting commentary is always shown: no switch in the sliders row, a stored "hide" from the old version is ignored + dropped');
 
-    // Bulk button on a fresh drawer whose commentaries are ALL open by default (אונקלוס + רש"י) next to a folded quoting card:
-    // it reads "סגור הכל" at once (it used to say "פתח הכל" because the folded quoting card counted as "not everything open").
+    // Bulk button on a fresh drawer where every card is open by default (אונקלוס + רש"י direct, the quoting רש"י too): it reads
+    // "סגור הכל" at once, then folds / opens the direct AND the quoting cards together.
     await openVerse();
     await tid('quoting-group').waitFor({ timeout: 5000 });
     assert.deepStrictEqual(await tid('commentary-group-header').evaluateAll((els) => els.map((e) => e.getAttribute('aria-expanded'))), ['true', 'true'], 'every commentary open by default');
-    assert.strictEqual(await tid('quoting-group-header').getAttribute('aria-expanded'), 'false');
+    assert.strictEqual(await tid('quoting-group-header').getAttribute('aria-expanded'), 'true', 'the quoting card too');
     await tid('commentary-tools-toggle').click();
     await tid('commentary-toggle-all').waitFor();
     const bulkText = () => tid('commentary-toggle-all').innerText().then((t) => t.trim());

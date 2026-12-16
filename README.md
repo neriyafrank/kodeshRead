@@ -201,7 +201,7 @@ Layout: `raw_library/<source>/<Category>/<SubCategory>/<Book>.txt`. Headings use
     `commentary` (the published cloud release), so `shared/quotingCommentary.js` also detects them app-side from the
     linked commentary line's own `ref_links` unit (another base book, or a range on this book whose פרק / פסוק / דף /
     סימן / הלכה labels conflict with the passage; a chapter-level unit that holds the verse stays direct) or, without a
-    unit, from its breadcrumb. The drawer ALWAYS shows them (there is no show / hide switch): their own folded cards
+    unit, from its breadcrumb. The drawer ALWAYS shows them (there is no show / hide switch): their own cards, open by default
     (badged `פרשנות מצטטת`) under a `פרשנים מצטטים (N)` header after every direct commentary and before the parallel
     works, separated from the direct cards by a full-width divider rule (no rule when a paragraph has only quoting
     commentary: the header then sits at the top). No rebuild is needed.

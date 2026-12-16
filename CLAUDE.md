@@ -167,7 +167,7 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > commentator's coarse direct block. Entries: `link_type 'quoting'`, `quoting`, `quote { refKey, otherBase, location }`; groups keyed
 > by `groupKey(bookId, quoting)` (own card next to the direct one, never deduplicated against it; `pendingGroups` too).
 > `commentaryRank`: kind `quoting` / `isQuoting`, sort section direct (+ pinned parallels) -> quoting -> parallels (a ⭐ never lifts a
-> quoting card), same commentator `key` (dropdown selection / ⭐ cover both), `expandKey` (`quoting:` prefix, folded by default),
+> quoting card), same commentator `key` (dropdown selection / ⭐ cover both), `expandKey` (`quoting:` prefix; every quoting card OPEN by default via `defaultExpandedKeys`, outside the top-3 rule),
 > `pickerItems` (one dropdown row per commentator, `· מצטט` when quoting only), `kindCounts().quoting`.
 > `CommentaryPane`: quoting cards are ALWAYS shown (the `showQuoting` switch / `commentary-quoting-toggle` / `commentary-quoting-show`
 > and `withoutQuoting` are gone; `commentaryStore` v2 drops the stored flag): `quoting-section` = a full-width rule `quoting-divider`
