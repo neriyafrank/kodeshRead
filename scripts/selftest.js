@@ -6249,6 +6249,53 @@ async function otzariaLinksIngestionTests() {
         assert.ok(wf.includes('--links=auto') && wf.includes('no line-exact links were ingested'), 'the cloud build ingests and requires links');
       });
     });
+
+    await check('links 1b: --untyped-links=all|paired|none - untyped rows only between a commentary and its base book in the cloud build', async () => {
+      // The same fixture + untyped rows: רש"י <-> בראשית (a commentary pair) and two generic citations (not a pair).
+      fs.writeFileSync(path.join(src, 'links', 'אונקלוס על בראשית_links.json'), JSON.stringify([
+        rec(3.0, 'בראשית א׳:א׳', BR, 3.0, 'targum'),
+        rec(4.0, 'ברכות ב.', BAVLI_PATH, 3.0, ''), // targum <-> Bavli: not a pair
+      ]));
+      fs.writeFileSync(path.join(src, 'links', 'ברכות_links.json'), JSON.stringify([rec(3.0, 'בראשית א׳:ב׳', BR, 4.0, null)])); // Bavli <-> Tanakh: not a pair
+      fs.writeFileSync(path.join(src, 'links', 'רש"י על בראשית_links.json'), JSON.stringify([
+        rec(5.0, 'בראשית א׳:ג׳', BR, 5.0, 'None'), // commentary pair, untyped: kept by `paired`
+        rec(3.0, 'בראשית א׳:א׳', BR, 3.0, ''), // already typed `commentary`: the typed row stays in every mode
+      ]));
+      const build = (mode) => {
+        const o = path.join(tmp, `untyped-${mode || 'default'}.db`);
+        const p = spawnSync(process.execPath, [path.join(__dirname, 'build-db.js'), `--source=${src}`, '--scope=all', '--lean', `--out=${o}`, ...(mode ? [`--untyped-links=${mode}`] : [])], { encoding: 'utf8' });
+        assert.strictEqual(p.status, 0, p.stderr + p.stdout);
+        const d = new (require('node:sqlite').DatabaseSync)(o, { readOnly: true });
+        const types = d.prepare("SELECT COALESCE(link_type, '') AS t, COUNT(*) AS n FROM links GROUP BY 1 ORDER BY 1").all().map((x) => `${x.t || '-'}:${x.n}`).join(' ');
+        const untyped = d.prepare('SELECT book_a_id AS a, line_a AS la, book_b_id AS b, line_b AS lb FROM links WHERE link_type IS NULL ORDER BY 1, 2').all().map((x) => [x.a, x.la, x.b, x.lb].join('|'));
+        d.close();
+        return { types, untyped, log: p.stdout + p.stderr };
+      };
+      const all = build(null);
+      const paired = build('paired');
+      const none = build('none');
+      assert.deepStrictEqual(all.types, build('all').types, 'all = the default');
+      assert.strictEqual(all.types, '-:3 commentary:3 targum:1');
+      assert.ok(!/untyped rows:/.test(all.log), all.log);
+      const pairKey = [Math.min(RASHI, GEN), 5, Math.max(RASHI, GEN), 5].join('|');
+      assert.deepStrictEqual(paired.untyped, [pairKey], 'only the commentary <-> base row');
+      assert.strictEqual(paired.types, '-:1 commentary:3 targum:1');
+      assert.ok(/links: untyped rows: commentary <-> base book only, 2 skipped/.test(paired.log), paired.log);
+      assert.strictEqual(none.types, 'commentary:3 targum:1', 'typed rows untouched');
+      assert.ok(/links: untyped rows: none kept, 4 skipped/.test(none.log), none.log);
+      const bad = spawnSync(process.execPath, [path.join(__dirname, 'build-db.js'), `--source=${src}`, '--untyped-links=some', `--out=${path.join(tmp, 'x.db')}`], { encoding: 'utf8' });
+      assert.ok(bad.status !== 0 && /--untyped-links must be one of all \/ paired \/ none/.test(bad.stderr), bad.stderr);
+      // The pair tester: commentary <-> base either order; a corpus-wide commentary (ילקוט שמעוני על התורה) <-> each base
+      // book of its scope (the Torah), never another book (the Bavli, a Prophet).
+      const bk = (id, title, categoryPath) => ({ id, title, categoryPath, aliases: [] });
+      const books = [bk(1, 'בראשית', 'תנך/תורה'), bk(2, 'שמות', 'תנך/תורה'), bk(3, 'ישעיהו', 'תנך/נביאים'), bk(4, 'ברכות', 'תלמוד בבלי/סדר זרעים'), bk(10, 'רש"י על בראשית', 'תנך/מפרשים'), bk(20, 'ילקוט שמעוני על התורה', 'תנך/מדרש')];
+      const isPair = indexer.untypedPairTester({ books, jobs: [{ commId: 10, baseId: 1 }, { commId: 20, scope: { corpus: 'tanach', dir: require('../shared/hebrew').aliasKey('תורה') } }] });
+      assert.deepStrictEqual([isPair(10, 1), isPair(1, 10), isPair(20, 1), isPair(2, 20), isPair(20, 3), isPair(20, 4), isPair(1, 2), isPair(10, 2), isPair(10, 4)],
+        [true, true, true, true, false, false, false, false, false]);
+      await assert.rejects(indexer.indexLinks(null, null, [], { untyped: 'paired' }), /needs opts\.isPair/);
+      const wf = fs.readFileSync(path.join(ROOT, '.github/workflows/build-library.yml'), 'utf8');
+      assert.ok(/build-db\.js [^\n]*--untyped-links=paired/.test(wf), 'the cloud build keeps untyped rows only between commentary pairs');
+    });
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

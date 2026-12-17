@@ -140,8 +140,11 @@ jobs:
           set -euo pipefail
           # --links=auto: the checkout's links/ folder (next to אוצריא) -> the `links` table (commentary + targum
           # + quoting commentary rows only, validated against the indexed books; see the "links:" summary lines in this log).
+          # --untyped-links=paired: a row with no connection type is kept only between a commentary and its base book.
+          # Sefaria's export adds ~6.4M untyped auto-citations (~70% of all link rows, most of the core database's links);
+          # every TYPED row (commentary, targum, mesorat hashas, ein mishpat, quotation ...) is kept ("links: untyped rows:" line).
           # --extra-books=auto: extraBooks/אוצריא is merged into the same categories, after the main books ("extra books:" line).
-          node scripts/build-db.js --source="$WORK/src" --scope="$LIBRARY_SCOPE" --links=auto --extra-books="$EXTRA_BOOKS" --lean --out="$WORK/full_library.db"
+          node scripts/build-db.js --source="$WORK/src" --scope="$LIBRARY_SCOPE" --links=auto --untyped-links=paired --extra-books="$EXTRA_BOOKS" --lean --out="$WORK/full_library.db"
           extra=$(DB="$WORK/full_library.db" node -e "const {DatabaseSync}=require('node:sqlite');const r=new DatabaseSync(process.env.DB).prepare(\"SELECT value FROM meta WHERE key = 'extra_books'\").get();console.log(r?r.value:0)" 2>/dev/null || echo 0)
           echo "extra books indexed: ${extra}"
           if [ "$EXTRA_BOOKS" = auto ] && [ "${extra:-0}" -lt 1 ]; then echo "::error::include_extrabooks is on but no extra book was indexed (see the fetch step's \"ExtraBooks\" line)"; exit 1; fi

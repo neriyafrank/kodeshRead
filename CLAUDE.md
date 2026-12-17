@@ -38,7 +38,7 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 >
 > **Phase 1b (line-exact Otzaria links):** `scripts/ci/fetch-library-sources.sh` writes `links/` next to `אוצריא/` (see "Library
 > sources"); `build-db.js --links=auto` (default for `--scope`) ingests it via `indexer.indexLinks`: every known Otzaria
-> connection type (`linkCategories.KEPT_LINK_TYPES`, case-insensitive; untyped rows kept; unknown types skipped; a pair typed both ways keeps its most direct type, see "Cross-references by category"), both books must exist (`makeBookMatcher` resolves `path_2` by its
+> connection type (`linkCategories.KEPT_LINK_TYPES`, case-insensitive; untyped rows kept, except with `--untyped-links=paired` (the cloud workflow: only between a commentary and its base book, `indexer.untypedPairTester` over the `refLinkJobs` pairing, a corpus-wide commentary only with its scope's base books; SefariaExport's ~6.4M untyped auto-citations -> ~0.6M, core download ~186 -> ~130 MB) / `none`; unknown types skipped; a pair typed both ways keeps its most direct type, see "Cross-references by category"), both books must exist (`makeBookMatcher` resolves `path_2` by its
 > longest path suffix first), lines inside `1..total_lines` and real paragraphs, `heRef_2` must share a significant word with the
 > target (`heRefMatchesBook`), pairs deduplicated in canonical orientation. `formatLinkStats` + `linksTableBytes` (dbstat, after
 > VACUUM) print the `links:` summary; the workflow fails on 0 rows; `split-library.js` checks core + extended links == full and both

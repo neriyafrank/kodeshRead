@@ -138,7 +138,7 @@ npm run e2e:reader      # הקורא, לשוניות, תוכן עניינים ו
 השלבים העיקריים:
 
 1. `scripts/ci/fetch-library-sources.sh` (עם `scripts/ci/library-sources.js`): הורדת הקבצים המותרים בלבד, המרת ספרי ספריא ומיזוג לתיקיית `אוצריא/` אחת עם `links/`.
-2. `scripts/build-db.js`: בניית מסד נתונים מלא עם קישורים, ואחריו `library-sources.js audit`.
+2. `scripts/build-db.js`: בניית מסד נתונים מלא עם קישורים, ואחריו `library-sources.js audit`. הבנייה בענן מריצה `--untyped-links=paired`: קישור בלי סוג נשמר רק בין מפרש לספר שעליו הוא מפרש. בייצוא של ספריא יש כ־6.4 מיליון קישורים כאלה, ונשארים מהם כ־0.6 מיליון. כל הקישורים שיש להם סוג נשמרים.
 3. `scripts/library-delta.js stabilize`: מזהים יציבים בין גרסאות, כדי שעדכונים לא ישנו מזהי ספרים.
 4. `scripts/cloud-release.js validate`: בדיקת תקינות (`integrity_check`, טבלאות לא ריקות).
 5. `scripts/build-book-pack.js --route-split`: יצירת `books.pack` ו־`books-index.json` להורדה לפי דרישה.

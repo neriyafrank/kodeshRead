@@ -193,7 +193,11 @@ Layout: `raw_library/<source>/<Category>/<SubCategory>/<Book>.txt`. Headings use
   `KEPT_LINK_TYPES`, case-insensitive): the commentary family (`commentary`, `super_commentary`, `footnotes`,
   `parshanut`), `targum`, `quoting commentary`, the cross-references (`mesorat hashas`, `ein mishpat / ner mitsvah`,
   `related passage`, `quotation_auto`, `midrash`, `reference` ...) and untyped rows; an unknown type is skipped and
-  logged. A pair typed both ways keeps its most direct type (commentary > targum > quoting > cross-reference >
+  logged. `--untyped-links=all|paired|none` (default `all`) decides what happens to the untyped rows; the cloud
+  workflow passes `paired`: an untyped row is kept only between a commentary and its base book (the `ref_links`
+  pairing; a corpus-wide commentary such as ילקוט שמעוני only with the base books of its scope). SefariaExport brings
+  ~6.4M untyped auto-citations (~70% of all rows); `paired` keeps ~0.6M of them, so the library has ~3M links and the
+  core download is ~130 MB instead of ~186 MB (log line `links: untyped rows:`). A pair typed both ways keeps its most direct type (commentary > targum > quoting > cross-reference >
   untyped). It checks that both books exist (`path_2` by its path), that both lines lie
   in `1..total_lines` and are paragraphs, that `heRef_2` names the target book, and deduplicates pairs. The build
   log prints `links:` summary lines (files, inserted per type, per family, skipped by type, dropped per validation

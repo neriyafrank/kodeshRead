@@ -19,6 +19,9 @@
  *                       Sivan22/otzaria-library). Default: raw_links/sample for --source=sample, `auto` for
  *                       --scope builds (the cloud library), none otherwise. Heading alignment
  *                       (book_units -> ref_links) runs either way.
+ *   --untyped-links=<all|paired|none>  link rows without a connection type: `all` (default), `paired` = only between
+ *                       a commentary and its base book (the ref_links pairing; the cloud build: Sefaria's export brings
+ *                       millions of untyped auto-citations), `none`. Typed rows are never affected.
  *   --release[=<dir>]   also write <dir>/core_library.db.gz and <dir>/manifest.json
  *                       (default dir: dist/). Upload both files to a GitHub Release.
  *   --release-url=<url> absolute download URL of the .gz to put in the manifest (optional;
@@ -70,7 +73,7 @@ const MANIFEST_FORMAT = 1;
 // CLI
 // ---------------------------------------------------------------------------
 function parseArgs(argv) {
-  const args = { source: 'sample', out: path.join(ROOT, 'assets/db/library.db'), links: undefined, ifMissing: false, release: null, releaseUrl: null, scope: null, lean: false, extraBooks: 'auto', excludedFolders: path.join(ROOT, excludedFolders.DEFAULT_FILE) };
+  const args = { source: 'sample', out: path.join(ROOT, 'assets/db/library.db'), links: undefined, ifMissing: false, release: null, releaseUrl: null, scope: null, lean: false, extraBooks: 'auto', untypedLinks: 'all', excludedFolders: path.join(ROOT, excludedFolders.DEFAULT_FILE) };
   for (const a of argv) {
     const m = /^--([^=]+)(?:=(.*))?$/.exec(a);
     if (!m) continue;
@@ -84,7 +87,10 @@ function parseArgs(argv) {
     else if (k === 'scope') args.scope = libraryScope.assertScope(v);
     else if (k === 'lean') args.lean = true;
     else if (k === 'extra-books') args.extraBooks = v === 'auto' || v === 'none' || v === undefined ? v || 'auto' : path.resolve(v);
-    else if (k === 'excluded-folders') args.excludedFolders = v === 'none' ? null : path.resolve(v);
+    else if (k === 'untyped-links') {
+      if (!indexer.UNTYPED_LINK_MODES.includes(v)) throw new Error(`--untyped-links must be one of ${indexer.UNTYPED_LINK_MODES.join(' / ')} (got "${v}")`);
+      args.untypedLinks = v;
+    } else if (k === 'excluded-folders') args.excludedFolders = v === 'none' ? null : path.resolve(v);
     else if (k === 'help') args.help = true;
     else throw new Error(`Unknown option --${k}`);
   }
@@ -387,12 +393,16 @@ async function main() {
   const linkFs = libraryScope.scopedFs(nodeFs, null, { excluded });
   const linkFiles = args.links && fs.existsSync(args.links) ? await indexer.scanLinkFiles(linkFs, args.links) : [];
   if (linkFs.stats.forbidden.size) console.log(`[build-db] excluded folders: ${linkFs.stats.forbidden.size} folder name(s) left out of the links folder`);
+  // The commentary <-> base pairing (ref_links), computed once: --untyped-links=paired keeps untyped rows only there.
+  const refPlan = await indexer.refLinkJobs(db);
   const linkStats = await indexer.indexLinks(db, nodeFs, linkFiles, {
+    untyped: args.untypedLinks,
+    isPair: indexer.untypedPairTester(refPlan),
     onFileRead: (f, text) => hash.update(f.rel.join('/')).update(text),
     onError: (f, e) => console.warn(`[build-db] WARNING: could not parse ${f.rel.join('/')}: ${e.message}`),
   });
   // Otzaria reference alignment: commentary units <-> base units by canonical heading path.
-  const refStats = await indexer.indexRefLinks(db, { booksPerTransaction: Number.MAX_SAFE_INTEGER });
+  const refStats = await indexer.indexRefLinks(db, { plan: refPlan, booksPerTransaction: Number.MAX_SAFE_INTEGER });
   console.log(`[build-db] ref links: ${refStats.pairs} commentary/base pair(s), ${refStats.units} aligned unit(s)`);
   const heuristics = indexer.formatHeuristics(refStats.heuristics);
   console.log(`[build-db] ${heuristics || 'alignment heuristics: none used (no "שורה N" clamps, no verse aligned by line position)'}`);

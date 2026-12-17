@@ -943,6 +943,31 @@ async function pruneEmptyCategories(db, keepIds) {
   }
 }
 
+/**
+ * What indexLinks keeps of the UNTYPED link rows: 'all'; 'paired' = only between a commentary and its base book
+ * (the cloud build: Sefaria's export has ~6.4M untyped auto-citation rows, ~70% of all links, most of them generic
+ * cross-references); 'none'.
+ */
+const UNTYPED_LINK_MODES = Object.freeze(['all', 'paired', 'none']);
+
+/**
+ * isPair(a, b) for indexLinks' 'paired' mode, from a refLinkJobs() plan (the pairing behind ref_links): true for a
+ * commentary and its base book, either order; a corpus-wide commentary (a `scope` job: ילקוט שמעוני, אברבנאל על
+ * התורה ...) is paired with each base book of its scope (refAlign.multiTargets), never with anything else.
+ */
+function untypedPairTester(plan) {
+  const pairs = new Set();
+  const add = (c, b) => {
+    pairs.add(c + ':' + b);
+    pairs.add(b + ':' + c);
+  };
+  for (const j of plan.jobs) {
+    if (j.baseId != null) add(j.commId, j.baseId);
+    else for (const b of new Set(refAlign.multiTargets(plan.books, j.scope).values())) add(j.commId, b);
+  }
+  return (a, b) => pairs.has(a + ':' + b);
+}
+
 /** Thrown out of an onFile / shouldStop hook to stop indexLinks (the link transaction rolls back). */
 class IngestionStopped extends Error {
   constructor(reason) {
@@ -1324,6 +1349,9 @@ async function loadBooksForMatching(db) {
  *   1. type: only `opts.linkTypes` (default KEPT_LINK_TYPES = every known Otzaria connection type, case-insensitive;
  *      null = all); untyped rows (`null` / `none`) are kept                                -> skippedType / skippedTypes
  *   2. both books exist in the indexed library (path_2 by its path, then by name)        -> unmatched / missingBook
+ *   2b. untyped rows by `opts.untyped` (UNTYPED_LINK_MODES): 'all' (default) keeps them, 'paired' only between a
+ *      commentary and its base book (`opts.isPair(a, b)`, untypedPairTester: the ref_links pairing), 'none' drops
+ *      them                                                                              -> skippedUntyped
  *   3. both lines are integers inside 1..total_lines of their book                        -> invalid / outOfBounds
  *   4. `heRef_2` names the target book (heRefMatchesBook)                                 -> heRefMismatch
  *   5. both lines are real paragraphs, the pair is new (canonical orientation, deduped)   -> outOfRange / duplicates
@@ -1338,7 +1366,10 @@ async function indexLinks(db, fsa, linkFiles, opts) {
   const stats = {
     files: linkFiles.length, badFiles: 0, rows: 0, parsed: 0, kept: 0, byType: {}, skippedType: 0, skippedTypes: {},
     missingBook: 0, unmatched: new Map(), invalid: 0, outOfBounds: 0, heRefMismatch: 0, heRefExamples: [], outOfRange: 0, duplicates: 0,
+    skippedUntyped: 0, untyped: o.untyped || 'all',
   };
+  if (!UNTYPED_LINK_MODES.includes(stats.untyped)) throw new Error(`untyped links: expected one of ${UNTYPED_LINK_MODES.join(' / ')} (got "${stats.untyped}")`);
+  if (stats.untyped === 'paired' && typeof o.isPair !== 'function') throw new Error("untyped links 'paired' needs opts.isPair(a, b)");
   if (!linkFiles.length) return stats;
   const keep = o.linkTypes === null ? null : new Set((o.linkTypes || KEPT_LINK_TYPES).map(linkTypeOf));
   const books = await loadBooksForMatching(db);
@@ -1400,6 +1431,10 @@ async function indexLinks(db, fsa, linkFiles, opts) {
         }
         if (b == null) {
           miss(tgtName);
+          continue;
+        }
+        if (!t && stats.untyped !== 'all' && (stats.untyped === 'none' || !o.isPair(a, b))) {
+          stats.skippedUntyped++;
           continue;
         }
         const la = Number(srcLine);
@@ -1514,6 +1549,7 @@ function formatLinkStats(st, bytes) {
     `links: ${st.files} file(s) (${st.badFiles || 0} unreadable), ${st.rows || 0} row(s) read, ${st.kept} inserted (${fmtCounts(st.byType)})`,
     `links: by family: ${fmtCounts(familyCounts(st.byType))}`,
     `links: ${st.skippedType || 0} skipped by type (${fmtCounts(st.skippedTypes)})`,
+    ...(st.untyped && st.untyped !== 'all' ? [`links: untyped rows: ${st.untyped === 'paired' ? 'commentary <-> base book only' : 'none kept'}, ${st.skippedUntyped || 0} skipped`] : []),
     `links: dropped by validation: ${st.missingBook || 0} missing book (${st.unmatched ? st.unmatched.size : 0} name(s)), ` +
       `${(st.outOfBounds || 0)} out of bounds, ${Math.max(0, (st.outOfRange || 0) - (st.outOfBounds || 0))} not a paragraph / already stored, ` +
       `${st.heRefMismatch || 0} heRef_2 mismatch, ${st.invalid || 0} malformed; ${st.duplicates || 0} duplicate / reverse pair(s)`,
@@ -1819,6 +1855,8 @@ module.exports = {
   pruneEmptyCategories,
   indexBooks,
   indexLinks,
+  UNTYPED_LINK_MODES,
+  untypedPairTester,
   indexRefLinks,
   formatHeuristics,
   KEPT_LINK_TYPES,
