@@ -6860,7 +6860,7 @@ async function linkCategoriesTests() {
   await check('link categories: the drawer UI - one section per category after everything else, no ⭐ on a reference, title counts קישורים', () => {
     const strip = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
     const pane = strip(fs.readFileSync(path.join(ROOT, 'src', 'components', 'reader', 'CommentaryPane.tsx'), 'utf8'));
-    for (const id of ['reference-section', 'reference-section-title', 'reference-group', 'reference-group-header', 'reference-group-name', 'reference-entry', 'reference-open']) assert.ok(pane.includes(`'${id}'`) || pane.includes(`"${id}"`), id);
+    for (const id of ['reference-section', 'reference-section-title', 'reference-group', 'reference-group-header', 'reference-group-name', 'reference-entry', 'reference-block']) assert.ok(pane.includes(`'${id}'`) || pane.includes(`"${id}"`), id);
     assert.ok(pane.includes('referenceSections(visible)') && pane.includes("out.push({ kind: 'reference-section', ...sec })"), 'a header before the first card of each category');
     assert.ok(pane.includes('{ref ? null : pinButton(g)}'), 'no ⭐ on a cross-reference card');
     assert.ok(pane.includes('`קישורים (${counts.reference})`'), 'the title counts the cross-references apart');
@@ -11907,12 +11907,40 @@ async function copyFormatTests() {
     const pane = fs.readFileSync(path.join(ROOT, 'src/components/reader/CommentaryPane.tsx'), 'utf8');
     const reader = fs.readFileSync(path.join(ROOT, 'src/components/reader/BookReader.tsx'), 'utf8');
     assert.ok(!pane.includes('commentary-open"') && !pane.includes("testID=\"commentary-open\"") && !/entryOpen/.test(pane), 'the per-paragraph ↗ button is gone');
-    assert.ok(pane.includes('פתח בספר ↗'), 'the card-level button stays');
+    assert.ok(!pane.includes('פתח בספר ↗'), 'no card-level button either: פתח בספר is the long-press toolbar\'s');
     assert.ok(pane.includes("testID: 'copy-open-in-book'") && !reader.includes('copy-open-in-book'), 'פתח בספר only in the drawer toolbar');
     for (const [name, src] of [['drawer', pane], ['reader', reader]]) {
       assert.ok(src.includes('onLongPress') && src.includes("'copy-with-citation'") && src.includes("'copy-plain'") && src.includes("'copy-select'"), `${name} toolbar actions`);
     }
     assert.ok(/copyMode\.selecting \? copyMode\.toggle/.test(pane) && /undefined\)/.test(pane), 'a plain tap in the drawer never opens the toolbar');
+  });
+  await check('text-first cards: one calm header row (chevron + name, ⭐), no count badge, no header פתח בספר, no repeated direct location; long-press / a11y action opens the pressed paragraph', () => {
+    const strip = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(/\{\/\*[\s\S]*?\*\/\}/g, '');
+    const pane = strip(fs.readFileSync(path.join(ROOT, 'src/components/reader/CommentaryPane.tsx'), 'utf8'));
+    // 1. No count badge: neither the style nor a rendered `g.entries.length` / "N קטעים" in a header.
+    assert.ok(!pane.includes('groupCount') && !pane.includes('קטעים') && !/<Text[^>]*>\{g\.entries\.length\}/.test(pane), 'no comment-count badge');
+    // 2. A direct card never shows its own location; quoting / parallel / reference cards keep theirs.
+    assert.ok(pane.includes('const direct = !quoting && !par && !ref;') && pane.includes("const where = direct ? '' :"), 'a direct card has no location text');
+    assert.ok(!pane.includes("'commentary-block'") && !pane.includes('"commentary-block"'), 'commentary-block (the direct label) is gone');
+    for (const id of ['quoting-location', 'parallel-block', 'reference-block', 'quoting-entry-location']) assert.ok(pane.includes(`'${id}'`) || pane.includes(`"${id}"`), `${id} stays`);
+    assert.ok(pane.includes('const entryPaths = !quoting && !par && !g.block && !(direct && onePlace);'), 'explicit links name their place only when it differs');
+    // 3. Header = chevron + name + ⭐ only: no open buttons, no boxed badges.
+    for (const id of ['commentary-open-block', 'commentary-open-group', 'parallel-open', 'quoting-open', 'reference-open']) assert.ok(!pane.includes(id), `${id} is gone`);
+    assert.ok(!pane.includes('openButton') && !pane.includes('openGroup') && !pane.includes('openBtnParallel'), 'no header open button');
+    assert.ok(pane.includes('<ChevronIcon up size={14}') && /chevronFolded: \{ transform: \[\{ rotate: '90deg' \}\] \}/.test(pane), 'chevron: ∨ open, rotated when folded (never mirrored)');
+    assert.ok(/cardHeader: \{[^}]*minHeight: 40/.test(pane) && !/cardHeader: \{[^}]*backgroundColor/.test(pane), 'header: a quiet row, comfortable height, no shaded bar');
+    assert.ok(/tierTag: \{ flexShrink: 0, fontSize: 11, color: c\.textMuted \}/.test(pane) && !/scopeTag: \{[^}]*(backgroundColor|borderWidth)/.test(pane), 'role / scope names: plain text, no box');
+    assert.ok(/onPress=\{\(\) => togglePinned\(g\.key\)\}\s*hitSlop=\{10\}/.test(pane), '⭐ with a comfortable hit target');
+    const header = pane.slice(pane.indexOf('style={s.cardHeader}'), pane.indexOf('{open && g.pending ?'));
+    assert.ok(header && !header.includes('onOpenEntry') && !header.includes('↗'), 'nothing in the header navigates');
+    assert.ok(header.indexOf('commentary-chevron') < header.indexOf("'commentary-group-name'") && header.indexOf("'commentary-group-name'") < header.lastIndexOf('pinButton(g)'), 'order: chevron, name, ... ⭐ at the end');
+    // 4. Long-press -> toolbar -> "פתח בספר" of the PRESSED entry; also an accessibility action.
+    assert.ok(pane.includes("const ENTRY_OPEN_ACTION = 'open-in-book';") && pane.includes('accessibilityActions={entryA11yActions}') && pane.includes('onAccessibilityAction={onEntryA11yAction(e)}'), 'accessibility action on each entry');
+    assert.ok(pane.includes('onOpenEntry({ bookId: e.book_id, bookTitle: e.book_title, line: e.line })'), 'opens the entry\'s own book + line');
+    assert.ok(pane.includes('onOpenEntry({ bookId: actionEntry.book_id, bookTitle: actionEntry.book_title, line: actionEntry.line })'), 'the toolbar targets the long-pressed entry');
+    assert.ok(pane.includes('unstable_pressDelay={120}') && pane.includes('delayLongPress={450}'), 'no pressed flash while scrolling; a deliberate long-press');
+    const reader = fs.readFileSync(path.join(ROOT, 'src/components/reader/BookReader.tsx'), 'utf8');
+    assert.ok(/onOpenEntry=\{\(e\) => \{[\s\S]{0,300}useReaderReturns\.getState\(\)\.push/.test(reader), 'פתח בספר still pushes the return step (Back comes back)');
   });
 }
 
@@ -12304,12 +12332,12 @@ async function parallelWorksTests() {
   }
 
   // ---- 4. UI wiring + CI scripts -----------------------------------------------------------------
-  await check('UI wiring: the drawer separates מקבילים / תרגומים from מפרשים (own section, prominent פתח בספר, not in the dropdown) in the compact layout', () => {
+  await check('UI wiring: the drawer separates מקבילים / תרגומים from מפרשים (own section, quiet ⇄ מקביל tag, not in the dropdown) in the compact layout', () => {
     const pane = fs.readFileSync(path.join(ROOT, 'src/components/reader/CommentaryPane.tsx'), 'utf8');
     // (mergeParallelGroups / parallelGroups run in shared/commentaryLoad.js, the drawer's progressive loader.)
     const loader = fs.readFileSync(path.join(ROOT, 'shared/commentaryLoad.js'), 'utf8');
     assert.ok(loader.includes('mergeParallelGroups') && loader.includes('parallelGroups'), 'parallel groups merged by the loader');
-    for (const id of ['findParallels', 'createCommentaryLoad', 'parallel-group', 'parallel-group-name', 'parallel-section', 'parallel-open', 'parallel-focus-row', 'parallel-block', 'מקבילים', 'ספרים עצמאיים']) assert.ok(pane.includes(id), id);
+    for (const id of ['findParallels', 'createCommentaryLoad', 'parallel-group', 'parallel-group-name', 'parallel-section', 'parallel-focus-row', 'parallel-block', 'מקבילים', 'ספרים עצמאיים']) assert.ok(pane.includes(id), id);
     assert.ok(!pane.includes('commentary-kind-') && !pane.includes('KIND_LABELS') && !pane.includes('setKindFilter'), 'no פרשנים / תרגומים / מקבילים category buttons');
     const picker = fs.readFileSync(path.join(ROOT, 'src/components/reader/CommentatorPicker.tsx'), 'utf8');
     assert.ok(pane.includes('items={pickerRows}') && pane.includes('pickerItems(ranked)') && picker.includes("'⇄ מקביל'") && picker.includes('commentary-picker-others') && picker.includes('לא מפרשים'), 'the dropdown lists commentators first, then a "לא מפרשים" part for parallels / cross-references, each row tagged');
@@ -12317,7 +12345,7 @@ async function parallelWorksTests() {
     assert.ok(/header: \{[^}]*height: 36/.test(pane), 'compact 36px title bar');
     assert.ok(/trigger: \{[^}]*height: 26/.test(picker), 'compact dropdown trigger in the title bar');
     assert.ok(/focusRow: \{[^}]*height: 28/.test(pane), 'ultra-slim focus row');
-    assert.ok(pane.includes(') : g.block || par ? null : ('), 'no per-paragraph path in a block / parallel unit (named once in the header)');
+    assert.ok(pane.includes('const entryPaths = !quoting && !par && !g.block'), 'no per-paragraph path in a block / parallel unit (named once in the header)');
     assert.ok(!/(paddingLeft|paddingRight|marginLeft|marginRight)/.test(pane), 'RTL-safe styles');
     const reader = fs.readFileSync(path.join(ROOT, 'src/components/reader/BookReader.tsx'), 'utf8');
     assert.ok(reader.includes('parallelMember(adapter, bookId, { book: bookIndex.books.get(bookId) })') && reader.includes('parallelRef.current && !row.is_heading'), 'a parallel-only book opens the drawer');

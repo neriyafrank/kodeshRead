@@ -96,8 +96,15 @@ lightweight APK with downloadable / on-device-indexed libraries (M5, see
     (`מ"ב`, `אב"ע`, `תוס'`, `רש`) and **סגור הכל / פתח הכל** (also shown when the paragraph has quoting commentary). The
     button reads the cards as shown: **סגור הכל** while any card is open (the usual state when the drawer opens),
     **פתח הכל** once every card is folded (`commentaryRank.bulkToggleState`).
-  * **פתח בספר ↗** on a card opens the commentary at its whole block (highlighted); the small ↗
-    beside each paragraph opens that exact line in a tab.
+  * Text-first cards: the header is one calm row (fold chevron + commentator name at the start, ⭐ at
+    the end), with no count badge and no boxed buttons. A direct commentary never repeats the passage
+    being read (`פרק מה · פסוק כח`); the location is shown only where it adds information (quoting
+    commentary, parallel works, cross-references).
+  * **פתח בספר** is a long-press: long-press a commentary paragraph for the paragraph toolbar
+    (**פתח בספר** / העתק / העתק עם מקור / בחירת טקסט, ✕ to cancel). It opens exactly the pressed
+    paragraph (also when a commentator has several notes on the segment) in a tab; a tap or a scroll
+    never navigates, screen readers get it as the `open-in-book` accessibility action, and Back
+    (or the `↩` pill) returns to the reading line.
   * Drag the grabber to resize (or tap it to toggle short/tall; the size persists). Use → / ←
     to step to the previous or next paragraph with commentaries (the text scrolls along). The
     drawer always follows the reading line while you scroll the text.
@@ -340,8 +347,8 @@ For each commentator the drawer shows the innermost unit covering the line: the 
 note when the seif has none. Lookups use covering `(book, partner, start, end)` indexes (schema v5;
 `migrateSchema` replaces the v4 indexes), ~0.5 ms per line. The reader drawer shows
 each commentator's **whole block** for the selected verse/amud, plus explicit Otzaria line links. Explicit
-links that fall inside a block are merged into it and marked, never duplicated. **פתח בספר** opens the block
-in the commentary, highlighting all of it. From a commentary, the drawer shows the base text of its unit.
+links that fall inside a block are merged into it and marked, never duplicated. **פתח בספר** (long-press a
+paragraph) opens that paragraph in the commentary. From a commentary, the drawer shows the base text of its unit.
 Schema v4; older read-only libraries keep working with line links only. Re-running the phase is idempotent.
 
 Schema v6: every book's heading units are persisted in the books phase (`book_units`: `book_id`,

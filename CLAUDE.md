@@ -209,11 +209,22 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > name-filter / open-all row; commentators are picked in the title bar's dropdown (see "Commentator dropdown"), which has no category
 > entries (no מפרשים / תרגומים / מקבילים): commentators, targumim and parallels are all plain rows in priority order.
 >
+> **Text-first commentary cards (no schema change):** `CommentaryPane.tsx` card header = one row: `ChevronIcon` (∨ open, rotated 90°
+> = pointing along the RTL reading direction when folded, `commentary-chevron`) + bold name at the start, ⭐ (`commentary-pin`, hitSlop 10)
+> at the end; no shaded bar, no count badge, no boxed badges (role / scope names = quiet text: `commentary-tier`, `parallel-tier`,
+> `quoting-badge`, `commentary-scope`). A DIRECT card never shows its own location (`commentary-block` is gone; the header's
+> accessibilityLabel still reads it); `quoting-location` / `parallel-block` / `reference-block` stay; explicit-link entries name their
+> place (`commentary-entry-location`) only when they come from different places. No header `פתח בספר ↗` (`commentary-open-block` /
+> `-group`, `parallel-open`, `quoting-open`, `reference-open` are gone): a long-press on an entry opens the toolbar, whose `פתח בספר`
+> (`copy-open-in-book`) opens THAT entry's book + line; entries also expose the `open-in-book` / `longpress` accessibility actions
+> (`unstable_pressDelay` 120 = no pressed flash while scrolling). `המשך בספר ↗` (truncated block) stays. Self-tested (`text-first
+> cards:`), `e2e:commentary`.
+>
 > **Long-press paragraph toolbar (reader + commentary drawer):** `CopyToolbar.tsx` (`useCopyMode`: idle -> actions -> select,
 > `ParagraphToolbar`, `useCopyToast` = clipboard + `הועתק ללוח`) is used by `BookReader.tsx` and `CommentaryPane.tsx`. A long-press
 > opens `העתק` / `העתק עם מקור` / `בחירת טקסט` (the drawer adds `פתח בספר` for that exact paragraph); a tap never opens it
 > (the reader tap still opens the drawer). `בחירת טקסט`: native-selectable text, taps toggle paragraphs, a long-press selects the range
-> from the last one, `סיום` leaves. The per-paragraph `↗` icons are gone (the card-level `פתח בספר ↗` stays). Text/citation formatting:
+> from the last one, `סיום` leaves. The per-paragraph `↗` icons and the card-level `פתח בספר ↗` are gone (see "Text-first commentary cards"). Text/citation formatting:
 > `shared/copyFormat.js` (`plainText`, `formatCopy`: `«text»\n— book, location`). Self-tested (`copy:` checks), `e2e:reader` / `e2e:commentary`.
 >
 > **Shulchan Aruch seif 1:** `refAlign.inlineUnits` (base side of `סימן X סעיף N` links) reads seif markers `(א)` / `[א]` /

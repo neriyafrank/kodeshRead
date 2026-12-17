@@ -22,12 +22,18 @@
  *
  * Content of a card:
  *  - heading-aligned units (Otzaria reference alignment, `ref_links`): the WHOLE block of
- *    each commentator for the selected verse / amud / seif — every דיבור המתחיל, untruncated.
- *    "פתח בספר" opens the commentary at the block and highlights all of it. From a
+ *    each commentator for the selected verse / amud / seif — every דיבור המתחיל, untruncated. From a
  *    commentary, the same drawer shows the base text of its unit;
  *  - explicit Otzaria line links (`links`); paragraphs a link file points at exactly are
  *    marked inside their block.
- * Each entry also opens its book at that line in a tab.
+ *
+ * Text-first cards: the header is one calm row, chevron + commentator name at the start (right), ⭐ at the end (left);
+ * no count badge, no boxed buttons. A DIRECT commentary never repeats the passage being read ("פרק מה · פסוק כח": it is on
+ * this segment by definition; screen readers still hear it in the header's label); only a card on ANOTHER place names it
+ * (quoting commentary, a parallel work, a cross-reference). "פתח בספר" is no header button: a LONG-PRESS on a paragraph of
+ * a card opens the paragraph toolbar (פתח בספר / העתק / העתק עם מקור / בחירת טקסט, ✕ = cancel) and "פתח בספר" opens THAT
+ * paragraph's own book + line (one commentator with several notes: the pressed one). A tap / a drag never navigates (the
+ * list's scroll cancels a press), and the same action is an accessibility action of the paragraph (`open-in-book`).
  *
  * - Drag the grabber to resize (persisted as a share of the reader height); tap it
  *   to toggle between a short and a tall drawer.
@@ -55,6 +61,7 @@ import {
   Text,
   TextInput,
   View,
+  type AccessibilityActionEvent,
   type GestureResponderEvent,
 } from 'react-native';
 
@@ -92,7 +99,7 @@ import { radius, spacing, useAppTheme, type Palette } from '../../theme';
 import { Collapsible } from '../Collapsible';
 import { CommentatorPicker } from './CommentatorPicker';
 import { ParagraphToolbar, useCopyMode, useCopyToast } from './CopyToolbar';
-import { SlidersIcon } from '../Icons';
+import { ChevronIcon, SlidersIcon } from '../Icons';
 import { RichText } from '../RichText';
 import { isUndividedSimanBook, stripSoleSeif } from '../../../shared/undividedSiman';
 import { formatCrumbs, tocCrumbs } from '../../../shared/tocNormalize';
@@ -206,6 +213,8 @@ export function commentaryPaneHeight(areaHeight: number, ratio: number): number 
 }
 /** Below this many commentators the name filter / open-all row (and its sliders toggle) is not needed. */
 const TOOLS_MIN_GROUPS = 4;
+/** Accessibility action of a commentary paragraph: "פתח בספר" (the long-press toolbar's first action). */
+const ENTRY_OPEN_ACTION = 'open-in-book';
 /** Header of the drawer's quoting commentary section (the cards keep their `פרשנות מצטטת` badge). */
 const QUOTING_SECTION_LABEL = 'פרשנים מצטטים';
 
@@ -478,11 +487,22 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
   };
   const actionEntry = copyMode.state.mode === 'actions' ? openEntries().find((e) => entryKey(e) === (copyMode.state as { key: string }).key) : undefined;
 
-  const openGroup = (g: RankedGroup) => {
-    // A parallel work opens at the start of its סימן / פרק / פרשה (no whole-unit highlight).
-    if (g.isParallel && g.block) onOpenEntry({ bookId: g.bookId, bookTitle: g.bookTitle, line: g.block.start });
-    else if (g.block) onOpenEntry({ bookId: g.bookId, bookTitle: g.bookTitle, line: g.block.start, endLine: g.block.end });
-    else if (g.entries[0]) onOpenEntry({ bookId: g.bookId, bookTitle: g.bookTitle, line: g.entries[0].line });
+  /**
+   * "פתח בספר" of ONE paragraph (long-press toolbar / accessibility action): its own book and line, so a commentator with
+   * several notes on this segment opens at the note that was pressed. Back returns here (BookReader: readerReturn).
+   */
+  const openEntryInBook = (e: LinkedEntry) => {
+    copyMode.reset();
+    onOpenEntry({ bookId: e.book_id, bookTitle: e.book_title, line: e.line });
+  };
+  /** Screen readers / automation: the paragraph's long-press menu, or "פתח בספר" directly. */
+  const entryA11yActions = [
+    { name: 'longpress', label: 'פעולות לפסקה' },
+    { name: ENTRY_OPEN_ACTION, label: 'פתח בספר' },
+  ];
+  const onEntryA11yAction = (e: LinkedEntry) => (ev: AccessibilityActionEvent) => {
+    if (ev.nativeEvent.actionName === ENTRY_OPEN_ACTION) openEntryInBook(e);
+    else if (ev.nativeEvent.actionName === 'longpress') copyMode.openActions(entryKey(e));
   };
 
   /** A long block cut at MAX_BLOCK_LINES: open the commentary book where the drawer stopped. */
@@ -507,7 +527,7 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
   const pinButton = (g: RankedGroup) => (
     <Pressable
       onPress={() => togglePinned(g.key)}
-      hitSlop={6}
+      hitSlop={10}
       style={s.pinBtn}
       accessibilityRole="button"
       aria-pressed={g.pinned}
@@ -516,18 +536,6 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
       testID="commentary-pin"
     >
       <Text style={[s.pinText, g.pinned && { color: c.accent }]}>{g.pinned ? '★' : '☆'}</Text>
-    </Pressable>
-  );
-  const openButton = (g: RankedGroup) => (
-    <Pressable
-      onPress={() => openGroup(g)}
-      hitSlop={6}
-      style={g.isParallel ? s.openBtnParallel : s.openBtn}
-      accessibilityRole="button"
-      accessibilityLabel={g.block ? `פתח את ${g.bookTitle} ב${stripSoleSeif(g.block.refKey, readBook).split('|').join(' ')}` : `פתח את ${g.bookTitle} בכרטיסייה`}
-      testID={g.isParallel ? 'parallel-open' : g.isQuoting ? 'quoting-open' : g.isReference ? 'reference-open' : g.block ? 'commentary-open-block' : 'commentary-open-group'}
-    >
-      <Text style={g.isParallel ? s.openTextParallel : s.openText}>פתח בספר ↗</Text>
     </Pressable>
   );
 
@@ -550,8 +558,7 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
   // Cells re-render with the pane (expansion, copy marks, typography): only the mounted ones exist.
   const renderTick = {};
 
-  // `focus`: one commentator isolated in the dropdown -> no card chrome and no repeated name;
-  // just a slim location + actions row above the text.
+  // `focus`: one commentator isolated in the dropdown -> no card chrome and no repeated name; just a slim row above the text.
   /** The `פרשנות מצטטת` badge of a quoting card. */
   const quotingBadge = () => (
     <Text style={[s.tierTag, s.tierQuoting]} numberOfLines={1} testID="quoting-badge">
@@ -562,9 +569,33 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
   const renderCard = (g: RankedGroup, focus: boolean) => {
     const open = focus || isExpanded(g);
     const quoting = !!g.isQuoting;
-    const label = quoting ? quoteWhere(g) : blockLabel(g);
     const par = !!g.isParallel;
     const ref = !!g.isReference;
+    // A DIRECT commentary is on the segment being read: its own heading path ("פרק מה · פסוק כח", "דף ב. · שורה ה")
+    // repeats that segment, so it is not shown (only read out in the header's accessibility label). A card on ANOTHER
+    // place names it: quoting commentary, a parallel work's unit, a cross-reference's block.
+    const direct = !quoting && !par && !ref;
+    const label = quoting ? quoteWhere(g) : blockLabel(g);
+    const where = direct ? '' : quoting ? label : (open || par) && g.block ? label : '';
+    const whereId = par ? 'parallel-block' : ref ? 'reference-block' : 'quoting-location';
+    // Explicit links without a block: each paragraph names where it is only when they come from different places.
+    const onePlace = g.entries.every((e) => e.toc_path === g.entries[0]?.toc_path);
+    const entryPaths = !quoting && !par && !g.block && !(direct && onePlace);
+    const roleTag = quoting ? (
+      quotingBadge()
+    ) : par || g.kind === 'targum' || g.isSource ? (
+      // Only a different ROLE is named (פרשנות מצטטת / מקביל / תרגומים / מקור), as quiet text; every commentator looks the same.
+      <Text style={[s.tierTag, par && s.tierParallel]} numberOfLines={1} testID={par ? 'parallel-tier' : 'commentary-tier'}>
+        {par ? '⇄ מקביל' : g.tier}
+      </Text>
+    ) : null;
+    const whereText = where ? (
+      <Text style={focus ? s.focusLabel : s.inlineLabel} numberOfLines={1} testID={whereId}>
+        {par && focus ? `⇄ ${g.displayName} · ${where}` : where}
+      </Text>
+    ) : (
+      <View style={s.fill} />
+    );
     return (
       <View
         key={cardKey(g)}
@@ -572,39 +603,20 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
         testID={par ? 'parallel-group' : quoting ? 'quoting-group' : ref ? 'reference-group' : 'commentary-group'}
       >
         {focus ? (
+          // One commentator isolated in the dropdown: no card chrome, no repeated name; a slim row (role / place, ⭐).
           <View
             style={s.focusRow}
             accessibilityLabel={g.displayName}
             testID={par ? 'parallel-focus-row' : quoting ? 'quoting-focus-row' : ref ? 'reference-focus-row' : 'commentary-focus-row'}
           >
-            {quoting ? (
-              <>
-                {quotingBadge()}
-                <Text style={s.focusLabel} numberOfLines={1} testID="quoting-location">
-                  {label}
-                </Text>
-              </>
-            ) : par ? (
-              <Text style={s.focusLabel} numberOfLines={1} testID="parallel-block">
-                {`⇄ ${g.displayName} · ${label}`}
-              </Text>
-            ) : g.block ? (
-              <>
-                <Text style={s.focusLabel} numberOfLines={1} testID="commentary-block">
-                  {label}
-                </Text>
-                {scopeBadge(g)}
-              </>
-            ) : (
-              <Text style={s.focusLabel} numberOfLines={1}>
-                {g.pending ? '…' : `${g.entries.length} קטעים`}
-              </Text>
-            )}
+            {quoting ? quotingBadge() : null}
+            {direct ? scopeBadge(g) : null}
+            {whereText}
             {ref ? null : pinButton(g)}
-            {openButton(g)}
           </View>
         ) : (
-          <View style={s.cardHeader}>
+          // One calm row: chevron + name at the start (right), ⭐ at the end (left). No count, no boxed buttons.
+          <View style={s.cardHeader} testID={par ? 'parallel-card-header' : quoting ? 'quoting-card-header' : ref ? 'reference-card-header' : 'commentary-card-header'}>
             <Pressable
               onPress={() => setExpanded({ [expandKey(g)]: !open })}
               style={s.cardToggle}
@@ -615,14 +627,18 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
                 par
                   ? `${g.displayName}, ספר מקביל, ${label}`
                   : quoting
-                    ? [g.displayName, QUOTING_LABEL, label || null, g.pending ? null : g.entries.length].filter((x) => x != null).join(', ')
+                    ? [g.displayName, QUOTING_LABEL, label || null].filter(Boolean).join(', ')
                     : ref
-                      ? [g.displayName, g.categoryLabel ?? null, g.pending ? null : g.entries.length].filter((x) => x != null).join(', ')
-                      : [g.displayName, g.kind === 'targum' || g.isSource ? g.tier : null, g.pending ? null : g.entries.length].filter((x) => x != null).join(', ')
+                      ? [g.displayName, g.categoryLabel ?? null].filter(Boolean).join(', ')
+                      : [g.displayName, g.kind === 'targum' || g.isSource ? g.tier : null, label || null, g.block?.coarse ? g.block.scope : null].filter(Boolean).join(', ')
               }
+              accessibilityHint="לחיצה ארוכה על פסקה: פתח בספר"
               testID={par ? 'parallel-group-header' : quoting ? 'quoting-group-header' : ref ? 'reference-group-header' : 'commentary-group-header'}
             >
-              <Text style={s.chevron}>{open ? '⌄' : '‹'}</Text>
+              {/* ∨ open; turned to point along the reading direction (‹) when folded. */}
+              <View style={[s.chevron, !open && s.chevronFolded]} testID="commentary-chevron">
+                <ChevronIcon up size={14} color={c.textMuted} />
+              </View>
               <Text
                 style={[s.groupName, ref && s.groupNameReference, { fontFamily: font.bold }]}
                 numberOfLines={1}
@@ -630,34 +646,12 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
               >
                 {g.displayName}
               </Text>
-              {/* Only a different ROLE is badged (פרשנות מצטטת / מקבילים / תרגומים / מקור); every commentator looks the same. */}
-              {quoting ? (
-                <>
-                  {quotingBadge()}
-                  {/* Always visible: WHICH passage the commentary is really on ("פרק לז · פסוק ב"). */}
-                  <Text style={s.inlineLabel} numberOfLines={1} testID="quoting-location">
-                    {label}
-                  </Text>
-                </>
-              ) : par || g.kind === 'targum' || g.isSource ? (
-                <Text style={[s.tierTag, par ? s.tierParallel : s.tierRole]} numberOfLines={1} testID={par ? 'parallel-tier' : 'commentary-tier'}>
-                  {par ? '⇄ מקביל' : g.tier}
-                </Text>
-              ) : null}
-              {quoting ? null : (open || par) && g.block ? (
-                // A parallel work always shows WHICH unit it is (or סימן יב / פרק א / פרשת נח).
-                <Text style={s.inlineLabel} numberOfLines={1} testID={par ? 'parallel-block' : 'commentary-block'}>
-                  {label}
-                </Text>
-              ) : (
-                <View style={{ flex: 1 }} />
-              )}
+              {roleTag}
               {par ? null : scopeBadge(g)}
-              {par || g.pending ? null : <Text style={s.groupCount}>{g.entries.length}</Text>}
+              {whereText}
             </Pressable>
             {/* A cross-reference is a book of its own, not a commentator: no ⭐. */}
             {ref ? null : pinButton(g)}
-            {openButton(g)}
           </View>
         )}
         {open && g.pending ? (
@@ -667,26 +661,36 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
           ? g.entries.map((e) => (
               <Pressable
                 key={`${e.book_id}:${e.line}`}
-                // A tap never opens the toolbar (reading / scrolling); only a long-press does. While selecting a tap toggles.
+                // A tap never opens the toolbar (reading / scrolling); only a long-press does, and its "פתח בספר" opens THIS
+                // paragraph. A drag of the list cancels the press (no accidental navigation). While selecting a tap toggles.
                 onPress={() => (copyMode.selecting ? copyMode.toggle(entryKey(e)) : copyMode.state.mode === 'actions' ? copyMode.reset() : undefined)}
                 onLongPress={() => (copyMode.selecting ? copyMode.rangeTo(entryKey(e), entryOrder()) : copyMode.openActions(entryKey(e)))}
                 delayLongPress={450}
-                style={[s.entry, g.block && e.direct ? { borderStartWidth: 3, borderStartColor: c.accent } : null, copyMode.marked(entryKey(e)) && { backgroundColor: c.accentSoft }]}
+                unstable_pressDelay={120}
+                accessibilityHint="לחיצה ארוכה: פתח בספר, העתק"
+                accessibilityActions={entryA11yActions}
+                onAccessibilityAction={onEntryA11yAction(e)}
+                style={({ pressed }) => [
+                  s.entry,
+                  g.block && e.direct ? { borderStartWidth: 3, borderStartColor: c.accent } : null,
+                  pressed && !copyMode.selecting ? { backgroundColor: c.surfaceMuted } : null,
+                  copyMode.marked(entryKey(e)) && { backgroundColor: c.accentSoft },
+                ]}
                 testID={par ? 'parallel-entry' : quoting ? 'quoting-entry' : ref ? 'reference-entry' : e.direct && g.block ? 'commentary-entry-direct' : 'commentary-entry'}
               >
-                {/* A block / parallel unit is named once in the card header: never repeated per paragraph. A quoting card
-                    names each of its passages when it quotes from more than one. */}
+                {/* A block / parallel unit is never named per paragraph. A quoting card names each of its passages when it
+                    quotes from more than one; explicit links name theirs only when they come from different places. */}
                 {quoting ? (
                   g.entries.length > 1 ? (
                     <Text style={s.entryPath} numberOfLines={1} testID="quoting-entry-location">
                       {quoteWhere(g, e)}
                     </Text>
                   ) : null
-                ) : g.block || par ? null : (
-                  <Text style={s.entryPath} numberOfLines={1}>
+                ) : entryPaths ? (
+                  <Text style={s.entryPath} numberOfLines={1} testID="commentary-entry-location">
                     {formatCrumbs(e.toc_path, ' · ') || g.bookTitle}
                   </Text>
-                )}
+                ) : null}
                 <View style={s.entryRow}>
                   <RichText
                     html={entryHtml(e, showNikkud, showCantillation)}
@@ -1049,7 +1053,8 @@ const createStyles = (c: Palette) =>
       backgroundColor: c.surface,
       overflow: 'hidden',
     },
-    cardHeader: { flexDirection: 'row', alignItems: 'center', backgroundColor: c.surfaceMuted, height: 34, paddingEnd: spacing.xs, gap: 2 },
+    // The card header: one quiet row on the card's own background (no shaded bar, no boxed controls).
+    cardHeader: { flexDirection: 'row', alignItems: 'center', minHeight: 40, paddingEnd: spacing.xs, gap: 2 },
     cardFocus: { backgroundColor: c.surface },
     cardParallel: { borderStyle: 'dashed', borderColor: c.accent },
     cardLoading: { marginVertical: spacing.sm },
@@ -1059,25 +1064,20 @@ const createStyles = (c: Palette) =>
     focusRow: { flexDirection: 'row', alignItems: 'center', height: 28, paddingHorizontal: spacing.sm, gap: spacing.xs, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.border },
     focusLabel: { flex: 1, fontSize: 12, fontWeight: '600', color: c.textMuted, ...alignRight },
     inlineLabel: { flex: 1, fontSize: 11, color: c.textMuted, ...alignRight },
-    cardToggle: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: spacing.xs + 2, paddingStart: spacing.sm, height: 34, minWidth: 0 },
-    chevron: { width: 14, textAlign: 'center', fontSize: 15, color: c.accent },
+    cardToggle: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: spacing.xs + 2, paddingStart: spacing.sm, paddingVertical: spacing.sm, minHeight: 40, minWidth: 0 },
+    chevron: { width: 14, height: 14, alignItems: 'center', justifyContent: 'center', opacity: 0.8 },
+    // Folded: ∨ turned a quarter clockwise = pointing left, the reading direction of an RTL row (a rotation, never mirrored).
+    chevronFolded: { transform: [{ rotate: '90deg' }] },
+    fill: { flex: 1 },
     groupName: { flexShrink: 0, maxWidth: '55%', fontSize: 15, fontWeight: '700', color: c.accent, writingDirection: 'rtl' },
-    tierTag: {
-      fontSize: 11,
-      color: c.textMuted,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: c.border,
-      borderRadius: radius.sm,
-      paddingHorizontal: 6,
-      paddingVertical: 1,
-    },
-    tierRole: { color: c.textMuted, borderColor: c.border },
-    scopeTag: { flexShrink: 0, fontSize: 10, color: c.textMuted, backgroundColor: c.border, borderRadius: radius.sm, paddingHorizontal: 5, paddingVertical: 1, overflow: 'hidden' },
+    // Role / scope names: quiet text beside the name, never a boxed badge.
+    tierTag: { flexShrink: 0, fontSize: 11, color: c.textMuted },
+    scopeTag: { flexShrink: 0, fontSize: 11, color: c.textMuted },
     continueBtn: { alignSelf: 'flex-start', marginHorizontal: spacing.sm, marginVertical: spacing.xs, paddingHorizontal: spacing.sm, paddingVertical: 4, borderRadius: radius.sm, backgroundColor: c.accentSoft },
-    tierParallel: { color: c.accent, borderColor: c.accent, borderStyle: 'dashed' },
-    // Quoting commentary: a subtle dotted frame + an italic-free muted badge (another passage's note, not this one's).
+    tierParallel: { color: c.accent },
+    // Quoting commentary: a subtle dotted frame + a muted role name (another passage's note, not this one's).
     cardQuoting: { borderStyle: 'dotted', borderColor: c.textMuted },
-    tierQuoting: { flexShrink: 0, color: c.textMuted, borderColor: c.textMuted, borderStyle: 'dotted' },
+    tierQuoting: { color: c.textMuted },
     sectionQuoting: { color: c.text },
     // "פרשנים מצטטים" section: a clear full-width rule between the direct cards and the quoting ones.
     quotingSection: { marginTop: spacing.sm },
@@ -1086,28 +1086,14 @@ const createStyles = (c: Palette) =>
     cardReference: { borderColor: c.border },
     groupNameReference: { color: c.text },
     sectionReference: { color: c.text },
-    groupCount: {
-      minWidth: 22,
-      textAlign: 'center',
-      fontSize: 12,
-      fontWeight: '700',
-      color: c.accent,
-      backgroundColor: c.accentSoft,
-      borderRadius: 11,
-      paddingHorizontal: 6,
-      paddingVertical: 2,
-      overflow: 'hidden',
-    },
-    pinBtn: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center' },
-    pinText: { fontSize: 17, color: c.textMuted },
+    // The ⭐ sits on the name's line with a comfortable hit target (hitSlop), no frame.
+    pinBtn: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
+    pinText: { fontSize: 17, lineHeight: 20, color: c.textMuted },
     entry: { paddingHorizontal: spacing.sm, paddingVertical: spacing.xs, gap: 2 },
     entryRow: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.xs },
     entryPath: { flex: 1, fontSize: 12, color: c.textMuted, ...alignRight },
     copyBar: { marginHorizontal: spacing.sm, marginVertical: spacing.xs },
     openBtn: { paddingHorizontal: spacing.sm, paddingVertical: 2, borderRadius: radius.sm, backgroundColor: c.accentSoft },
     openText: { fontSize: 12, fontWeight: '600', color: c.accent },
-    // Parallel works: the prominent action is to open the parallel סימן / פרק / פרשה itself.
-    openBtnParallel: { paddingHorizontal: spacing.sm, height: 24, justifyContent: 'center', borderRadius: radius.sm, backgroundColor: c.accent },
-    openTextParallel: { fontSize: 12, fontWeight: '700', color: c.surface },
     entryText: { color: c.text, writingDirection: 'rtl', textAlign: 'justify', includeFontPadding: true },
   });

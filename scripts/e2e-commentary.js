@@ -106,6 +106,23 @@ try {
   const labelIs = (name) => page.waitForFunction((w) => document.querySelector('[data-testid="commentary-picker-label"]')?.innerText.replace(/[\u2066-\u2069]/g, '').trim() === w, `${name} ▾`, { timeout: 5000 }).catch(async () => assert.strictEqual(await triggerLabel(), `${name} ▾`, 'trigger label'));
   const shot = (name) => (SHOTS ? page.screenshot({ path: `${SHOTS}/${name}.png` }) : null);
   const step = (name) => console.log(`✓ ${name}`);
+  /** A long-press (the button held 750 ms > delayLongPress) on a commentary paragraph. */
+  const longPress = async (loc) => {
+    await loc.scrollIntoViewIfNeeded();
+    const b = await loc.boundingBox();
+    await page.mouse.move(b.x + b.width / 2, b.y + Math.min(b.height / 2, 24));
+    await page.mouse.down();
+    await page.waitForTimeout(750);
+    await page.mouse.up();
+  };
+  /** "פתח בספר" of one paragraph: no header button any more; a long-press on the paragraph, then the toolbar's action. */
+  const openInBook = async (loc) => {
+    await longPress(loc);
+    await rawTid('copy-open-in-book').waitFor({ timeout: 5000 });
+    await rawTid('copy-open-in-book').click();
+  };
+  /** Accessible name of a card's header (it still names a direct commentary's block, which the row no longer shows). */
+  const headerA11y = (loc) => loc.locator('[data-testid="commentary-group-header"]').getAttribute('aria-label');
   try {
     await page.goto(BASE + '/', { timeout: 180000 });
     await page.evaluate(() => localStorage.clear());
@@ -145,11 +162,45 @@ try {
     assert.strictEqual(await entries.count(), 3);
     // Direct marks are drawn inside a block (רש"י's 2); תוספות' exact dibbur is the whole card (no block to mark it in).
     assert.strictEqual(await tid('commentary-entry-direct').count(), 2);
-    assert.strictEqual(await tid('commentary-open-block').count(), 1, 'רש"י opens its שורה block');
-    assert.strictEqual(await tid('commentary-open-group').count(), 1, 'תוספות opens at its exact dibbur');
     assert.strictEqual(await tid('commentary-scope').count(), 0, 'no coarse block shown on this paragraph');
-    // The block bar names the unit with the commentary's own heading ("דף ב."), not the normalized key.
-    assert.ok((await tid('commentary-block').first().innerText()).includes('דף ב. · שורה א'), await tid('commentary-block').first().innerText());
+    // Text-first cards: the header row is chevron + name + ⭐ only. No "פתח בספר ↗" pill, no comment-count badge, and a
+    // direct commentary does not repeat the segment being read ("דף ב. · שורה א"): only its accessible name says it.
+    for (const id of ['commentary-open-block', 'commentary-open-group', 'parallel-open', 'quoting-open', 'reference-open', 'commentary-block']) assert.strictEqual(await tid(id).count(), 0, `${id} is gone`);
+    assert.ok(!(await tid('commentary-list').innerText()).includes('פתח בספר'), 'no פתח בספר button on a card');
+    const headerRows = page.locator('[data-testid="commentary-card-header"]');
+    assert.strictEqual(await headerRows.count(), 2);
+    for (let i = 0; i < 2; i++) {
+      const row = headerRows.nth(i);
+      const text = (await row.innerText()).replace(/\s+/g, ' ').trim();
+      const name = (await row.locator('[data-testid="commentary-group-name"]').innerText()).trim();
+      assert.strictEqual(text, `${name} ☆`, `header row = name + ☆ only (no count, no location, no button): "${text}"`);
+      assert.ok(!/[0-9]/.test(text), 'no count badge');
+      assert.strictEqual(await row.locator('[data-testid="commentary-chevron"]').count(), 1, 'a chevron');
+      assert.strictEqual(await row.locator('[data-testid="commentary-pin"]').count(), 1, 'a ⭐');
+      // RTL: chevron + name at the right (start), ⭐ at the left (end), on one line.
+      const rb = await row.boundingBox();
+      const cb = await row.locator('[data-testid="commentary-chevron"]').boundingBox();
+      const nb = await row.locator('[data-testid="commentary-group-name"]').boundingBox();
+      const pb = await row.locator('[data-testid="commentary-pin"]').boundingBox();
+      assert.ok(cb.x > nb.x && nb.x > pb.x && pb.x - rb.x < 40 && rb.x + rb.width - (cb.x + cb.width) < 24, `chevron | name ... ⭐ (${JSON.stringify({ rb, cb, nb, pb })})`);
+      assert.ok(Math.abs(pb.y + pb.height / 2 - (nb.y + nb.height / 2)) <= 4, '⭐ on the name\'s line');
+      assert.ok(rb.height >= 38, `comfortable header height (${rb.height})`);
+      const bg = await row.evaluate((e) => getComputedStyle(e).backgroundColor);
+      assert.ok(bg === 'rgba(0, 0, 0, 0)' || bg === 'transparent', `no shaded header bar (${bg})`);
+      const boxed = await row.evaluate((e) => [...e.querySelectorAll('*')].filter((x) => parseFloat(getComputedStyle(x).borderTopWidth) > 0 || (x.getAttribute('role') === 'button' && x.dataset.testid !== 'commentary-pin' && x.dataset.testid !== 'commentary-group-header')).length);
+      assert.strictEqual(boxed, 0, 'no boxed badge / button in the header');
+    }
+    // The block is still named for screen readers (the card's accessible name).
+    assert.ok((await headerA11y(tid('commentary-group').first())).includes('דף ב. · שורה א'), await headerA11y(tid('commentary-group').first()));
+    // Folded = the chevron turned a quarter (pointing along the RTL reading direction); open = ∨.
+    const chevronTurn = (i) => headerRows.nth(i).locator('[data-testid="commentary-chevron"]').evaluate((e) => getComputedStyle(e).transform);
+    const openTurn = await chevronTurn(0);
+    await tid('commentary-group-header').first().click();
+    await page.waitForFunction(() => document.querySelector('[data-testid="commentary-group-header"]')?.getAttribute('aria-expanded') === 'false');
+    const foldedTurn = await chevronTurn(0);
+    assert.ok(openTurn === 'none' && foldedTurn !== 'none', `chevron: ∨ open (${openTurn}), rotated folded (${foldedTurn})`);
+    await tid('commentary-group-header').first().click();
+    await page.waitForFunction(() => document.querySelector('[data-testid="commentary-group-header"]')?.getAttribute('aria-expanded') === 'true');
     // The "שורה א" sub-heading is the block's label, not a standalone row in the drawer body.
     assert.ok(!(await tid('commentary-group').first().innerText()).replace('שורה א', '').includes('שורה'), 'no שורה heading rows');
     // Two commentators: no filter row / sliders toggle (from 4 commentators); no chip strip, no סנכרון toggle: the
@@ -205,9 +256,11 @@ try {
     // בחוץ" + "חייב"), paragraph 5 (line 7) only שורה ה ("שניהם פטורין"), paragraph 7 (line 9) only שורה ז.
     const rashiOnly = async (line, header, ...needles) => {
       await tid(`para-${line}`).click();
-      await page.waitForFunction((h) => document.querySelector('[data-testid="commentary-block"]')?.innerText.includes(h), header).catch(async (e) => {
-        throw new Error(`line ${line}: no "${header}" block; drawer shows ${JSON.stringify(await tid('commentary-block').allInnerTexts())} / ${e.message}`);
+      // (The block is not repeated on the card - it IS this paragraph -: it is the header's accessible name.)
+      await page.waitForFunction((h) => document.querySelector('[data-testid="commentary-group-header"]')?.getAttribute('aria-label')?.includes(h), header).catch(async (e) => {
+        throw new Error(`line ${line}: no "${header}" block; drawer shows ${JSON.stringify(await tid('commentary-group-header').evaluateAll((els) => els.map((x) => x.getAttribute('aria-label'))))} / ${e.message}`);
       });
+      assert.strictEqual(await tid('commentary-block').count(), 0, 'no repeated location on a direct card');
       const g = tid('commentary-group').first();
       const text = await g.innerText();
       assert.ok(text.includes('רש"י'), 'Rashi is the first card');
@@ -299,15 +352,15 @@ try {
     await pickOnly('רש"י');
     await tid('commentary-focus-row').waitFor();
     assert.strictEqual(await tid('commentary-focus-row').getAttribute('aria-label'), 'רש"י');
-    // Focus mode: no card header / name repeated under the title bar; favorite + open-in-book stay.
+    // Focus mode: no card header / name repeated under the title bar; the favorite stays, no button, no repeated location.
     assert.strictEqual(await tid('commentary-group-header').count(), 0, 'no accordion header in focus mode');
     assert.strictEqual(await tid('commentary-group-name').count(), 0, 'commentator name not repeated');
     assert.strictEqual(await tid('commentary-pin').count(), 1, 'favorite toggle in the slim row');
-    assert.strictEqual(await tid('commentary-open-block').count(), 1, 'פתח בספר in the slim row');
+    assert.strictEqual(await tid('commentary-open-block').count(), 0, 'no פתח בספר button in the slim row');
+    assert.strictEqual(await tid('commentary-block').count(), 0, 'the segment being read is not repeated');
+    assert.strictEqual((await tid('commentary-focus-row').innerText()).trim(), '☆', 'the slim row holds just the ⭐');
     const focusH = (await tid('commentary-focus-row').boundingBox()).height;
     assert.ok(focusH <= 30, `slim utility row (${focusH}px)`);
-    assert.ok(/דף ב.? · שורה/.test(await tid('commentary-block').innerText()), 'concise location label');
-    assert.ok(!(await tid('commentary-block').innerText()).includes('רש"י'), 'book name not repeated in the label');
     // Compact chrome: one title row; the trigger names the active commentator (nothing else to collapse).
     const titleH = (await tid('commentary-title').evaluate((e) => e.parentElement.getBoundingClientRect().height));
     assert.ok(titleH <= 40, `single-line title bar (${titleH}px)`);
@@ -337,8 +390,8 @@ try {
     const lp_toolbar = rawTid('para-toolbar');
     const paraEntries = page.locator('[data-testid^="commentary-entry"]');
     assert.strictEqual(await page.locator('[data-testid="commentary-open"]').count(), 0, 'no repeated per-paragraph ↗ buttons');
-    assert.ok(!(await tid('commentary-list').innerText()).includes('↗') || (await tid('commentary-list').innerText()).split('↗').length - 1 <= 1, 'only the card-level פתח בספר ↗ remains');
-    assert.strictEqual(await tid('commentary-open-block').count(), 1, 'the card-level "פתח בספר ↗" stays');
+    assert.ok(!(await tid('commentary-list').innerText()).includes('↗'), 'no ↗ button at all: פתח בספר is a long-press action');
+    assert.strictEqual(await tid('commentary-open-block').count(), 0, 'no card-level "פתח בספר ↗"');
     await paraEntries.first().click(); // a normal tap never opens the toolbar
     await page.waitForTimeout(400);
     assert.strictEqual(await lp_toolbar.count(), 0, 'a tap does not open the toolbar');
@@ -404,7 +457,8 @@ try {
     assert.strictEqual(otherLabel, 'הכל ▾', 'no active commentator carried over');
     await shot('4b-other-book');
     step('another book: a commentator filter that does not exist there is dropped (base text shown, no empty state)');
-    await tid('commentary-open-block').first().click();
+    // (No header button: a long-press on the base paragraph -> "פתח בספר" opens that exact paragraph.)
+    await openInBook(page.locator('[data-testid^="commentary-entry"]').first());
     await page.waitForFunction(() => /^שבת/.test(document.querySelector('[data-testid^="tab-"][aria-selected="true"]')?.innerText || ''));
     // Rows whose highlight glow (an absolutely positioned, coloured layer) is visible; the
     // existing שבת tab shows its breadcrumb before the jump lands, so poll.
@@ -420,7 +474,7 @@ try {
     // The Rashi paragraph is under שורה N: its base block is that one Gemara paragraph (not the whole amud).
     assert.strictEqual(lit, 1, `the linked Gemara paragraph is highlighted (${lit} rows)`);
     await shot('5-block-open');
-    step(`"פתח בספר" opens the base unit and highlights the block (${lit} rows)`);
+    step(`long-press "פתח בספר" opens the base paragraph and highlights it (${lit} rows)`);
 
     // --- many commentators: priority, accordion, pills, filter, favorites (בראשית א) ----------
     const openBereshit = async () => {
@@ -734,7 +788,7 @@ try {
       block: [...document.querySelectorAll('[data-testid="commentary-block"]')].map((e) => getComputedStyle(e).textAlign),
     }));
     assert.strictEqual(commentaryAligns.filter, 'right', 'commentator filter input right-aligned');
-    assert.ok(commentaryAligns.block.length && commentaryAligns.block.every((a) => a === 'right'), `block breadcrumbs right-aligned (${commentaryAligns.block})`);
+    assert.deepStrictEqual(commentaryAligns.block, [], 'direct cards repeat no block breadcrumb (the verse being read)');
     await filterTo('אב"ע', ['אבן עזרא']);
     // A narrow filter opens what it found.
     await card('אבן עזרא').locator('[data-testid="commentary-entry"]').first().waitFor();
@@ -969,7 +1023,7 @@ try {
     await shot('11-parallel-section');
     step('parallel works: מקבילים section after רש"י / תוספות; a tagged row under the "לא מפרשים" divider in the dropdown (compact 36px title bar)');
 
-    // Opening the parallel card shows the opening of משנה שבת פרק א with a prominent "פתח בספר ↗".
+    // Opening the parallel card shows the opening of משנה שבת פרק א; a long-press on a paragraph opens it in the book.
     await tid('parallel-group-header').click();
     assert.strictEqual(await tid('parallel-group-header').getAttribute('aria-expanded'), 'true');
     await page.waitForFunction(() => document.querySelectorAll('[data-testid="parallel-entry"]').length > 0);
@@ -979,14 +1033,14 @@ try {
     const entryTexts = await tid('parallel-entry').allInnerTexts();
     assert.ok(entryTexts.length >= 3, 'several paragraphs');
     for (const t of entryTexts) assert.ok(!/משנה שבת|פרק א/.test(plain(t).split('\n').slice(0, 1).join('')), `no repeated title above a paragraph: ${t.slice(0, 40)}`);
-    const openBg = await tid('parallel-open').evaluate((e) => getComputedStyle(e).backgroundColor);
-    assert.ok(openBg !== 'rgba(0, 0, 0, 0)' && openBg !== 'transparent', 'prominent filled action');
+    assert.strictEqual(await tid('parallel-open').count(), 0, 'no header button on a parallel card either');
+    assert.ok((await tid('parallel-block').innerText()).includes("שבת פרק א'"), 'a parallel keeps its unit (another place)');
     await shot('12-parallel-open');
     assert.strictEqual(await tid('commentary-group').count(), 2, 'opening a parallel never filters the commentators');
-    await tid('parallel-open').click();
+    await openInBook(tid('parallel-entry').first());
     await page.waitForFunction(() => document.querySelector('[data-testid^="tab-"][aria-selected="true"]')?.innerText.includes('משנה שבת'), null, { timeout: 15000 });
     await tid('para-6').waitFor({ timeout: 15000 });
-    step('parallel card -> overview of משנה שבת פרק א; "פתח בספר ↗" opens the Mishnah at the perek');
+    step('parallel card -> overview of משנה שבת פרק א; long-press "פתח בספר" opens the Mishnah at that paragraph');
 
     // From the Mishnah (no commentaries at all in the sample) the drawer shows the Bavli's perek.
     await page.waitForTimeout(400);
@@ -999,7 +1053,7 @@ try {
     assert.ok(plain(await tid('parallel-entry').first().innerText()).includes('יציאות השבת'), `the Bavli perek opens on its Mishnah: ${await tid('parallel-entry').first().innerText()}`);
     for (const t of await tid('parallel-entry').allInnerTexts()) assert.ok(!/דף ב\./.test(t), `no repeated daf title above a paragraph: ${t.slice(0, 40)}`);
     await shot('13-mishna-to-bavli');
-    await tid('parallel-open').click();
+    await openInBook(tid('parallel-entry').first());
     await page.waitForFunction(() => /^\s*שבת/.test(document.querySelector('[data-testid^="tab-"][aria-selected="true"]')?.innerText || ''), null, { timeout: 15000 });
     await tid('para-3').waitFor({ timeout: 15000 });
     step('reverse direction: משנה שבת פרק א -> בבלי שבת פרק א (perek cut at "הדרן עלך"), opened in the reader');
@@ -1026,7 +1080,7 @@ try {
     assert.strictEqual(await tid('reference-group-header').getAttribute('aria-expanded'), 'false', 'a cross-reference starts folded');
     assert.strictEqual(await tid('reference-entry').count(), 0);
     assert.strictEqual(await refCard.locator('[data-testid="commentary-pin"]').count(), 0, 'no ⭐ on a cross-reference');
-    assert.strictEqual(await refCard.locator('[data-testid="reference-open"]').count(), 1);
+    assert.strictEqual(await refCard.locator('[data-testid="reference-open"]').count(), 0, 'no header button on a cross-reference');
     const refPicker = await pickerTexts();
     assert.strictEqual(refPicker.length, 9, 'הכל + the 7 commentators + the cross-reference');
     assert.strictEqual(refPicker[8], 'תענית · תלמוד', 'a cross-reference is a row AFTER the commentators, tagged with its category');
@@ -1044,8 +1098,8 @@ try {
     await shot('14-reference-section');
     step('cross-references: בראשית א:יד = 7 commentators, then "תלמוד (1)" with a folded תענית card (no ⭐, no dropdown row; title קישורים (1))');
 
-    // "פתח בספר ↗" opens תענית at the linked line; from there the verses are one בראשית card under תנ"ך, open.
-    await refCard.locator('[data-testid="reference-open"]').click();
+    // Long-press "פתח בספר" opens תענית at the linked line; from there the verses are one בראשית card under תנ"ך, open.
+    await openInBook(refCard.locator('[data-testid="reference-entry"]').first());
     await page.waitForFunction(() => /^\s*תענית/.test(document.querySelector('[data-testid^="tab-"][aria-selected="true"]')?.innerText || ''), null, { timeout: 15000 });
     await tid('para-791').last().waitFor({ timeout: 15000 });
     await page.waitForTimeout(400);
@@ -1091,6 +1145,10 @@ try {
     assert.ok(ruleBg !== 'rgba(0, 0, 0, 0)' && ruleBg !== 'transparent', `themed rule colour (${ruleBg})`);
     assert.deepStrictEqual((await tid('quoting-badge').allInnerTexts()).map((t) => t.trim()), ['פרשנות מצטטת']);
     assert.strictEqual((await tid('quoting-location').innerText()).trim(), 'פרק לז · פסוק ב');
+    // The direct cards do not repeat לט:ז (the verse being read); the quoting card names WHERE it really is (above).
+    assert.strictEqual(await tid('commentary-block').count(), 0, 'no repeated location on the direct cards');
+    for (const t of await page.locator('[data-testid="commentary-card-header"]').allInnerTexts()) assert.ok(!/פרק|פסוק|[0-9]/.test(t), `direct header without location / count: "${t}"`);
+    assert.strictEqual(await tid('quoting-open').count(), 0, 'no header button on a quoting card');
     assert.strictEqual(await tid('commentary-tier').count(), 1, 'only אונקלוס (תרגומים) carries a role badge among the direct cards');
     // Order: direct cards -> the פרשנות מצטטת header -> the quoting card.
     const order = await page.evaluate(() => [...document.querySelectorAll('[data-testid="commentary-group"], [data-testid="quoting-section"], [data-testid="quoting-group"], [data-testid="parallel-section"]')].map((e) => e.getAttribute('data-testid')));
@@ -1183,7 +1241,12 @@ try {
       assert.strictEqual(source.title, 'בראשית');
       assert.strictEqual(await page.locator('[data-testid="reader-return"]').count(), 0, 'no return step before פתח בספר');
       const rashi = page.locator('[data-testid="commentary-group"]', { has: page.locator(`[data-testid="commentary-group-name"]:text-is('רש"י')`) });
-      await rashi.locator('[data-testid="commentary-open-block"], [data-testid="commentary-open-group"]').first().click();
+      // A long-press on רש"י's paragraph -> "פתח בספר" (the toolbar's first action) opens exactly that paragraph.
+      await longPress(rashi.locator('[data-testid^="commentary-entry"]').first());
+      await rawTid('para-toolbar').waitFor();
+      assert.strictEqual(await page.locator('[data-testid^="tab-"]').count() >= 1, true);
+      assert.ok(/^\s*בראשית/.test(await page.locator('[data-testid^="tab-"][aria-selected="true"]').innerText()), 'a long-press alone never navigates');
+      await rawTid('copy-open-in-book').click();
       await page.waitForFunction(() => /^\s*רש"י על בראשית/.test(document.querySelector('[data-testid^="tab-"][aria-selected="true"]')?.innerText || ''), null, { timeout: 15000 });
       await tid('reader-return').waitFor({ timeout: 5000 });
       assert.ok((await tid('reader-return').innerText()).includes('בראשית'), await tid('reader-return').innerText());
@@ -1198,7 +1261,43 @@ try {
       assert.ok(box && box.y + box.height > list.y && box.y < list.y + list.height, 'back on בראשית לט:ז, on screen');
       await page.waitForFunction(() => !document.querySelector('[data-testid="reader-return"]'), null, { timeout: 5000 });
       assert.ok(/\/reader/.test(new URL(page.url()).pathname), 'still in the Reader (Back did not leave it)');
-      step('"פתח בספר" (רש"י) -> another tab + "↩ בראשית"; Back returns to the בראשית tab at לט:ז, then the return stack is empty');
+      step('long-press "פתח בספר" (רש"י) -> another tab + "↩ בראשית"; Back returns to the בראשית tab at לט:ז, then the return stack is empty');
+    }
+
+    // --- Several notes of ONE commentator on the segment (רש"י on שבת ב. paragraph 3 = שורה ג: "העני עומד בחוץ" + "חייב"):
+    // the long-press "פתח בספר" opens the note that was pressed, not the first one --------------------------------------
+    {
+      await page.evaluate(() => localStorage.removeItem('kodeshread.commentary'));
+      await page.goto(BASE + '/', { timeout: 180000 });
+      await tid('quick-jump-input').last().waitFor({ timeout: 180000 });
+      await tid('quick-jump-input').last().fill('שבת ב.');
+      await tid('quick-jump-result').first().click();
+      await tid('para-5').waitFor({ timeout: 20000 });
+      await page.waitForTimeout(400);
+      await tid('para-5').click();
+      const rashi = page.locator('[data-testid="commentary-group"]', { has: page.locator(`[data-testid="commentary-group-name"]:text-is('רש"י')`) });
+      await rashi.waitFor({ timeout: 10000 });
+      const notes = rashi.locator('[data-testid^="commentary-entry"]');
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="commentary-group"]')[0]?.querySelectorAll('[data-testid^="commentary-entry"]').length === 2, null, { timeout: 10000 });
+      const plainText = (t) => t.replace(/[\u0591-\u05C7]/g, '').replace(/\s+/g, ' ').trim();
+      const second = plainText(await notes.nth(1).innerText());
+      assert.ok(second.includes('חייב') && !second.includes('העני עומד בחוץ'), second);
+      assert.ok(!/[0-9]/.test(await rashi.locator('[data-testid="commentary-card-header"]').innerText()), 'two notes, still no count badge');
+      // A tap on the note neither opens the toolbar nor navigates.
+      await notes.nth(1).click();
+      await page.waitForTimeout(400);
+      assert.strictEqual(await rawTid('para-toolbar').count(), 0, 'a tap does not open the toolbar');
+      await openInBook(notes.nth(1));
+      await page.waitForFunction(() => /רש"י על שבת/.test(document.querySelector('[data-testid^="tab-"][aria-selected="true"]')?.innerText || ''), null, { timeout: 15000 });
+      const target = await page.evaluate(() => {
+        const st = JSON.parse(localStorage.getItem('kodeshread.tabs')).state;
+        return st.tabs.find((x) => x.tabId === st.activeTabId).currentLineIndex;
+      });
+      await tid(`para-${target}`).waitFor({ timeout: 15000 });
+      const landed = plainText(await tid(`para-${target}`).innerText());
+      assert.ok(landed.includes('חייב') && !landed.includes('העני עומד בחוץ'), `opened the pressed note (line ${target}: ${landed.slice(0, 60)})`);
+      await tid('reader-return').waitFor({ timeout: 5000 });
+      step(`one commentator, two notes: long-press the 2nd -> "פתח בספר" opens exactly it (line ${target}); "↩" offered`);
     }
 
     // The Tur (real Otzaria excerpt): the drawer of a one-paragraph siman names the siman ("סימן א"), never the part
