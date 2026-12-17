@@ -8,7 +8,7 @@
  *       refLinkCount, uncompressedDbBytes } to --stats.
  *
  *   node scripts/cloud-release.js manifest --stats=stats.json --parts-dir=dist \
- *       --source-repo=Sivan22/otzaria-library --scope=all --out=dist/library-manifest.json
+ *       --source-repo="Otzaria/otzaria-library + Otzaria/SefariaExport" --scope=all --out=dist/library-manifest.json
  *       Hashes every core_library.db.zip.part-NN (and, streaming over them in order, the whole zip)
  *       and writes library-manifest.json:
  *       { sourceRepo, scope, releaseTag, version, builtAt, bookCount, paragraphCount, uncompressedDbBytes,

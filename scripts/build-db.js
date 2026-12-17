@@ -34,6 +34,11 @@
  *                       unchanged), a relative path the main tree already holds is skipped. The scope filter applies
  *                       to it too. Missing folder = nothing added. `none` = main books only. Logged as `extra books:`,
  *                       counted in meta `extra_books`.
+ *   --excluded-folders=<file|none>  folders that must never enter the library (default config/excluded_folders.txt,
+ *                       shared/excludedFolders.js): a folder with one of these names is never walked, at any depth, in the
+ *                       books tree, the extra-books overlay and the links folder (case-insensitive). Logged as
+ *                       `excluded folders:` (per name: folders + .txt files left out), stored in meta `excluded_folders` /
+ *                       `excluded_books`. The cloud fetch never downloads them in the first place; this is the safety net.
  *   --lean              strip the ingestion-only tables (book_units, import_queue) before VACUUM, as
  *                       --release does, but without writing the .gz (the cloud build zips and splits
  *                       the DB itself: scripts/cloud-release.js).
@@ -54,6 +59,7 @@ const { pipeline } = require('stream/promises');
 const indexer = require('../shared/indexer');
 const { aliasKey } = require('../shared/hebrew');
 const libraryScope = require('../shared/libraryScope');
+const excludedFolders = require('../shared/excludedFolders');
 
 const { SCHEMA_VERSION } = indexer;
 const ROOT = path.resolve(__dirname, '..');
@@ -64,7 +70,7 @@ const MANIFEST_FORMAT = 1;
 // CLI
 // ---------------------------------------------------------------------------
 function parseArgs(argv) {
-  const args = { source: 'sample', out: path.join(ROOT, 'assets/db/library.db'), links: undefined, ifMissing: false, release: null, releaseUrl: null, scope: null, lean: false, extraBooks: 'auto' };
+  const args = { source: 'sample', out: path.join(ROOT, 'assets/db/library.db'), links: undefined, ifMissing: false, release: null, releaseUrl: null, scope: null, lean: false, extraBooks: 'auto', excludedFolders: path.join(ROOT, excludedFolders.DEFAULT_FILE) };
   for (const a of argv) {
     const m = /^--([^=]+)(?:=(.*))?$/.exec(a);
     if (!m) continue;
@@ -78,6 +84,7 @@ function parseArgs(argv) {
     else if (k === 'scope') args.scope = libraryScope.assertScope(v);
     else if (k === 'lean') args.lean = true;
     else if (k === 'extra-books') args.extraBooks = v === 'auto' || v === 'none' || v === undefined ? v || 'auto' : path.resolve(v);
+    else if (k === 'excluded-folders') args.excludedFolders = v === 'none' ? null : path.resolve(v);
     else if (k === 'help') args.help = true;
     else throw new Error(`Unknown option --${k}`);
   }
@@ -137,6 +144,31 @@ function findExtraRoots(args, booksDir) {
     return [fs.existsSync(inner) ? inner : args.extraBooks];
   }
   return libraryScope.findExtraBooksRoots(fs, path, args.sourceDir, booksDir);
+}
+
+/** Counts the .txt files under every folder the exclusion list kept out of the walk and logs one line per configured name. */
+function reportExcluded(excluded, dirs) {
+  const per = new Map(excluded.names.map((n) => [n, { folders: 0, books: 0 }]));
+  const countTxt = (dir) => {
+    let n = 0;
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (e.isDirectory()) n += countTxt(path.join(dir, e.name));
+      else if (e.isFile() && /\.txt$/i.test(e.name)) n++;
+    }
+    return n;
+  };
+  let books = 0;
+  for (const d of dirs) {
+    const r = per.get(d.name);
+    r.folders++;
+    const n = countTxt(d.handle);
+    r.books += n;
+    books += n;
+  }
+  if (excluded.size) {
+    console.log(`[build-db] excluded folders: ${[...per].map(([n, r]) => `${n} ${r.folders} folder(s) / ${r.books} book(s)`).join(' · ')} left out`);
+  }
+  return { books, per };
 }
 
 function reportExtraBooks(args, roots, extra) {
@@ -319,7 +351,9 @@ async function main() {
 
   // Cloud builds: walk only the books folder, minus the folders the scope leaves out. Extra-books folders are
   // never walked as categories of the main tree (scopedFs): they are merged in below as an overlay.
-  const fsa = libraryScope.scopedFs(nodeFs, args.scope || null);
+  const excluded = excludedFolders.excludedMatcher(args.excludedFolders ? excludedFolders.loadExcluded(fs, args.excludedFolders) : []);
+  console.log(`[build-db] excluded folders: ${excluded.size ? excluded.names.join(', ') : 'none'}${args.excludedFolders ? ` (${path.relative(ROOT, args.excludedFolders) || args.excludedFolders})` : ''}`);
+  const fsa = libraryScope.scopedFs(nodeFs, args.scope || null, { excluded });
   let booksDir = args.sourceDir;
   if (args.scope) {
     booksDir = libraryScope.findBooksRoot(fs, path, args.sourceDir);
@@ -331,6 +365,8 @@ async function main() {
   const extraTrees = [];
   for (const r of extraRoots) extraTrees.push(await indexer.scanBooks(fsa, r));
   const tree = libraryScope.mergeExtraTrees(mainTree, extraTrees);
+  const excludedReport = reportExcluded(excluded, fsa.stats.forbiddenDirs);
+  hash.update(`excluded:${excluded.names.join('|')}|`);
   hash.update(`extra:${extraRoots.length ? tree.extra.books : 'none'}|`);
   reportExtraBooks(args, extraRoots, tree.extra);
   const bookStats = await indexer.indexBooks(db, fsa, {
@@ -348,7 +384,9 @@ async function main() {
     args.links = findLinksDir(args.sourceDir, booksDir);
     console.log(`[build-db] links: ${args.links ? 'using ' + (path.relative(args.sourceDir, args.links) || args.links) : 'no links/ folder found (line-exact links skipped)'}`);
   }
-  const linkFiles = args.links && fs.existsSync(args.links) ? await indexer.scanLinkFiles(nodeFs, args.links) : [];
+  const linkFs = libraryScope.scopedFs(nodeFs, null, { excluded });
+  const linkFiles = args.links && fs.existsSync(args.links) ? await indexer.scanLinkFiles(linkFs, args.links) : [];
+  if (linkFs.stats.forbidden.size) console.log(`[build-db] excluded folders: ${linkFs.stats.forbidden.size} folder name(s) left out of the links folder`);
   const linkStats = await indexer.indexLinks(db, nodeFs, linkFiles, {
     onFileRead: (f, text) => hash.update(f.rel.join('/')).update(text),
     onError: (f, e) => console.warn(`[build-db] WARNING: could not parse ${f.rel.join('/')}: ${e.message}`),
@@ -378,6 +416,8 @@ async function main() {
     links: counts.links,
     toc_nodes: counts.tocNodes,
     extra_books: tree.extra.books,
+    excluded_folders: excluded.names.join('\n'),
+    excluded_books: excludedReport.books,
   });
   // book_units / import_queue only serve ingestion: the downloadable release ships without them.
   if (args.release || args.lean) raw.exec('DELETE FROM book_units; DELETE FROM import_queue;');

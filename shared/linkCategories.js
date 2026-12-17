@@ -51,6 +51,9 @@ const LINK_TYPE_FAMILIES = Object.freeze({
   commentary: 'commentary',
   super_commentary: 'commentary',
   footnotes: 'commentary',
+  // Otzaria/otzaria-library's own link files (KSK, Dicta, Torat Emet ...): a book line -> the line of its source text
+  // (השלמה על עבודה זרה -> עבודה זרה, a commentary -> its base). ~90% of those rows.
+  source: 'commentary',
   parshanut: 'commentary',
   targum: 'targum',
   'quoting commentary': 'quoting',

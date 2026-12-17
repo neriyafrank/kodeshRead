@@ -62,15 +62,24 @@ function isExcludedDir(scope, name) {
  * `stats.excluded` counts the dropped folders (for the build log). Extra-books folders are always left out of
  * the walk (they are walked separately as an overlay: findExtraBooksRoots). `scope` null = no scope filter.
  */
-function scopedFs(fsa, scope) {
+function scopedFs(fsa, scope, opts) {
   if (scope != null) assertScope(scope);
-  const stats = { excluded: 0, excludedNames: new Set() };
+  // opts.excluded: shared/excludedFolders.js excludedMatcher (config/excluded_folders.txt): a folder of that name is
+  // never listed, at any depth, whatever the scope; counted per configured name in stats.forbidden.
+  const forbidden = opts && opts.excluded && opts.excluded.size ? opts.excluded : null;
+  const stats = { excluded: 0, excludedNames: new Set(), forbidden: new Map(), forbiddenDirs: [] };
   return {
     stats,
     list: async (dir) => {
       const out = [];
       for (const e of await fsa.list(dir)) {
-        if (e.isDir && (isExtraBooksDir(e.name) || (scope != null && isExcludedDir(scope, e.name)))) {
+        const hit = e.isDir && forbidden ? forbidden.name(e.name) : null;
+        if (hit) {
+          stats.excluded++;
+          stats.excludedNames.add(e.name);
+          stats.forbidden.set(hit, (stats.forbidden.get(hit) || 0) + 1);
+          stats.forbiddenDirs.push({ name: hit, handle: e.handle });
+        } else if (e.isDir && (isExtraBooksDir(e.name) || (scope != null && isExcludedDir(scope, e.name)))) {
           stats.excluded++;
           stats.excludedNames.add(e.name);
         } else out.push(e);

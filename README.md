@@ -171,9 +171,13 @@ Layout: `raw_library/<source>/<Category>/<SubCategory>/<Book>.txt`. Headings use
 * `raw_library/aliases.json`: extra shorthand per book, e.g. `{ "שולחן ערוך אורח חיים": ["שו\"ע או\"ח"] }`
 * `<folder>/order.json`: explicit display order of that folder's entries (well-known
   Tanach/Shas/Shulchan Aruch orders are built in)
+* **Excluded folders** (`config/excluded_folders.txt`, `--excluded-folders=<file|none>`): one folder name per line; a folder
+  with one of those names, at any depth of the path, case-insensitive, is never walked, indexed or linked
+  (`shared/excludedFolders.js`, `scopedFs`). Logged per name (`excluded folders:` … `N folder(s) / M book(s)`), kept in meta
+  `excluded_folders` / `excluded_books`. Edit the file to add or remove a folder: no code change.
 * **Extra books** (`--extra-books=auto|none|<dir>`, default `auto`): Otzaria's `extraBooks/אוצריא/<category>/...`
-  (next to `אוצריא/` in Sivan22/otzaria-library: Peninei Halacha, Steinsaltz, Mishnat Eretz Israel, Rav Kook, ...;
-  not in Otzaria's `files_manifest.json`) is walked as an OVERLAY of the books folder: its books land in the SAME
+  (Sivan22/otzaria-library: Peninei Halacha, Steinsaltz, Mishnat Eretz Israel, Rav Kook, ...; fetched by the cloud
+  build only when `include_extrabooks` is ticked) is walked as an OVERLAY of the books folder: its books land in the SAME
   categories (no `extraBooks` level), appended after the main books (main book / category ids unchanged); a relative
   path the main tree already holds is skipped (the main copy wins, logged); the scope filter applies to it too; its
   line-exact links are in the main `links/` folder. Logged as `extra books:`, counted in meta `extra_books`
@@ -184,7 +188,7 @@ Layout: `raw_library/<source>/<Category>/<SubCategory>/<Book>.txt`. Headings use
   come from link files: Otzaria's `links/<Book>_links.json` (`line_index_1`, `heRef_2`, `path_2`,
   `line_index_2`, `Conection Type`), or CSV/JSON with `source_book,source_line,target_book,target_line,link_type`.
   `--links=auto` (the default of `--scope` builds, i.e. the cloud library) uses the `links/` folder next to
-  `אוצריא/` (Sivan22/otzaria-library); `--source=sample` uses `raw_links/sample/`; `--links=<dir>` / `--links=none`
+  `אוצריא/` (written by `scripts/ci/fetch-library-sources.sh`); `--source=sample` uses `raw_links/sample/`; `--links=<dir>` / `--links=none`
   override. `indexer.indexLinks` keeps every connection type Otzaria uses (`shared/linkCategories.js`
   `KEPT_LINK_TYPES`, case-insensitive): the commentary family (`commentary`, `super_commentary`, `footnotes`,
   `parshanut`), `targum`, `quoting commentary`, the cross-references (`mesorat hashas`, `ein mishpat / ner mitsvah`,
@@ -559,18 +563,28 @@ Nothing is bundled in the APK. On the device there are two SQLite databases in t
 
 ## About screen & library license
 
-`src/app/about.tsx` (`אודות`; footer of the Home screen and bottom of the library manager) shows the app version and the
-library attribution: source repository, CC BY-NC-SA 4.0, changes made, non-commercial / share-alike terms and disclaimers.
-The URLs live in `shared/about.js`; the self-test keeps its repository equal to the workflow's default `source_repo`.
-Publishing a release built from another repository requires updating this screen first.
+`src/app/about.tsx` (`אודות`, from the library manager) shows the app version, that the app is free forever and non-profit
+(no ads, no promotion of profit-making ventures, no donation links), the credit for the books (Otzaria's library, with the
+Otzaria team's approval, link to https://www.otzaria.org; some Otzaria collections are left out at their owners' request; texts
+from other sources keep their own terms), privacy and a short disclaimer. `shared/about.js` holds the URLs and the source
+repositories; the self-test keeps them equal to the workflow's `SOURCE_REPOS`.
 
 ## Cloud library (GitHub Actions, multi-part release)
 
 No PC needed: the **Build cloud library** workflow (`.github/workflows/build-library.yml`, *Run workflow*) indexes
 the Otzaria library on a GitHub runner, splits it into **two disjoint databases** and publishes both to the release `library-latest`
-(`library-manifest.json` describes each package with its own multipart zip and SHA-256s). Input: `source_repo`
-(`Sivan22/otzaria-library` only: `Otzaria/otzaria-library` was removed because of its Personal Use License 1.0) and
-`include_extra_books` (default on: the repository's `extraBooks/` folder is fetched and merged, see "Extra books" above). The on-demand `books.pack` + `books-index.json` are built from the same database (see "On-demand books").
+(`library-manifest.json` describes each package with its own multipart zip and SHA-256s). Sources (fixed, with the Otzaria
+team's approval): **Otzaria/otzaria-library** (the per-source folders Otzaria ships, in the order of its own packaging,
+`BOOK_ROOTS` of `manual_links_packaging.py`: a later folder replaces an earlier one's file at the same path) and
+**Otzaria/SefariaExport** (the Sefaria books: Tanakh, Mishnah, Talmud, Rambam, Shulchan Aruch and their commentaries, converted
+on the runner by Otzaria's own converter, `sefariaToOtzaria/סקריפטים/from_export`, Python 3.12). Inputs: `include_extrabooks`
+(default **off**; any run that is not a manual dispatch counts as off: Sivan22/otzaria-library `extraBooks/` is then not
+downloaded, not indexed, and the audit fails if one got in), `sefaria_tag` (empty = latest SefariaExport release), `delta_history`.
+The folders of `config/excluded_folders.txt` never enter the library: the otzaria-library clone is blob-less and its sparse
+checkout lists exactly the allowed files (an excluded folder's books are never downloaded), the merge and build-db skip them
+again, and the **Audit sources** step (`scripts/ci/library-sources.js audit`) fails on any book from an excluded folder, a
+book with no allowed source, or ExtraBooks without the box, and prints the books included / excluded per folder + whether
+ExtraBooks were included (also in the run summary). The on-demand `books.pack` + `books-index.json` are built from the same database (see "On-demand books").
 
 | Stage | Database | Contents |
 | --- | --- | --- |
@@ -587,12 +601,13 @@ disk, see "Streaming download" below), elsewhere the resumable, pausable backgro
 `core_library.db` installs (and the classic build) keep working and are offered the two-stage update.
 
 Pipeline (each step deletes its input first, so the runner never holds two multi-GB copies; 35 GB free are enforced):
-`scripts/ci/fetch-otzaria-source.sh` (the release zip `otzaria_latest.zip` of the source repo = `אוצריא/` + `links/` only, so `extraBooks/`
-is then sparse-cloned from the repository on its own: `git clone --depth 1 --filter=blob:none --sparse` + `sparse-checkout set extraBooks`,
-~220 MB, seconds; without a release the repository tarball is streamed into `tar`: `אוצריא/` + `extraBooks/` + `links/`; the fetch fails
-without `links/` or when the extraBooks clone fails, `OTZARIA_EXTRA_BOOKS=0` leaves `extraBooks/` out, `OTZARIA_TARBALL` /
-`OTZARIA_RELEASE_ZIP` / `OTZARIA_GIT_URL` = local inputs for the self-tests) → `build-db.js --scope=… --links=auto --extra-books=auto --lean`
-(fails with 0 `links` rows, and with 0 extra books while `include_extra_books` is on) → source deleted → `cloud-release.js validate` (`PRAGMA integrity_check`, books /
+`scripts/ci/fetch-library-sources.sh` (otzaria-library: blob-less clone + `library-sources.js plan` + exact sparse checkout;
+SefariaExport: `release_metadata.json` + parts, SHA-256 checked, `tar --zstd`, the flattened `<book>/merged.json` moved back under
+`Hebrew/`, `export.py` then `links.py`; ExtraBooks only with `INCLUDE_EXTRABOOKS=1`; `library-sources.js merge` writes `אוצריא/` +
+`links/` (+ `extraBooks/אוצריא/`), renames Sefaria's `תלמוד/בבלי` / `תלמוד/ירושלמי` to `תלמוד בבלי` / `תלמוד ירושלמי` like every
+other source, and the report `library-sources.json`; local inputs `OTZARIA_LIBRARY_URL` / `EXTRABOOKS_URL` / `SEFARIA_ARCHIVE_DIR` /
+`SEFARIA_CONVERTED`) → `build-db.js --scope=… --links=auto --extra-books=auto|none --lean`
+(fails with 0 `links` rows, and with 0 extra books while `include_extrabooks` is on) → source deleted → `library-sources.js audit` → `cloud-release.js validate` (`PRAGMA integrity_check`, books /
 paragraphs / `paragraphs_fts` / `ref_links` non-empty) → `core_library.db.zip` (deflate) → DB deleted → 1.5 GB parts
 `core_library.db.zip.part-01…` (under GitHub's 2 GB per-file limit) → zip deleted → `library-manifest.json`
 (`sourceRepo, scope, version, builtAt, bookCount, paragraphCount, uncompressedDbBytes, totalZipBytes, fullZipSha256,

@@ -11,7 +11,16 @@ name: Build cloud library
 # `books-index.json` (the on-demand books: any single book is one HTTP Range request, see scripts/build-book-pack.js and
 # shared/bookPack.js). Only Node built-ins are used.
 #
-#   source archive -> build-db.js -> (source deleted) -> validate -> split -> (full db deleted)
+# Sources (scripts/ci/fetch-library-sources.sh + scripts/ci/library-sources.js), used with the Otzaria team's approval:
+#   Otzaria/otzaria-library  the allowed per-source folders (BOOK_ROOTS of its manual_links_packaging.py, same order)
+#   Otzaria/SefariaExport    the Sefaria books (Tanakh, Mishnah, Talmud, Rambam, Shulchan Aruch ...), converted with
+#                            Otzaria's own converter (otzaria-library sefariaToOtzaria/סקריפטים/from_export)
+#   ExtraBooks               Sivan22/otzaria-library extraBooks/, ONLY when include_extrabooks is ticked
+# config/excluded_folders.txt lists the folders that never enter the library (download, index, release): a folder of
+# that name at any depth, case-insensitive. The audit step fails the build when one does, or when ExtraBooks got in
+# without the checkbox, and prints the per-folder counts.
+#
+#   sources -> build-db.js -> (source deleted) -> validate -> split -> (full db deleted)
 #   -> per database: zip -> (db deleted) -> 1.5 GB parts -> (zip deleted) -> library-manifest.json -> release
 #
 # GitHub Releases rejects files of 2 GB and more, hence the parts; every step deletes its input
@@ -33,25 +42,22 @@ name: Build cloud library
 on:
   workflow_dispatch:
     inputs:
-      source_repo:
-        description: Otzaria library repository to index
-        type: choice
-        default: Sivan22/otzaria-library
-        # Sivan22/otzaria-library (CC BY-NC-SA 4.0) is the ONLY allowed source: Otzaria/otzaria-library is under
-        # a Personal Use License 1.0 and must not be redistributed as a release. Keep shared/about.js in sync.
-        options:
-          - Sivan22/otzaria-library
       delta_history:
         # How many previous library versions get an incremental update to this one (0: no deltas, only the snapshot).
         description: Delta updates from the last N versions
         type: string
         default: '3'
-      include_extra_books:
-        # The repository's `extraBooks/אוצריא/...` tree (Peninei Halacha, Steinsaltz, Mishnat Eretz Israel, Rav Kook ...):
-        # merged into the same categories as the main אוצריא books (build-db.js --extra-books, after the main books).
-        description: Include Otzaria's extraBooks folder
+      include_extrabooks:
+        # Sivan22/otzaria-library `extraBooks/אוצריא/...` (Peninei Halacha, Steinsaltz, Rav Kook ...): merged into the
+        # same categories after the main books (build-db.js --extra-books). Off = not downloaded, not indexed, and the
+        # audit fails if any got in. Any run without this input (not a manual dispatch) counts as off.
+        description: Include ExtraBooks (from Sivan22/otzaria-library)
         type: boolean
-        default: true
+        default: false
+      sefaria_tag:
+        description: Otzaria/SefariaExport release tag (empty = the latest)
+        type: string
+        default: ''
 
 permissions:
   contents: write
@@ -69,6 +75,10 @@ env:
   # split -b 1500M = 1.5 GiB parts: strictly below GitHub's 2 GiB per-asset limit.
   PART_SIZE: 1500M
   WORK: /mnt/library-work
+  # The Otzaria sources (fixed; keep shared/about.js in sync).
+  SOURCE_REPOS: Otzaria/otzaria-library + Otzaria/SefariaExport
+  # 1 only for a manual run with the box ticked: an automatic run has no inputs, i.e. no ExtraBooks.
+  INCLUDE_EXTRABOOKS: ${{ github.event_name == 'workflow_dispatch' && inputs.include_extrabooks == true && '1' || '0' }}
 
 jobs:
   build:
@@ -76,16 +86,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
-      - name: Check source license
-        env:
-          SOURCE_REPO: ${{ inputs.source_repo }}
-        run: |
-          # Fail fast (before hours of indexing): only the CC BY-NC-SA 4.0 Sivan22 library may be republished.
-          if [ "$SOURCE_REPO" != "Sivan22/otzaria-library" ]; then
-            echo "::error::source_repo must be Sivan22/otzaria-library (other sources have licenses that forbid redistribution)"
-            exit 1
-          fi
-
       - name: Check out
         uses: actions/checkout@v6
 
@@ -110,6 +110,11 @@ jobs:
         with:
           node-version: 22 # node:sqlite (FTS5) needs >= 22.13
 
+      - name: Set up Python (Otzaria's Sefaria converter)
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12' # the converter uses Path.walk (3.12+), like Otzaria's own workflow
+
       - name: Fetch previous library snapshots (incremental updates)
         # The input of the stabilize step (stable ids) and of the release step (deltas). None (first run, or a release
         # without snapshots) = a full-only release that starts the snapshot chain. Never fails the build.
@@ -122,14 +127,15 @@ jobs:
           fi
           ls -l "$WORK/prev-snapshots"
 
-      - name: Fetch source (${{ inputs.source_repo }})
+      - name: Fetch sources (Otzaria/otzaria-library + Otzaria/SefariaExport${{ env.INCLUDE_EXTRABOOKS == '1' && ' + ExtraBooks' || '' }})
         env:
-          OTZARIA_EXTRA_BOOKS: ${{ inputs.include_extra_books && '1' || '0' }}
-        run: bash scripts/ci/fetch-otzaria-source.sh "${{ inputs.source_repo }}" "$WORK/src"
+          SEFARIA_TAG: ${{ inputs.sefaria_tag }}
+          REPORT: ${{ env.WORK }}/library-sources.json
+        run: bash scripts/ci/fetch-library-sources.sh "$WORK/src"
 
       - name: Index the library (core_library.db)
         env:
-          EXTRA_BOOKS: ${{ inputs.include_extra_books && 'auto' || 'none' }}
+          EXTRA_BOOKS: ${{ env.INCLUDE_EXTRABOOKS == '1' && 'auto' || 'none' }}
         run: |
           set -euo pipefail
           # --links=auto: the checkout's links/ folder (next to אוצריא) -> the `links` table (commentary + targum
@@ -138,13 +144,20 @@ jobs:
           node scripts/build-db.js --source="$WORK/src" --scope="$LIBRARY_SCOPE" --links=auto --extra-books="$EXTRA_BOOKS" --lean --out="$WORK/full_library.db"
           extra=$(DB="$WORK/full_library.db" node -e "const {DatabaseSync}=require('node:sqlite');const r=new DatabaseSync(process.env.DB).prepare(\"SELECT value FROM meta WHERE key = 'extra_books'\").get();console.log(r?r.value:0)" 2>/dev/null || echo 0)
           echo "extra books indexed: ${extra}"
-          if [ "$EXTRA_BOOKS" = auto ] && [ "${extra:-0}" -lt 1 ]; then echo "::error::include_extra_books is on but no extra book was indexed (see the fetch step's \"extra books\" line)"; exit 1; fi
+          if [ "$EXTRA_BOOKS" = auto ] && [ "${extra:-0}" -lt 1 ]; then echo "::error::include_extrabooks is on but no extra book was indexed (see the fetch step's \"ExtraBooks\" line)"; exit 1; fi
           links=$(DB="$WORK/full_library.db" node -e "const {DatabaseSync}=require('node:sqlite');console.log(new DatabaseSync(process.env.DB).prepare('SELECT COUNT(*) AS n FROM links').get().n)" 2>/dev/null)
           echo "links rows: ${links}"
           if [ "${links:-0}" -lt 1 ]; then echo "::error::no line-exact links were ingested from links/"; exit 1; fi
           # The text files and the downloaded archives are not needed any more.
           rm -rf "$WORK/src"
           df -h "$WORK" | tail -1
+
+      - name: Audit sources (excluded folders, ExtraBooks)
+        # Fails when a book of an excluded folder (config/excluded_folders.txt) reached the database, a book has no allowed
+        # source, or ExtraBooks got in without include_extrabooks. Prints the books included / excluded per folder.
+        run: |
+          node scripts/ci/library-sources.js audit --db="$WORK/full_library.db" --report="$WORK/library-sources.json" \
+            --excluded=config/excluded_folders.txt --include-extra="$INCLUDE_EXTRABOOKS" --summary="$WORK/sources-summary.md"
 
       - name: Stabilize ids (incremental updates)
         # Same ids as the previous release for every unchanged category / book / paragraph / TOC row (a copy of the database
@@ -244,7 +257,7 @@ jobs:
           node scripts/cloud-release.js manifest --stats="$WORK/stats.json" --parts-dir="$WORK/parts" \
             --extended-stats="$WORK/extended-stats.json" --extended-parts-dir="$WORK/parts" \
             --deltas="$WORK/deltas.json" --deltas-parts-dir="$WORK/parts" \
-            --source-repo="${{ inputs.source_repo }}" --scope="$LIBRARY_SCOPE" \
+            --source-repo="$SOURCE_REPOS" --scope="$LIBRARY_SCOPE" \
             --out="$WORK/library-manifest.json"
           cat "$WORK/library-manifest.json"
 
@@ -252,16 +265,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          SOURCE_REPO: ${{ inputs.source_repo }}
         run: |
           set -euo pipefail
           cd "$WORK"
           version=$(node -p "require('./library-manifest.json').version")
-          notes="Pre-indexed core library (${SOURCE_REPO}, scope ${LIBRARY_SCOPE}), version ${version}, built $(date -u +%Y-%m-%dT%H:%MZ). Multi-part: download from the app (Library manager)."
+          notes="Pre-indexed library (${SOURCE_REPOS}), version ${version}, built $(date -u +%Y-%m-%dT%H:%MZ). Multi-part: download from the app (Library manager)."
           notes="${notes}
 
-          ## License & attribution
-          The texts in these database files come from the legacy Otzaria library repository [Sivan22/otzaria-library](https://github.com/Sivan22/otzaria-library), licensed under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) (Attribution-NonCommercial-ShareAlike). The only changes made here are technical: conversion and indexing into SQLite for offline use. Texts that Otzaria took from external sources retain their original licenses. These files are distributed under the same CC BY-NC-SA 4.0 terms (non-commercial use only; share alike)."
+          ## Source & attribution
+          The texts come from the Otzaria library ([Otzaria/otzaria-library](https://github.com/Otzaria/otzaria-library), Sefaria books via [Otzaria/SefariaExport](https://github.com/Otzaria/SefariaExport)), used with the approval of the Otzaria team ([otzaria.org](https://www.otzaria.org)). Some Otzaria collections are left out at the request of their owners and publishers. The only changes made here are technical: conversion and indexing into SQLite for offline use. Texts that reached Otzaria from other sources keep their original terms. For free, non-commercial use only."
 
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --notes "$notes" --latest=false
@@ -321,9 +333,7 @@ jobs:
       - name: Summary
         if: always()
         env:
-          SOURCE_REPO: ${{ inputs.source_repo }}
           JOB_STATUS: ${{ job.status }}
-          INCLUDE_EXTRA_BOOKS: ${{ inputs.include_extra_books }}
         run: |
           set -uo pipefail
           manifest="$WORK/library-manifest.json"
@@ -334,7 +344,8 @@ jobs:
               echo "### Cloud library build did not finish (${JOB_STATUS})"
             fi
             echo
-            echo "Release: \`${RELEASE_TAG}\` · source \`${SOURCE_REPO}\` · scope \`${LIBRARY_SCOPE}\` · extraBooks \`${INCLUDE_EXTRA_BOOKS}\`"
+            echo "Release: \`${RELEASE_TAG}\` · sources \`${SOURCE_REPOS}\` · scope \`${LIBRARY_SCOPE}\` · ExtraBooks \`$([ "$INCLUDE_EXTRABOOKS" = 1 ] && echo included || echo 'not included')\`"
+            if [ -f "$WORK/sources-summary.md" ]; then echo; cat "$WORK/sources-summary.md"; fi
             if [ -f "$manifest" ]; then
               echo
               echo '```json'

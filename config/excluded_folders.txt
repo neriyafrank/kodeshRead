@@ -1,0 +1,14 @@
+# Folders that must NEVER enter the library: not downloaded, not indexed, not in any published file.
+# At the request of their owners / publishers (Otzaria approved every other folder).
+#
+# One folder name per line. A name matches a folder of that name at ANY depth of a path, regardless of
+# upper / lower case. Lines starting with # and empty lines are ignored.
+# Used by scripts/ci/fetch-library-sources.sh (download), scripts/build-db.js (index) and
+# scripts/ci/library-sources.js audit (the workflow fails if a book from one of them reaches the output).
+MoreBooks
+hameshivToOtzaria
+National-LibraryToOtzaria
+wikiJewishBooksToOtzaria
+BeitAharonVeYisraelToOtzaria
+tashmaToOtzaria
+yam-HaHachmaToOtzaria

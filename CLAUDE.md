@@ -34,10 +34,10 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > `commentary-scope` badge, `commentary-continue` "המשך בספר"). `fetchLinkCounts` counts every line a block is SHOWN on
 > (`overlapRows` + `forEachVisible`, the same rule as `fetchUnitLinks`). Builds log one `alignment heuristics:` summary line
 > (`refAlign.newAlignStats`: `שורה N` clamps, verses aligned by line position; `indexer.formatHeuristics`). The library
-> workflow accepts only `Sivan22/otzaria-library` (license guard step). Self-tested (`links 1a:` checks), `e2e:commentary`.
+> workflow's sources are fixed (see "Library sources"). Self-tested (`links 1a:` checks), `e2e:commentary`.
 >
-> **Phase 1b (line-exact Otzaria links):** `scripts/ci/fetch-otzaria-source.sh` unpacks `links/` next to `אוצריא/` (and fails
-> without it); `build-db.js --links=auto` (default for `--scope`) ingests it via `indexer.indexLinks`: every known Otzaria
+> **Phase 1b (line-exact Otzaria links):** `scripts/ci/fetch-library-sources.sh` writes `links/` next to `אוצריא/` (see "Library
+> sources"); `build-db.js --links=auto` (default for `--scope`) ingests it via `indexer.indexLinks`: every known Otzaria
 > connection type (`linkCategories.KEPT_LINK_TYPES`, case-insensitive; untyped rows kept; unknown types skipped; a pair typed both ways keeps its most direct type, see "Cross-references by category"), both books must exist (`makeBookMatcher` resolves `path_2` by its
 > longest path suffix first), lines inside `1..total_lines` and real paragraphs, `heRef_2` must share a significant word with the
 > target (`heRefMatchesBook`), pairs deduplicated in canonical orientation. `formatLinkStats` + `linksTableBytes` (dbstat, after
@@ -322,7 +322,7 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > `otzaria_index_only.txt`: 39 / 63 / 37 / 39 / 83+ / 4 books), e2e in `e2e:search`.
 
 > **Cloud library (multi-part release):** `.github/workflows/build-library.yml` (workflow_dispatch: `source_repo`,
-> `library_scope` was removed: always `all`) builds `core_library.db` on a runner (`scripts/ci/fetch-otzaria-source.sh`,
+> `library_scope` was removed: always `all`) builds `core_library.db` on a runner (`scripts/ci/fetch-library-sources.sh`,
 > `build-db.js --scope --lean`, `scripts/cloud-release.js validate|manifest`), zips it, splits it into 1.5 GB
 > `core_library.db.zip.part-NN` and publishes them with `library-manifest.json` to the `library-latest` release. The app
 > side is `shared/multipart.js` (manifest validation, resumable part download, streaming assembly, extraction;
@@ -594,10 +594,30 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > `idx_toc_book_ref (book_id, ref_key, start_line)` + `idx_toc_book_line (book_id, start_line, level)` replace
 > `idx_toc_book_parent_ref` (`indexer.ensureReadIndexes` upgrades writable v6 DBs on open). Self-tested (section 22 `perf:`).
 
-> **About screen & library license:** `src/app/about.tsx` (`אודות`, entries: Home footer `open-about`, library manager
-> `manager-open-about`; header Back = `nav.back`) shows version + attribution from `shared/about.js` (`Sivan22/otzaria-library`,
-> CC BY-NC-SA 4.0; external texts keep their own licenses). Keep it equal to the workflow's default `source_repo` and update the
-> "פירוט שינויים" list when the ingestion pipeline changes what it keeps. Self-tested (`about:` check), `e2e:library`.
+> **About screen:** `src/app/about.tsx` (`אודות`, entry: library manager `manager-open-about`; header Back = `nav.back`) = the text the
+> owner approved: about the app (free forever, non-profit, no ads / promotion of profit-making ventures, version, onboarding link), `מקור
+> הספרים` (Otzaria's library with the Otzaria team's approval + thanks, `about-otzaria-link` = https://www.otzaria.org, some collections left
+> out at their owners' request, texts from other sources keep their terms), privacy, a one-line disclaimer. NEVER add ads, donation links or
+> referrals to other ventures. `shared/about.js` `sourceRepos` = the workflow's `SOURCE_REPOS`. Self-tested (`about:`), `e2e:library`.
+
+> **Library sources (cloud build, no schema change):** `build-library.yml` builds from Otzaria/otzaria-library + Otzaria/SefariaExport
+> (fixed; Otzaria approved) and, ONLY when the manual-dispatch checkbox `include_extrabooks` (default false; any other trigger = off, env
+> `INCLUDE_EXTRABOOKS`) is ticked, Sivan22/otzaria-library `extraBooks/`. `scripts/ci/fetch-library-sources.sh` + `scripts/ci/library-sources.js`:
+> `plan` reads Otzaria's own `manual_links_packaging.py` `BOOK_ROOTS` (order; later root replaces an earlier root's file at the same path;
+> throws when the layout changes) + `manual_links_sync.json` `links_roots` (`present`) from a blob-less, no-checkout clone, and writes an
+> exact non-cone sparse list (`sparsePattern`) of the allowed `.txt` / `.json` files + `sefariaToOtzaria/סקריפטים` (the converter;
+> `DictaToOtzaria/לא ערוך` is not a root = out). SefariaExport: `release_metadata.json` parts (size + SHA-256), `tar --zstd` (python
+> `zstandard` fallback, `textimages/` skipped), the flattened `<book>/merged.json` moved under `Hebrew/`, Otzaria's `export.py` then
+> `links.py` (Python 3.12). `merge` puts the Sefaria books in the `sefaria_export` slot of BOOK_ROOTS, renames `תלמוד/בבלי` /
+> `תלמוד/ירושלמי` -> `תלמוד בבלי` / `תלמוד ירושלמי` (`renameFolders`), writes `library-sources.json` (provenance per book + counts per
+> source / excluded folder). Exclusions: `config/excluded_folders.txt` (`shared/excludedFolders.js`: one name per line, any depth,
+> case-insensitive; MoreBooks, hameshivToOtzaria, National-LibraryToOtzaria, wikiJewishBooksToOtzaria, BeitAharonVeYisraelToOtzaria,
+> tashmaToOtzaria, yam-HaHachmaToOtzaria) are applied by the plan (never downloaded), the merge, `build-db.js --excluded-folders`
+> (default the config; `scopedFs` `opts.excluded`, log `excluded folders:`, meta `excluded_folders` / `excluded_books`) and the workflow
+> step `Audit sources` (`library-sources.js audit`: fails on a book from an excluded folder / source, a book without allowed provenance,
+> ExtraBooks without the box; prints included / excluded per folder + ExtraBooks yes / no + count, also in the run summary). Otzaria's
+> `source` link type (its newer collections) = family commentary (`linkCategories`). Self-tested (`library sources:`: real git fixtures,
+> excluded blobs verified missing from the clone, audit pass / fail).
 
 > **First-launch onboarding (3 screens):** `src/app/onboarding.tsx` (route `/onboarding`, no header, swipeable RTL pager: page 1 at the right,
 > pagination dots, `דלג` top-end on screens 1-2) with copy + the gate in `shared/onboarding.js`. `src/app/index.tsx` redirects to it while
@@ -716,15 +736,12 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > **Extra books (`extraBooks`, no schema change):** Sivan22/otzaria-library keeps a second books tree `extraBooks/אוצריא/<category>/...`
 > next to `אוצריא/` (175 books, ~222 MB: פניני הלכה, ביאור שטיינזלץ on Bavli / Yerushalmi, משנת ארץ ישראל, Rav Kook / Amiel / Shagar,
 > שו"ת במראה הבזק / בני בנים, ...; not in Otzaria's `files_manifest.json`; their line-exact links are already in the main `links/`).
-> Sivan22 now publishes `otzaria_latest.zip` (= `אוצריא/` + `links/` only, no `extraBooks/`), which the fetch prefers: so after the
-> release archive `scripts/ci/fetch-otzaria-source.sh` `fetch_extra_books` sparse-clones ONLY `extraBooks/` from the repository
-> (`--depth 1 --filter=blob:none --sparse`, ~220 MB, seconds; 3 attempts, then the job fails); the tarball path (no release) unpacks
-> `*/extraBooks/*` (`OTZARIA_EXTRA_BOOKS=0` = out; self-test inputs `OTZARIA_TARBALL` / `OTZARIA_RELEASE_ZIP` / `OTZARIA_GIT_URL` /
-> `OTZARIA_RETRY_SLEEP`). The workflow FAILS when `include_extra_books` is on and meta `extra_books` is 0. Then `build-db.js --extra-books=auto` (default; `none` / `<dir>`) merges it as an OVERLAY: same category paths
+> The cloud build fetches it only with `include_extrabooks` (see "Library sources": sparse checkout of the allowed `extraBooks/` books +
+> their `links/<title>_links.json`, exclusions apply; a ticked box with 0 extra books indexed fails the build). Then `build-db.js --extra-books=auto` (default; `none` / `<dir>`) merges it as an OVERLAY: same category paths
 > (no `extraBooks` level), books appended after the main books (main ids unchanged), a path the main tree holds is skipped (main wins),
 > scope filter applied (`shared/libraryScope.js` `isExtraBooksDir` / `findExtraBooksRoots` / `mergeExtraTrees`; `scopedFs` never walks
 > an extra-books folder; `findBooksRoot` never picks `extraBooks/אוצריא`); `extra books:` log line + meta `extra_books`. Workflow input
-> `include_extra_books` (default true). Extra books are never core (`selectCoreBooks`): they ship in `extended_library.db`. Empty headings
+> `include_extrabooks` (default false). Extra books are never core (`selectCoreBooks`): they ship in `extended_library.db`. Empty headings
 > (`<h2></h2>`, e.g. אורות התשובה) are left out of `toc_path` (`indexer.crumbOf`) and are no TOC entries (see "Empty TOC headings"). Sample fixture: the real
 > `raw_library/sample/extraBooks/.../אורות התשובה.txt` (id 20, section מחשבה ומוסר). Self-tested (`extra books:`), `e2e:library` / `e2e:search`.
 

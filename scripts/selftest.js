@@ -6235,7 +6235,7 @@ async function otzariaLinksIngestionTests() {
     });
     db.raw.close();
 
-    await check('links 1b: --links=none skips the folder; the fetch script keeps links/ and the workflow requires it', () => {
+    await check('links 1b: --links=none skips the folder; the fetch plan keeps the allowed links/ folders and the workflow requires them', () => {
       const out2 = path.join(tmp, 'nolinks.db');
       const p2 = spawnSync(process.execPath, [path.join(__dirname, 'build-db.js'), `--source=${src}`, '--scope=all', '--links=none', `--out=${out2}`], { encoding: 'utf8' });
       assert.strictEqual(p2.status, 0, p2.stderr);
@@ -6243,10 +6243,8 @@ async function otzariaLinksIngestionTests() {
       return d2.all('SELECT COUNT(*) AS n FROM links', []).then((x) => {
         d2.close();
         assert.strictEqual(x[0].n, 0);
-        const sh = fs.readFileSync(path.join(ROOT, 'scripts/ci/fetch-otzaria-source.sh'), 'utf8');
-        const code = sh.replace(/^#.*$/gm, '');
-        assert.ok(!/-xr!links|exclude='\*\/links'|'links\/\*'/.test(code), 'links/ is no longer excluded');
-        assert.ok(code.includes("'*/links/*'") && code.includes('::error::no links/ folder'), 'tarball keeps links/, missing links fail the fetch');
+        const code = fs.readFileSync(path.join(ROOT, 'scripts/ci/library-sources.js'), 'utf8');
+        assert.ok(code.includes('parseLinksRoots(') && code.includes("expected_state === 'present'"), "the links folders come from Otzaria's manual_links_sync.json");
         const wf = fs.readFileSync(path.join(ROOT, '.github/workflows/build-library.yml'), 'utf8');
         assert.ok(wf.includes('--links=auto') && wf.includes('no line-exact links were ingested'), 'the cloud build ingests and requires links');
       });
@@ -6410,84 +6408,155 @@ async function extraBooksTests() {
       }
     });
 
-    await check('extra books: the fetch script unpacks extraBooks/ from the repository tarball (OTZARIA_EXTRA_BOOKS=0 leaves it out); the workflow wires it', () => {
-      const sh = path.join(ROOT, 'scripts/ci/fetch-otzaria-source.sh');
-      const code = fs.readFileSync(sh, 'utf8').replace(/^#.*$/gm, '');
-      assert.ok(code.includes("'*/extraBooks/*'") && code.includes("'*/אוצריא/*'") && code.includes("'*/links/*'"), 'tarball patterns');
+    await check('library sources: Otzaria/otzaria-library (BOOK_ROOTS order, later wins) + SefariaExport + ExtraBooks only with the box; excluded folders never fetched, merged, indexed', () => {
+      const srcs = require('./ci/library-sources');
+      const { parseExcluded, excludedMatcher } = require('../shared/excludedFolders');
+      const cfg = fs.readFileSync(path.join(ROOT, 'config/excluded_folders.txt'), 'utf8');
+      const names = parseExcluded(cfg);
+      assert.deepStrictEqual(names, ['MoreBooks', 'hameshivToOtzaria', 'National-LibraryToOtzaria', 'wikiJewishBooksToOtzaria', 'BeitAharonVeYisraelToOtzaria', 'tashmaToOtzaria', 'yam-HaHachmaToOtzaria']);
+      const ex = excludedMatcher(names);
+      assert.strictEqual(ex.path('a/b/morebooks/c.txt'), 'MoreBooks', 'any depth, any case');
+      assert.strictEqual(ex.path('x\\TASHMATOOTZARIA\\y'), 'tashmaToOtzaria');
+      assert.strictEqual(ex.path('MoreBooksX/a.txt'), null, 'whole folder names only');
+      assert.throws(() => parseExcluded('a/b'), /one folder name/i);
+      assert.deepStrictEqual(parseExcluded('\uFEFF# c\n\n  Foo  \nfoo\nBar\n'), ['Foo', 'Bar'], 'comments, blanks, case-insensitive duplicates');
+      assert.deepStrictEqual(srcs.parseBookRoots('X = 1\nBOOK_ROOTS = (\n    "A/ספרים/אוצריא",\n    \'B/x/\',\n)\n'), ['A/ספרים/אוצריא', 'B/x']);
+      assert.throws(() => srcs.parseBookRoots('ROOTS = []'), /layout changed/);
+      assert.deepStrictEqual(srcs.parseLinksRoots({ links_roots: [{ path: 'A/links', expected_state: 'present' }, { path: 'B/links', expected_state: 'absent' }] }), ['A/links']);
+      assert.strictEqual(srcs.renameFolders('תלמוד/בבלי/סדר מועד/שבת.txt'), 'תלמוד בבלי/סדר מועד/שבת.txt');
+      assert.strictEqual(srcs.renameFolders('תלמוד/ירושלמי/x.txt'), 'תלמוד ירושלמי/x.txt');
+      assert.strictEqual(srcs.renameFolders('תלמוד/בבלייה/x.txt'), 'תלמוד/בבלייה/x.txt');
+      assert.strictEqual(srcs.sparsePattern('a/#b [c]*?!.txt'), '/a/\\#b \\[c\\]\\*\\?\\!.txt');
+      // Otzaria's own repository text: BOOK_ROOTS must stay parseable (the real file is not in this repository).
       const wf = fs.readFileSync(path.join(ROOT, '.github/workflows/build-library.yml'), 'utf8');
-      assert.ok(/include_extra_books:\s*\n(\s+#.*\n)*\s+description: [^\n]+\n\s+type: boolean\n\s+default: true/.test(wf), 'include_extra_books input, default true');
-      assert.ok(wf.includes('OTZARIA_EXTRA_BOOKS: ${{ inputs.include_extra_books') && wf.includes('--extra-books="$EXTRA_BOOKS"'), 'fetch + build follow the input');
-      const tar = spawnSync('tar', ['--version'], { encoding: 'utf8' });
-      if (process.platform === 'win32' || tar.status !== 0 || !/GNU tar/.test(tar.stdout)) return; // the CI runner has GNU tar + bash
-      const repo = path.join(tmp, 'tarball', 'Sivan22-otzaria-library-abc123');
-      const put = (rel, text) => { fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true }); fs.writeFileSync(path.join(repo, rel), text); };
-      put('אוצריא/הלכה/א.txt', '<h1>א</h1>');
-      put('extraBooks/אוצריא/הלכה/ב.txt', '<h1>ב</h1>');
-      put('links/א_links.json', '[]');
-      put('sefariaToOtzaria/script.py', 'print(1)');
-      const tgz = path.join(tmp, 'repo.tgz');
-      const mk = spawnSync('tar', ['-czf', tgz, '-C', path.dirname(repo), path.basename(repo)], { encoding: 'utf8' });
-      assert.strictEqual(mk.status, 0, mk.stderr);
-      const fetch = (dest, on) => {
-        const p = spawnSync('bash', [sh, 'Sivan22/otzaria-library', dest], { encoding: 'utf8', env: { ...process.env, OTZARIA_TARBALL: tgz, OTZARIA_EXTRA_BOOKS: on } });
-        assert.strictEqual(p.status, 0, p.stderr + p.stdout);
-        const files = [];
-        const walk = (d, rel) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) (e.isDirectory() ? walk(path.join(d, e.name), rel.concat(e.name)) : files.push(rel.concat(e.name).join('/'))); };
-        walk(dest, []);
-        return { files: files.sort(), log: p.stdout };
+      assert.ok(/include_extrabooks:\s*\n(\s+#.*\n)*\s+description: [^\n]+\n\s+type: boolean\n\s+default: false/.test(wf), 'include_extrabooks input, default false');
+      assert.ok(!/schedule:|\n  push:/.test(wf.split('\npermissions:')[0]) || wf.includes("github.event_name == 'workflow_dispatch' && inputs.include_extrabooks == true"), 'automatic runs never include ExtraBooks');
+      const run = (cmd, args, opts = {}) => {
+        const p = spawnSync(cmd, args, { encoding: 'utf8', ...opts });
+        return { status: p.status, out: (p.stdout || '') + (p.stderr || '') };
       };
-      const on = fetch(path.join(tmp, 'fetched-on'), '1');
-      assert.deepStrictEqual(on.files, ['extraBooks/אוצריא/הלכה/ב.txt', 'links/א_links.json', 'אוצריא/הלכה/א.txt']);
-      assert.ok(/extra books ready: .*extraBooks, 1 \.txt files/.test(on.log), on.log);
-      const off = fetch(path.join(tmp, 'fetched-off'), '0');
-      assert.deepStrictEqual(off.files, ['links/א_links.json', 'אוצריא/הלכה/א.txt']);
-      assert.ok(/extra books: left out \(OTZARIA_EXTRA_BOOKS=0\)/.test(off.log), off.log);
-      assert.ok(wf.includes('no extra book was indexed') && /no extra book was indexed[^\n]*"; exit 1; fi/.test(wf), 'a build without extra books fails while the input is on');
-
-      // The path the runner really takes: Sivan22 publishes otzaria_latest.zip (אוצריא + links only, NO extraBooks),
-      // so extraBooks/ is sparse-cloned from the repository (here a local repository standing in for GitHub).
-      const git = spawnSync('git', ['--version'], { encoding: 'utf8' });
-      const unzip = spawnSync('unzip', ['-v'], { encoding: 'utf8' });
-      const zipCli = spawnSync('zip', ['-v'], { encoding: 'utf8' });
-      if (git.status !== 0 || unzip.status !== 0 || zipCli.status !== 0) return;
-      // Info-ZIP `zip` (Unicode path fields, as in the real archive; fflate's names are read as CP437 by `unzip`).
-      const zipSrc = path.join(tmp, 'release-src');
-      for (const [rel, text] of [['אוצריא/הלכה/א.txt', '<h1>א</h1>'], ['links/א_links.json', '[]']]) {
-        fs.mkdirSync(path.dirname(path.join(zipSrc, rel)), { recursive: true });
-        fs.writeFileSync(path.join(zipSrc, rel), text);
-      }
-      const zip = path.join(tmp, 'otzaria_latest.zip');
-      assert.strictEqual(spawnSync('zip', ['-qr', zip, '.'], { cwd: zipSrc, encoding: 'utf8' }).status, 0, 'zip fixture');
+      if (process.platform === 'win32' || run('git', ['--version']).status !== 0) return;
       const g = (cwd, ...args) => {
-        const p = spawnSync('git', ['-c', 'user.name=selftest', '-c', 'user.email=selftest@example.invalid', '-c', 'init.defaultBranch=main', ...args], { cwd, encoding: 'utf8' });
-        assert.strictEqual(p.status, 0, p.stderr);
+        const p = run('git', ['-c', 'user.name=selftest', '-c', 'user.email=selftest@example.invalid', '-c', 'init.defaultBranch=main', ...args], { cwd });
+        assert.strictEqual(p.status, 0, p.out);
+        return p.out;
       };
-      const upstream = path.join(tmp, 'upstream');
-      fs.mkdirSync(upstream);
-      g(upstream, 'init', '-q');
-      for (const [rel, text] of [['extraBooks/אוצריא/הלכה/ב.txt', '<h1>ב</h1>'], ['sefariaToOtzaria/big.txt', 'never fetched'], ['README.md', 'x']]) {
-        fs.mkdirSync(path.dirname(path.join(upstream, rel)), { recursive: true });
-        fs.writeFileSync(path.join(upstream, rel), text);
+      const repo = (dir, files) => {
+        fs.mkdirSync(dir, { recursive: true });
+        g(dir, 'init', '-q');
+        for (const [rel, text] of Object.entries(files)) {
+          fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+          fs.writeFileSync(path.join(dir, rel), text);
+        }
+        g(dir, 'add', '-A');
+        g(dir, 'commit', '-q', '-m', 'fixture');
+        g(dir, 'config', 'uploadpack.allowFilter', 'true');
+        g(dir, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+        return dir;
+      };
+      const book = (title, body) => `<h1>${title}</h1>\n<h2>פרק א</h2>\n${body}\n`;
+      const link = (p2, line) => JSON.stringify([{ line_index_1: 2, line_index_2: line, heRef_2: p2, path_2: `${p2}.txt`, 'Conection Type': 'source' }]);
+      const otz = repo(path.join(tmp, 'otzaria-library'), {
+        'manual_links_packaging.py': 'BOOK_ROOTS = (\n    "AlphaToOtzaria/ספרים/אוצריא",\n    "tashmaToOtzaria/ספרים/אוצריא",\n    "sefariaToOtzaria/sefaria_export/ספרים/אוצריא",\n    "MoreBooks/ספרים/אוצריא",\n    "BetaToOtzaria/ספרים/אוצריא",\n)\n',
+        'manual_links_sync.json': JSON.stringify({ links_roots: [{ path: 'AlphaToOtzaria/links', expected_state: 'present' }, { path: 'MoreBooks/links', expected_state: 'present' }, { path: 'GoneToOtzaria/links', expected_state: 'absent' }] }),
+        'AlphaToOtzaria/ספרים/אוצריא/מחשבת ישראל/ספר אלף.txt': book('ספר אלף', 'אלף ראשון'),
+        'AlphaToOtzaria/ספרים/אוצריא/מחשבת ישראל/משותף.txt': book('משותף', 'גרסה ראשונה'),
+        'AlphaToOtzaria/ספרים/אוצריא/הלכה/hameshivToOtzaria/מוסתר.txt': book('מוסתר', 'NESTED-SECRET'),
+        'AlphaToOtzaria/links/ספר אלף_links.json': link('בראשית', 2),
+        'tashmaToOtzaria/ספרים/אוצריא/שות/תשמע.txt': book('תשמע', 'TASHMA-SECRET'),
+        'MoreBooks/ספרים/אוצריא/מחשבת ישראל/עוד.txt': book('עוד', 'MOREBOOKS-SECRET'),
+        'MoreBooks/links/עוד_links.json': link('בראשית', 9), // distinct content: an identical blob would be the allowed file's
+        'BetaToOtzaria/ספרים/אוצריא/מחשבת ישראל/משותף.txt': book('משותף', 'גרסה שנייה'),
+        'sefariaToOtzaria/סקריפטים/from_export/export.py': 'print(1)\n',
+      });
+      const sivan = repo(path.join(tmp, 'sivan'), {
+        'extraBooks/אוצריא/הלכה/ספר נוסף.txt': book('ספר נוסף', 'נוסף'),
+        'extraBooks/אוצריא/הלכה/MoreBooks/אסור.txt': book('אסור', 'EXTRA-SECRET'),
+        'extraBooks/אוצריא/מחשבת ישראל/ספר אלף.txt': book('ספר אלף', 'EXTRA-SHADOWED'), // the main tree holds this path: main wins
+        'links/ספר נוסף_links.json': link('בראשית', 3),
+        'links/ספר אחר_links.json': '[]',
+        'אוצריא/never.txt': 'never fetched',
+      });
+      const sef = path.join(tmp, 'sefaria-converted');
+      for (const [rel, text] of [['אוצריא/תנך/תורה/בראשית.txt', book('בראשית', '(א) בראשית ברא\n(ב) והארץ\n(ג) ויאמר')], ['אוצריא/תלמוד/בבלי/סדר מועד/שבת.txt', book('שבת', 'יציאות השבת')], ['links/בראשית_links.json', '[]']]) {
+        fs.mkdirSync(path.dirname(path.join(sef, rel)), { recursive: true });
+        fs.writeFileSync(path.join(sef, rel), text);
       }
-      g(upstream, 'add', '-A');
-      g(upstream, 'commit', '-q', '-m', 'fixture');
-      g(upstream, 'config', 'uploadpack.allowFilter', 'true');
-      const viaRelease = (dest, env) => {
-        const p = spawnSync('bash', [sh, 'Sivan22/otzaria-library', dest], { encoding: 'utf8', env: { ...process.env, OTZARIA_RELEASE_ZIP: zip, ...env } });
-        const files = [];
-        const walk = (d, rel) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) (e.isDirectory() ? walk(path.join(d, e.name), rel.concat(e.name)) : files.push(rel.concat(e.name).join('/'))); };
-        if (fs.existsSync(dest)) walk(dest, []);
-        return { status: p.status, files: files.sort(), log: p.stdout + p.stderr };
+      const sh = path.join(ROOT, 'scripts/ci/fetch-library-sources.sh');
+      const list = (d) => {
+        const out = [];
+        const walk = (x, rel) => { if (fs.existsSync(x)) for (const e of fs.readdirSync(x, { withFileTypes: true })) (e.isDirectory() ? walk(path.join(x, e.name), rel.concat(e.name)) : out.push(rel.concat(e.name).join('/'))); };
+        walk(d, []);
+        return out.sort();
       };
-      const rel = viaRelease(path.join(tmp, 'rel-on'), { OTZARIA_GIT_URL: 'file://' + upstream });
-      assert.strictEqual(rel.status, 0, rel.log);
-      assert.deepStrictEqual(rel.files, ['extraBooks/אוצריא/הלכה/ב.txt', 'links/א_links.json', 'אוצריא/הלכה/א.txt'], 'only extraBooks/ is taken from the repository');
-      assert.ok(/extra books: not in the release archive; sparse-cloning extraBooks/.test(rel.log) && /extra books ready: .*1 \.txt files/.test(rel.log), rel.log);
-      const relOff = viaRelease(path.join(tmp, 'rel-off'), { OTZARIA_GIT_URL: 'file://' + upstream, OTZARIA_EXTRA_BOOKS: '0' });
-      assert.deepStrictEqual(relOff.files, ['links/א_links.json', 'אוצריא/הלכה/א.txt']);
-      const broken = viaRelease(path.join(tmp, 'rel-broken'), { OTZARIA_GIT_URL: 'file://' + path.join(tmp, 'no-such-repo'), OTZARIA_RETRY_SLEEP: '0' });
-      assert.notStrictEqual(broken.status, 0, 'an unreachable repository fails the fetch (never a silent build without extra books)');
-      assert.ok(/::error::could not fetch extraBooks/.test(broken.log), broken.log);
+      const fetch = (name, extra) => {
+        const dest = path.join(tmp, name);
+        const p = run('bash', [sh, dest], { env: { ...process.env, OTZARIA_LIBRARY_URL: 'file://' + otz, EXTRABOOKS_URL: 'file://' + sivan, SEFARIA_CONVERTED: sef, INCLUDE_EXTRABOOKS: extra, FETCH_KEEP_WORK: '1', FETCH_RETRY_SLEEP: '0' } });
+        assert.strictEqual(p.status, 0, p.out);
+        return { dest, files: list(dest), log: p.out, report: JSON.parse(fs.readFileSync(dest + '.sources.json', 'utf8')) };
+      };
+      const off = fetch('src-off', '0');
+      assert.deepStrictEqual(off.files, ['links/בראשית_links.json', 'links/ספר אלף_links.json', 'אוצריא/מחשבת ישראל/משותף.txt', 'אוצריא/מחשבת ישראל/ספר אלף.txt', 'אוצריא/תלמוד בבלי/סדר מועד/שבת.txt', 'אוצריא/תנך/תורה/בראשית.txt'], off.log);
+      assert.ok(fs.readFileSync(path.join(off.dest, 'אוצריא/מחשבת ישראל/משותף.txt'), 'utf8').includes('גרסה שנייה'), 'a later BOOK_ROOTS folder replaces an earlier one (Otzaria packaging)');
+      assert.ok(/ExtraBooks: not included/.test(off.log) && !/sivan|extraBooks\//i.test(off.log.replace(/EXTRABOOKS_URL/g, '')), off.log);
+      // Blob-less clone + exact sparse list: the excluded books' contents were never downloaded.
+      const clone = path.join(tmp, 'src-off.fetch', 'otzaria-library');
+      const objects = g(clone, 'rev-list', '--objects', '--missing=print', 'HEAD');
+      for (const secret of ['tashmaToOtzaria/ספרים/אוצריא/שות/תשמע.txt', 'MoreBooks/ספרים/אוצריא/מחשבת ישראל/עוד.txt', 'AlphaToOtzaria/ספרים/אוצריא/הלכה/hameshivToOtzaria/מוסתר.txt', 'MoreBooks/links/עוד_links.json']) {
+        const oid = g(otz, 'rev-parse', `HEAD:${secret}`).trim();
+        assert.ok(objects.split('\n').includes('?' + oid), `never downloaded: ${secret}`);
+      }
+      assert.ok(!fs.existsSync(path.join(tmp, 'src-off.fetch', 'extrabooks')), 'no ExtraBooks clone without the box');
+      const r = off.report;
+      assert.strictEqual(r.includeExtraBooks, false);
+      assert.strictEqual(r.extraBooks, 0);
+      assert.deepStrictEqual(r.excluded.MoreBooks, { books: 1, links: 1 });
+      assert.deepStrictEqual(r.excluded.tashmaToOtzaria, { books: 1, links: 0 });
+      assert.deepStrictEqual(r.excluded.hameshivToOtzaria, { books: 1, links: 0 }, 'a nested excluded folder is counted');
+      assert.strictEqual(r.provenance['תנך/תורה/בראשית.txt'], 'SefariaExport');
+      assert.strictEqual(r.provenance['מחשבת ישראל/משותף.txt'], 'BetaToOtzaria');
+      const on = fetch('src-on', '1');
+      assert.ok(on.files.includes('extraBooks/אוצריא/הלכה/ספר נוסף.txt') && on.files.includes('links/ספר נוסף_links.json'), on.log);
+      assert.ok(!on.files.some((f) => /אסור|never|ספר אחר/.test(f)), 'ExtraBooks: exclusions still apply; only their own links');
+      assert.strictEqual(on.report.extraBooks, 1);
+      assert.ok(!on.files.includes('extraBooks/אוצריא/מחשבת ישראל/ספר אלף.txt'), 'an ExtraBooks path the main tree holds is not shipped');
+      assert.strictEqual(on.report.sources.find((x) => x.source === 'ExtraBooks').shadowed, 1);
+      assert.ok(/ExtraBooks: 1 book\(s\) not added/.test(on.log), on.log);
+      assert.deepStrictEqual(on.report.excluded.MoreBooks, { books: 2, links: 1 }, 'MoreBooks inside ExtraBooks counted too');
+      // Build + audit: passes for both; a planted excluded folder or ExtraBooks without the box fails it.
+      const buildDb = (srcDir, out, extraBooks) => {
+        const p = run(process.execPath, [path.join(__dirname, 'build-db.js'), `--source=${srcDir}`, '--scope=all', '--links=auto', `--extra-books=${extraBooks}`, `--out=${out}`]);
+        assert.strictEqual(p.status, 0, p.out);
+        return p.out;
+      };
+      const audit = (db, report, extra) => run(process.execPath, [path.join(__dirname, 'ci/library-sources.js'), 'audit', `--db=${db}`, `--report=${report}`, `--include-extra=${extra}`]);
+      const dbOff = path.join(tmp, 'src-off.db');
+      buildDb(off.dest, dbOff, 'none');
+      const aOff = audit(dbOff, off.dest + '.sources.json', '0');
+      assert.strictEqual(aOff.status, 0, aOff.out);
+      assert.ok(/ExtraBooks: not included/.test(aOff.out) && /MoreBooks \(excluded\)\s+·\s+0\s+·\s+1/.test(aOff.out) && /audit passed: 4 book/.test(aOff.out), aOff.out);
+      const dbOn = path.join(tmp, 'src-on.db');
+      buildDb(on.dest, dbOn, 'auto');
+      const aOn = audit(dbOn, on.dest + '.sources.json', '1');
+      assert.strictEqual(aOn.status, 0, aOn.out);
+      assert.ok(/ExtraBooks: included, 1 book\(s\) added/.test(aOn.out), aOn.out);
+      assert.notStrictEqual(audit(dbOn, on.dest + '.sources.json', '0').status, 0, 'ExtraBooks without the box fail the audit');
+      fs.mkdirSync(path.join(off.dest, 'אוצריא/מחשבת ישראל/MOREBOOKS'), { recursive: true });
+      fs.writeFileSync(path.join(off.dest, 'אוצריא/מחשבת ישראל/MOREBOOKS/דליפה.txt'), book('דליפה', 'x'));
+      const leaked = path.join(tmp, 'leak.db');
+      const log = buildDb(off.dest, leaked, 'none');
+      assert.ok(/MoreBooks 1 folder\(s\) \/ 1 book\(s\)/.test(log), 'build-db itself skips an excluded folder: ' + log);
+      const planted = path.join(tmp, 'planted.db');
+      buildDb(off.dest, planted, 'none');
+      const { DatabaseSync } = require('node:sqlite');
+      const d = new DatabaseSync(planted);
+      d.exec("UPDATE books SET file_path = 'מחשבת ישראל/MoreBooks/ספר אלף.txt' WHERE title = 'ספר אלף'");
+      d.close();
+      const aBad = audit(planted, off.dest + '.sources.json', '0');
+      assert.notStrictEqual(aBad.status, 0, 'a book from an excluded folder fails the audit');
+      assert.ok(/excluded folder "MoreBooks"/.test(aBad.out), aBad.out);
+      // The ExtraBooks link of a book that is not in ExtraBooks never comes along; the old single-source fetch is gone.
+      assert.ok(!fs.existsSync(path.join(ROOT, 'scripts/ci/fetch-otzaria-source.sh')));
     });
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -7846,10 +7915,10 @@ async function cloudLibraryTests() {
       };
       assert.ok(at('cloud-release.js validate') < at('node scripts/audit-parallels.js') && at('node scripts/audit-parallels.js') < at('split-library.js" --db=full_library.db') && at('split-library.js" --db=full_library.db') < at('cloud-release.js manifest'));
       assert.ok(text.includes('--extended-stats=') && text.includes('--extended-parts-dir=') && text.includes('extended_library.db'), 'the manifest carries both packages');
-      assert.ok(!/classical_full|--scope/.test(fs.readFileSync(path.join(ROOT, 'scripts/ci/fetch-otzaria-source.sh'), 'utf8').replace(/^#.*$/gm, '')), 'the fetch script has no tier filter');
+      assert.ok(!/classical_full|--scope/.test(fs.readFileSync(path.join(ROOT, 'scripts/ci/fetch-library-sources.sh'), 'utf8').replace(/^#.*$/gm, '')), 'the fetch script has no tier filter');
       // Zero node_modules in CI: every script the workflow runs requires only built-ins / relative modules.
       assert.ok(!/npm (ci|install)|npx |yarn |pnpm /.test(text), 'no package install in build-library.yml');
-      for (const f of ['scripts/cloud-release.js', 'scripts/split-library.js', 'shared/coreLibrary.js', 'scripts/build-book-pack.js', 'scripts/audit-parallels.js', 'scripts/build-db.js', 'shared/libraryRelease.js', 'shared/libraryScope.js']) {
+      for (const f of ['scripts/cloud-release.js', 'scripts/split-library.js', 'scripts/ci/library-sources.js', 'shared/excludedFolders.js', 'shared/coreLibrary.js', 'scripts/build-book-pack.js', 'scripts/audit-parallels.js', 'scripts/build-db.js', 'shared/libraryRelease.js', 'shared/libraryScope.js']) {
         const src = fs.readFileSync(path.join(ROOT, f), 'utf8');
         for (const m of src.matchAll(/require\(\s*['"]([^'"]+)['"]\s*\)/g)) {
           const dep = m[1];
@@ -8792,9 +8861,10 @@ async function cloudLibraryTests() {
       }
       if (doc) {
         const wd = (doc.on || doc.true).workflow_dispatch.inputs; // YAML 1.1 reads the key `on` as true
-        // Otzaria/otzaria-library (Personal Use License 1.0) is not an option: Sivan22 (CC BY-NC-SA 4.0) only.
-        assert.deepStrictEqual(wd.source_repo.options, ['Sivan22/otzaria-library']);
-        assert.strictEqual(wd.source_repo.default, 'Sivan22/otzaria-library');
+        assert.ok(!('source_repo' in wd), 'the sources are fixed (Otzaria/otzaria-library + Otzaria/SefariaExport)');
+        assert.strictEqual(wd.include_extrabooks.type, 'boolean');
+        assert.strictEqual(wd.include_extrabooks.default, false, 'ExtraBooks are off unless the box is ticked');
+        assert.ok(!('include_extra_books' in wd));
         assert.ok(!('editions' in wd), 'no edition picker input');
         assert.strictEqual(doc.permissions.contents, 'write');
       }
@@ -8803,10 +8873,14 @@ async function cloudLibraryTests() {
         assert.ok(i >= 0, `workflow lacks: ${needle}`);
         return i;
       };
-      assert.ok(!text.includes('- Otzaria/otzaria-library'), 'the Personal Use License source is not offered');
-      assert.ok(text.indexOf('Check source license') >= 0 && text.indexOf('Check source license') < text.indexOf('fetch-otzaria-source.sh'), 'a non-Sivan22 source fails before the fetch');
+      assert.ok(!text.includes('Sivan22/otzaria-library (CC') && !text.includes('fetch-otzaria-source.sh') && !text.includes('inputs.source_repo'), 'no old single-source fetch');
+      // ExtraBooks only for a manual run with the box ticked (an automatic run has no inputs = off), at every stage.
+      assert.ok(text.includes("INCLUDE_EXTRABOOKS: ${{ github.event_name == 'workflow_dispatch' && inputs.include_extrabooks == true && '1' || '0' }}"));
+      assert.ok(text.includes("EXTRA_BOOKS: ${{ env.INCLUDE_EXTRABOOKS == '1' && 'auto' || 'none' }}"), 'build-db never merges ExtraBooks without the box');
+      assert.ok(text.includes('--include-extra="$INCLUDE_EXTRABOOKS"') && text.includes('--excluded=config/excluded_folders.txt'), 'the audit checks exclusions and ExtraBooks');
+      assert.ok(text.includes("python-version: '3.12'"), "Otzaria's Sefaria converter needs Python 3.12");
       assert.ok(text.includes('/usr/share/dotnet') && text.includes('/usr/local/lib/android') && text.includes('/opt/ghc'));
-      const order = ['Free disk space', 'fetch-otzaria-source.sh', 'scripts/build-db.js', 'rm -rf "$WORK/src"', 'cloud-release.js validate', 'split-library.js" --db=full_library.db', 'zip -9', 'split -b "$PART_SIZE" -d -a 2 --numeric-suffixes=1', 'cloud-release.js manifest', 'gh release upload "$RELEASE_TAG" library-manifest.json'].map(at);
+      const order = ['Free disk space', 'bash scripts/ci/fetch-library-sources.sh', 'scripts/build-db.js', 'rm -rf "$WORK/src"', 'library-sources.js audit', 'cloud-release.js validate', 'split-library.js" --db=full_library.db', 'zip -9', 'split -b "$PART_SIZE" -d -a 2 --numeric-suffixes=1', 'cloud-release.js manifest', 'gh release upload "$RELEASE_TAG" library-manifest.json'].map(at);
       assert.deepStrictEqual(order, [...order].sort((a, b) => a - b), 'steps run in the documented order');
       assert.ok(/PART_SIZE: 1500M/.test(text) && text.includes('RELEASE_TAG: library-latest') && text.includes('--scope="$LIBRARY_SCOPE"'));
       assert.ok(text.includes('-lt 35'), '35 GB free-space guard');
@@ -10449,24 +10523,24 @@ async function navHistoryTests() {
     assert.ok(bar.includes('testID="quick-jump-input"'));
   });
 
-  await check('about: attribution points at the repository the cloud library is built from; entry points and required sections', () => {
+  await check('about: Otzaria credit (approval, site link), free forever / no ads, left-out collections; no old repo, license or extraBooks text', () => {
     const src = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
     const { ABOUT } = require('../shared/about');
     const workflow = src('.github/workflows/build-library.yml');
-    const def = /source_repo:[\s\S]*?default:\s*(\S+)/.exec(workflow);
-    assert.ok(def, 'the workflow declares a default source_repo');
-    assert.strictEqual(ABOUT.sourceRepo, def[1], 'About credits the default build source');
-    assert.strictEqual(ABOUT.sourceUrl, 'https://github.com/Sivan22/otzaria-library');
-    assert.strictEqual(ABOUT.licenseName, 'Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (CC BY-NC-SA 4.0)');
-    assert.strictEqual(ABOUT.licenseUrl, 'https://creativecommons.org/licenses/by-nc-sa/4.0/');
-    assert.strictEqual(ABOUT.licenseDeedHeUrl, 'https://creativecommons.org/licenses/by-nc-sa/4.0/deed.he');
+    const repos = /SOURCE_REPOS:\s*(.+)/.exec(workflow);
+    assert.ok(repos, 'the workflow declares SOURCE_REPOS');
+    assert.deepStrictEqual(repos[1].trim().split(/\s*\+\s*/), ABOUT.sourceRepos, 'About and the workflow name the same sources');
+    assert.deepStrictEqual(ABOUT.sourceRepos, ['Otzaria/otzaria-library', 'Otzaria/SefariaExport']);
+    assert.strictEqual(ABOUT.otzariaUrl, 'https://www.otzaria.org');
     assert.ok(/^https:\/\/\S+\/privacy\.html$/.test(ABOUT.privacyUrl), 'About links the public copy of docs/privacy.html');
     const about = src('src/app/about.tsx');
-    for (const needle of ['על האפליקציה', 'מקור הספרייה ורישיון', 'פירוט שינויים', 'תנאי שימוש ושיתוף זהה', 'הסתייגות', 'פרויקט אוצריא', 'לא מסחרי', 'רישיונות המקור',
-      'אינה מאושרת', 'ללא אחריות', 'Constants.expoConfig?.version', 'Linking.openURL(url)', 'url={ABOUT.sourceUrl}', 'url={ABOUT.licenseUrl}', 'url={ABOUT.licenseDeedHeUrl}', 'ltr(ABOUT.licenseName)',
-      'מדיניות הפרטיות', 'url={ABOUT.privacyUrl}', 'testID="about-privacy-link"']) {
+    for (const needle of ['על האפליקציה', 'מקור הספרים', 'פרטיות', 'הסתייגות', 'באישור צוות אוצריא', 'תודה לצוות אוצריא', 'חינמית ותישאר חינמית לעולם', 'לא נועדה לרווח',
+      'אין בה פרסומות או קידום של מיזמים רווחיים', 'לא נכללים באפליקציה, לבקשת הבעלים', 'כפופים לתנאי השימוש של המקור שלהם', 'כמות שהם',
+      'Constants.expoConfig?.version', 'Linking.openURL(url)', 'url={ABOUT.otzariaUrl}', 'testID="about-otzaria-link"', 'מדיניות הפרטיות', 'url={ABOUT.privacyUrl}', 'testID="about-privacy-link"']) {
       assert.ok(about.includes(needle), `about.tsx lacks: ${needle}`);
     }
+    const shown = about.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    for (const gone of ['Sivan22', 'CC BY-NC-SA', 'extraBooks', 'פירוט שינויים', 'שיתוף זהה', 'המאגר הישן', 'תרומה', 'donat', 'Linking.openURL(ABOUT.d']) assert.ok(!shown.includes(gone), `about.tsx still has: ${gone}`);
     assert.ok(src('src/app/library-manager.tsx').includes("nav.open('/about')"), 'library-manager.tsx: entry to About');
     const home = src('src/app/index.tsx');
     assert.ok(!home.includes('/about') && !home.includes('open-about'), 'Home has no אודות entry');

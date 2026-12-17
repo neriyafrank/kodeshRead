@@ -94,7 +94,7 @@ try {
   };
   const stages = { core: mkStage('core', 48 * 1024), extended: mkStage('extended', 160 * 1024) };
   const manifestOf = (over) => ({
-    sourceRepo: 'Sivan22/otzaria-library',
+    sourceRepo: 'Otzaria/otzaria-library + Otzaria/SefariaExport',
     scope: 'all',
     version: 'cloud-e2e-1',
     builtAt: '2026-11-20T10:00:00.000Z',
@@ -219,12 +219,13 @@ try {
     await tid('manager-open-about').click();
     await tid('about-screen').waitFor();
     const aboutText = (await tid('about-screen').innerText()).replace(/[\u2066-\u2069]/g, '');
-    for (const needle of ['על האפליקציה', 'קרן זוית היא אפליקציה', `גרסה ${require('../app.json').expo.version}`, 'פירוט שינויים', 'CC BY-NC-SA 4.0', 'https://github.com/Sivan22/otzaria-library', 'ללא אחריות']) assert.ok(aboutText.includes(needle), `about screen lacks: ${needle}`);
-    for (const [id, url] of [['about-source-link', 'https://github.com/Sivan22/otzaria-library'], ['about-license-link', 'https://creativecommons.org/licenses/by-nc-sa/4.0/'], ['about-deed-link', 'https://creativecommons.org/licenses/by-nc-sa/4.0/deed.he']]) {
+    for (const needle of ['על האפליקציה', 'קרן זוית היא אפליקציה', `גרסה ${require('../app.json').expo.version}`, 'חינמית ותישאר חינמית לעולם', 'באישור צוות אוצריא', 'https://www.otzaria.org', 'לבקשת הבעלים', 'כמות שהם']) assert.ok(aboutText.includes(needle), `about screen lacks: ${needle}`);
+    for (const gone of ['Sivan22', 'CC BY-NC-SA', 'פירוט שינויים']) assert.ok(!aboutText.includes(gone), `about screen still has: ${gone}`);
+    for (const [id, url] of [['about-otzaria-link', 'https://www.otzaria.org'], ['about-privacy-link', require('../shared/about').ABOUT.privacyUrl]]) {
       await page.evaluate(() => { globalThis.__opened = []; window.open = (u) => { globalThis.__opened.push(String(u)); return null; }; });
       await tid(id).click();
       await page.waitForFunction(() => globalThis.__opened.length === 1);
-      assert.deepStrictEqual(await page.evaluate(() => globalThis.__opened), [url], id);
+      assert.deepStrictEqual((await page.evaluate(() => globalThis.__opened)).map((u) => new URL(u).href), [new URL(url).href], id);
     }
     await shot('about');
     await tid('header-back').last().click(); // Home > הגדרות > About > Back = Manager
