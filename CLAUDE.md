@@ -511,7 +511,11 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > worker constructors). `plugins/withAndroidDeviceCompat.js`: `<supports-screens>` every size + `anyDensity` + `resizeable`,
 > `application android:largeHeap="true"`, every inferable hardware `<uses-feature>` `required="false"` (existing ones downgraded),
 > `bundle { abi / density / language { enableSplit = true } }`. `build-android-aab.yml` fails a bundle missing an ABI. Self-tested
-> (`android device reach:`).
+> (`android device reach:`). No manifest orientation lock (Android 16 large screens, Play warning): `app.json` `orientation: "default"` +
+> `plugins/withLargeScreenOrientation.js` (`stripOrientation`; `patchMainActivity`: portrait set at runtime before `super.onCreate` only when
+> `smallestScreenWidthDp` < 600, re-applied in `onConfigurationChanged`; tablets / unfolded foldables rotate). Self-tested (`android large screens:`).
+> The Play "deprecated edge-to-edge APIs" notice comes from library code (React Native `WindowUtilKt.enableEdgeToEdge`, SDK-guarded calls
+> in expo-navigation-bar / react-native-screens / androidx): nothing in the app's own code calls them.
 >
 > **APK on GitHub Actions:** `.github/workflows/build-android-apk.yml` (workflow_dispatch, `publish_release` input) builds the
 > arm64 APK on `ubuntu-latest` without EAS (`db:ensure` -> `expo prebuild` -> `assembleRelease` -> `keren-zavit-<short-sha>.apk`,

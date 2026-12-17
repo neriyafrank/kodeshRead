@@ -1979,6 +1979,39 @@ async function auditFixTests() {
     assert.ok(/KODESHREAD_ABIS: arm64-v8a/.test(apk) && /-PreactNativeArchitectures=arm64-v8a/.test(apk));
   });
 
+  await check('android large screens: no manifest orientation lock (Android 16 / Play), phones portrait at runtime, large screens free', () => {
+    const app = JSON.parse(src('app.json')).expo;
+    assert.strictEqual(app.orientation, 'default', 'app.json orientation "default" = no android:screenOrientation on MainActivity');
+    assert.ok(app.plugins.includes('./plugins/withLargeScreenOrientation'), 'withLargeScreenOrientation registered');
+    const lo = require('../plugins/withLargeScreenOrientation');
+    // Any screenOrientation on an activity is removed; other attributes stay.
+    const mf = { manifest: { application: [{ activity: [{ $: { 'android:name': '.MainActivity', 'android:screenOrientation': 'portrait', 'android:exported': 'true' } }, { $: { 'android:name': '.Other' } }] }] } };
+    assert.strictEqual(lo.stripOrientation(mf), 1);
+    assert.deepStrictEqual(mf.manifest.application[0].activity[0].$, { 'android:name': '.MainActivity', 'android:exported': 'true' });
+    assert.strictEqual(lo.stripOrientation(mf), 0, 'idempotent');
+    // The Expo SDK template's MainActivity.
+    const tpl = [
+      'class MainActivity : ReactActivity() {',
+      '  override fun onCreate(savedInstanceState: Bundle?) {',
+      '    setTheme(R.style.AppTheme);',
+      '    super.onCreate(null)',
+      '  }',
+      '  override fun getMainComponentName(): String = "main"',
+      '}',
+      '',
+    ].join('\n');
+    const out = lo.patchMainActivity(tpl);
+    assert.strictEqual(lo.patchMainActivity(out), out, 'idempotent');
+    assert.ok(out.includes(lo.MARKER));
+    assert.ok(/setTheme\(R\.style\.AppTheme\);\n\s*applyOrientationPolicy\(resources\.configuration\)\n\s*super\.onCreate\(null\)/.test(out), 'policy applied before super.onCreate (no rotation flash)');
+    assert.ok(/smallestScreenWidthDp in 1 until 600\) android\.content\.pm\.ActivityInfo\.SCREEN_ORIENTATION_PORTRAIT/.test(out), 'phones (< 600dp) portrait');
+    assert.ok(/else android\.content\.pm\.ActivityInfo\.SCREEN_ORIENTATION_UNSPECIFIED/.test(out), 'large screens follow the device');
+    assert.ok(/override fun onConfigurationChanged\(newConfig: android\.content\.res\.Configuration\) \{\n\s*super\.onConfigurationChanged\(newConfig\)\n\s*applyOrientationPolicy\(newConfig\)/.test(out), 'fold / unfold re-applies it (smallestScreenSize is a handled configChange)');
+    assert.strictEqual((out.match(/override fun onCreate/g) || []).length, 1);
+    assert.throws(() => lo.patchMainActivity('class MainActivity : ReactActivity() {\n}\n'), /super\.onCreate/);
+    assert.throws(() => lo.patchMainActivity(tpl.replace('  override fun getMainComponentName', '  override fun onConfigurationChanged(c: Configuration) {}\n  override fun getMainComponentName')), /onConfigurationChanged/);
+  });
+
   await check('commentary bulk toggle: "סגור הכל" while ANY shown card is open, "פתח הכל" only when all are folded; patch = that action on every shown card', () => {
     const items = [{ key: 'a' }, { key: 'b' }, { key: 'c', isParallel: true }, { key: 'a', isQuoting: true }];
     const openSet = (keys) => (r) => keys.includes(rank.expandKey(r));

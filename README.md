@@ -775,6 +775,10 @@ Settings (already configured):
     `screen.portrait` from the portrait activity, wifi, telephony, camera, location ...) declared `required="false"`, and
     `bundle { abi / density / language { enableSplit = true } }`: Play delivers each device only its own ABI, density
     and language, so the four ABIs cost a device nothing.
+  * **No orientation lock in the manifest** (Android 16 ignores `android:screenOrientation` on large screens and Play
+    flags it): `app.json` `orientation: "default"` + `plugins/withLargeScreenOrientation.js` (strips any
+    `screenOrientation` from the manifest; `MainActivity` sets portrait at runtime, before `super.onCreate`, only on
+    phones, smallest width < 600dp, and re-applies it in `onConfigurationChanged` for foldables; tablets rotate freely).
   * R8 + resource shrinking in release (`enableMinifyInReleaseBuilds`, `enableShrinkResourcesInReleaseBuilds`) with
     `extraProguardRules` keeping `expo.modules.sqlite.**`, the three local modules' packages and WorkManager worker
     constructors (JNI / reflection); the modules' notification icons are framework resources, so shrinking is safe.

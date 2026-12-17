@@ -5,7 +5,7 @@
     "owner": "shmuelks-team",
     "scheme": "kerenzavit",
     "version": "1.0.0",
-    "orientation": "portrait",
+    "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "ios": {
@@ -88,6 +88,7 @@
         }
       ],
       "./plugins/withAndroidDeviceCompat",
+      "./plugins/withLargeScreenOrientation",
       "./plugins/withAndroidReleaseSigning",
       "./plugins/withImportForegroundService",
       "./plugins/withCloudDownload",

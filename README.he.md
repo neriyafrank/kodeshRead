@@ -147,7 +147,7 @@ npm run e2e:reader      # הקורא, לשוניות, תוכן עניינים ו
 ### בניית האפליקציה והערות גרסה
 
 - `npm run apk` בונה APK מקומית עם Gradle (נוצרת `android/`). `npm run eas:preview` בונה בענן של EAS. לבניה בענן של GitHub, **Build Android APK** (`build-android-apk.yml`; עם `publish_release` הקובץ מצורף לשחרור `app-latest`) ו־**Build Android AAB** ל־Google Play.
-- **תאימות מרבית ב־Google Play (`.aab`):** `minSdkVersion` 24 (אנדרואיד 7.0, הרצפה של React Native 0.88), כל ארבע הארכיטקטורות (`armeabi-v7a`, `arm64-v8a`, `x86`, `x86_64`), כל גדלי המסך (`supports-screens`), `largeHeap` למכשירים חלשים, כל רכיבי החומרה `required="false"`, R8 וכיווץ משאבים, ופיצול החבילה לפי ABI / צפיפות / שפה (`plugins/withAndroidDeviceCompat.js`), כך שכל מכשיר מוריד רק את שלו.
+- **תאימות מרבית ב־Google Play (`.aab`):** `minSdkVersion` 24 (אנדרואיד 7.0, הרצפה של React Native 0.88), כל ארבע הארכיטקטורות (`armeabi-v7a`, `arm64-v8a`, `x86`, `x86_64`), כל גדלי המסך (`supports-screens`), `largeHeap` למכשירים חלשים, כל רכיבי החומרה `required="false"`, R8 וכיווץ משאבים, ופיצול החבילה לפי ABI / צפיפות / שפה (`plugins/withAndroidDeviceCompat.js`), כך שכל מכשיר מוריד רק את שלו. בלי נעילת כיוון במניפסט (אנדרואיד 16 מתעלם ממנה במסכים גדולים ו־Play מתריע עליה): טלפונים (רוחב מזערי מתחת ל־600dp) נשארים לאורך בקוד של `MainActivity`, טאבלטים ומכשירים מתקפלים מסתובבים חופשי (`plugins/withLargeScreenOrientation.js`).
 - ה־APK להתקנה ישירה (`build-android-apk.yml`) נשאר `arm64-v8a` בלבד כדי לצמצם את הגודל.
 - **שימו לב:** `expo.android.versionCode` ב־`app.json` מוגדל ידנית עם כל שחרור. אין לשנות אותו בלי שחרור מתאים.
 - אין קובץ `CHANGELOG`. הערות הגרסה הן היסטוריית ה־commits ונוסח השחרורים ב־GitHub Releases (`library-latest` לספרייה, `app-latest` ל־APK).
