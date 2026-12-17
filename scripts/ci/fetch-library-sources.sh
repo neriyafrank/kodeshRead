@@ -17,7 +17,9 @@
 #   FETCH_WORK           scratch folder (default <dest>.fetch; removed at the end unless FETCH_KEEP_WORK=1)
 #   Local runs / self-tests: OTZARIA_LIBRARY_URL, EXTRABOOKS_URL (git URLs or paths), SEFARIA_ARCHIVE_DIR (a folder with
 #   release_metadata.json + its parts: no download), SEFARIA_CONVERTED (an already converted folder with אוצריא/ +
-#   links/: no download, no conversion), FETCH_RETRY_SLEEP (seconds between attempts, default 20).
+#   links/: no download, no conversion), FETCH_RETRY_SLEEP (seconds between attempts, default 20), SEFARIA_MIN_BOOKS
+#   (fewer converted Sefaria books fail the fetch, default 1000), SEFARIA_UNPACK (auto | tar | python: how the archive is
+#   unpacked; auto = tar when the zstd CLI exists, else Python + zstandard).
 set -euo pipefail
 
 DEST="${1:?usage: fetch-library-sources.sh <dest>}"
@@ -119,14 +121,23 @@ else
     if (meta.sha256 && h.digest('hex') !== meta.sha256) { console.error('archive SHA-256 mismatch'); process.exit(1); }
   " "$ARCH" "$SEF/archive.tar.zst"
   if [ -z "${SEFARIA_ARCHIVE_DIR:-}" ]; then rm -rf "$ARCH"; fi
-  if tar --zstd -tf /dev/null >/dev/null 2>&1 && command -v zstd >/dev/null 2>&1; then
-    tar --zstd -xf "$SEF/archive.tar.zst" -C "$SEF/export" --exclude='*/textimages/*' --exclude='textimages/*'
+  # GNU tar + the zstd CLI (both on GitHub's Ubuntu runners). Never probe with an empty input: zstd rejects it, and
+  # that once sent the runner to the Python path without its module.
+  unpack="${SEFARIA_UNPACK:-auto}"
+  if [ "$unpack" = auto ]; then
+    if command -v zstd >/dev/null 2>&1 && tar --help 2>/dev/null | grep -q -- '--zstd'; then unpack=tar; else unpack=python; fi
+  fi
+  if [ "$unpack" = tar ]; then
+    echo "unpacking with tar --zstd"
+    tar --zstd -xf "$SEF/archive.tar.zst" -C "$SEF/export" --exclude=textimages
   else
+    echo "unpacking with Python (zstandard)"
+    python3 -c "import zstandard" 2>/dev/null || python3 -m pip install --quiet --disable-pip-version-check zstandard
     python3 -I -c "
 import sys, tarfile, zstandard
 with open(sys.argv[1], 'rb') as f, zstandard.ZstdDecompressor().stream_reader(f) as r, tarfile.open(fileobj=r, mode='r|') as t:
     for m in t:
-        if '/textimages/' in '/' + m.name: continue
+        if 'textimages' in m.name.split('/'): continue
         t.extract(m, sys.argv[2], filter='data')
 " "$SEF/archive.tar.zst" "$SEF/export"
   fi
@@ -164,7 +175,7 @@ with open(sys.argv[1], 'rb') as f, zstandard.ZstdDecompressor().stream_reader(f)
   books=$(find "$SEFARIA_OUT/אוצריא" -name '*.txt' | wc -l)
   links=$(find "$SEFARIA_OUT/links" -name '*.json' 2>/dev/null | wc -l)
   echo "converted: $books book(s), $links link file(s)"
-  if [ "$books" -lt 1000 ]; then echo "::error::the Sefaria conversion produced only $books book(s)"; exit 1; fi
+  if [ "$books" -lt "${SEFARIA_MIN_BOOKS:-1000}" ]; then echo "::error::the Sefaria conversion produced only $books book(s)"; exit 1; fi
   rm -rf "$CONV/new_export"
   echo "::endgroup::"
 fi

@@ -606,8 +606,9 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > `plan` reads Otzaria's own `manual_links_packaging.py` `BOOK_ROOTS` (order; later root replaces an earlier root's file at the same path;
 > throws when the layout changes) + `manual_links_sync.json` `links_roots` (`present`) from a blob-less, no-checkout clone, and writes an
 > exact non-cone sparse list (`sparsePattern`) of the allowed `.txt` / `.json` files + `sefariaToOtzaria/סקריפטים` (the converter;
-> `DictaToOtzaria/לא ערוך` is not a root = out). SefariaExport: `release_metadata.json` parts (size + SHA-256), `tar --zstd` (python
-> `zstandard` fallback, `textimages/` skipped), the flattened `<book>/merged.json` moved under `Hebrew/`, Otzaria's `export.py` then
+> `DictaToOtzaria/לא ערוך` is not a root = out). SefariaExport: `release_metadata.json` parts (size + SHA-256), `tar --zstd` when the
+> zstd CLI exists (NEVER probe with an empty input: zstd rejects it), else Python `zstandard` (pip-installed on demand; `SEFARIA_UNPACK`
+> forces one; `textimages/` skipped), the flattened `<book>/merged.json` moved under `Hebrew/`, Otzaria's `export.py` then
 > `links.py` (Python 3.12). `merge` puts the Sefaria books in the `sefaria_export` slot of BOOK_ROOTS, renames `תלמוד/בבלי` /
 > `תלמוד/ירושלמי` -> `תלמוד בבלי` / `תלמוד ירושלמי` (`renameFolders`), writes `library-sources.json` (provenance per book + counts per
 > source / excluded folder). Exclusions: `config/excluded_folders.txt` (`shared/excludedFolders.js`: one name per line, any depth,

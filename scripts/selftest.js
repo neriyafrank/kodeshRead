@@ -6557,6 +6557,77 @@ async function extraBooksTests() {
       assert.ok(/excluded folder "MoreBooks"/.test(aBad.out), aBad.out);
       // The ExtraBooks link of a book that is not in ExtraBooks never comes along; the old single-source fetch is gone.
       assert.ok(!fs.existsSync(path.join(ROOT, 'scripts/ci/fetch-otzaria-source.sh')));
+
+      // The SefariaExport path end to end (a real CI run once failed here): release_metadata.json + part (size, SHA-256),
+      // unpack (GNU tar + zstd, and the Python fallback, which installs zstandard itself), textimages/ skipped, the
+      // flattened <book>/merged.json moved under Hebrew/, Otzaria's converter (fixture) run, merged with the Talmud rename.
+      const py = run('python3', ['-c', 'import zstandard']);
+      if (py.status !== 0) return; // the fixture archive needs zstandard (the CI runner has it after the first run's pip)
+      const conv = path.join(otz, 'sefariaToOtzaria/סקריפטים/from_export');
+      fs.writeFileSync(path.join(conv, 'requirements.txt'), '');
+      fs.writeFileSync(path.join(conv, 'export.py'), [
+        'import json, os, pathlib',
+        "src = pathlib.Path('../../new_export'); out = pathlib.Path('../../new_books/אוצריא')",
+        "assert not (src / 'textimages').exists(), 'textimages must be skipped'",
+        "for f in (src / 'json').rglob('merged.json'):",
+        "    assert f.parent.name == 'Hebrew', f",
+        "    d = json.loads(f.read_text('utf-8'))",
+        "    t = out / d['path']; t.parent.mkdir(parents=True, exist_ok=True)",
+        "    t.write_text('<h1>' + d['title'] + '</h1>\\n' + '\\n'.join(d['text']) + '\\n', 'utf-8')",
+        '',
+      ].join('\n'));
+      fs.writeFileSync(path.join(conv, 'links.py'), [
+        'import pathlib',
+        "assert not pathlib.Path('../../new_export/json').exists(), 'json/ is dropped before links.py (disk)'",
+        "l = pathlib.Path('../../new_books/links'); l.mkdir(parents=True, exist_ok=True)",
+        "(l / 'בראשית_links.json').write_text('[]', 'utf-8')",
+        '',
+      ].join('\n'));
+      g(otz, 'add', '-A');
+      g(otz, 'commit', '-q', '-m', 'converter fixture');
+      const exp = path.join(tmp, 'sefaria-export');
+      const putExp = (rel, text) => { fs.mkdirSync(path.dirname(path.join(exp, rel)), { recursive: true }); fs.writeFileSync(path.join(exp, rel), text); };
+      putExp('table_of_contents.json', '[]');
+      putExp('schemas/Genesis.json', '{}');
+      putExp('links/links0.csv', 'x\n');
+      putExp('textimages/a.png', 'png');
+      putExp('json/Tanakh/Torah/Genesis/merged.json', JSON.stringify({ title: 'בראשית', path: 'תנך/תורה/בראשית.txt', text: ['(א) בראשית ברא'] }));
+      putExp('json/Talmud/Bavli/Shabbat/merged.json', JSON.stringify({ title: 'שבת', path: 'תלמוד/בבלי/סדר מועד/שבת.txt', text: ['יציאות השבת'] }));
+      const arch = path.join(tmp, 'sefaria-arch');
+      fs.mkdirSync(arch);
+      const part = 'sefaria-exports-T-1.tar.zst';
+      const tarFile = path.join(tmp, 'export.tar');
+      assert.strictEqual(run('tar', ['-cf', tarFile, '-C', exp, '.']).status, 0);
+      const mk = run('python3', ['-c', 'import sys, zstandard; open(sys.argv[2], "wb").write(zstandard.ZstdCompressor().compress(open(sys.argv[1], "rb").read()))', tarFile, path.join(arch, part)]);
+      assert.strictEqual(mk.status, 0, mk.out);
+      const bytes = fs.readFileSync(path.join(arch, part));
+      const sha = require('crypto').createHash('sha256').update(bytes).digest('hex');
+      fs.writeFileSync(path.join(arch, 'release_metadata.json'), JSON.stringify({ archive: { parts: [{ name: part, sha256: sha, size: bytes.length }], sha256: sha, size: bytes.length }, tag: 'T-1' }));
+      // A zstd CLI stand-in (tar runs `zstd -d`) so the tar branch is exercised on machines without one.
+      const shim = path.join(tmp, 'zstd-shim');
+      fs.mkdirSync(shim);
+      fs.writeFileSync(path.join(shim, 'zstd'), '#!/usr/bin/env python3\nimport sys, zstandard, shutil\nassert "-d" in sys.argv[1:], sys.argv\nshutil.copyfileobj(zstandard.ZstdDecompressor().stream_reader(sys.stdin.buffer), sys.stdout.buffer)\n', { mode: 0o755 });
+      const viaArchive = (name, unpack, extraEnv) => {
+        const dest = path.join(tmp, name);
+        const p = run('bash', [sh, dest], { env: { ...process.env, OTZARIA_LIBRARY_URL: 'file://' + otz, SEFARIA_ARCHIVE_DIR: arch, SEFARIA_MIN_BOOKS: '1', SEFARIA_UNPACK: unpack, INCLUDE_EXTRABOOKS: '0', FETCH_RETRY_SLEEP: '0', ...extraEnv } });
+        assert.strictEqual(p.status, 0, p.out.slice(-3000));
+        assert.ok(fs.existsSync(path.join(arch, part)), 'a local archive folder is left in place');
+        return { files: list(dest), log: p.out };
+      };
+      const tarRun = viaArchive('sef-tar', 'auto', { PATH: `${shim}${path.delimiter}${process.env.PATH}` });
+      assert.ok(/unpacking with tar --zstd/.test(tarRun.log) && /SHA-256 verified/.test(tarRun.log) && /export: 2 text\(s\) \(2 moved under Hebrew\/\)/.test(tarRun.log), tarRun.log);
+      assert.ok(tarRun.files.includes('אוצריא/תנך/תורה/בראשית.txt') && tarRun.files.includes('אוצריא/תלמוד בבלי/סדר מועד/שבת.txt') && tarRun.files.includes('links/בראשית_links.json'), tarRun.files.join('\n'));
+      const pyRun = viaArchive('sef-py', 'python', {});
+      assert.ok(/unpacking with Python/.test(pyRun.log), pyRun.log);
+      assert.deepStrictEqual(pyRun.files, tarRun.files, 'both unpack paths give the same library');
+      const code = fs.readFileSync(sh, 'utf8').replace(/^\s*#.*$/gm, '');
+      assert.ok(!code.includes('-tf /dev/null'), 'never probe zstd with an empty input (it always fails)');
+      assert.ok(/import zstandard" 2>\/dev\/null \|\| python3 -m pip install[^\n]*zstandard/.test(code), 'the Python fallback installs its module');
+      // A damaged part never reaches tar.
+      fs.appendFileSync(path.join(arch, part), 'x');
+      const bad = run('bash', [sh, path.join(tmp, 'sef-bad')], { env: { ...process.env, OTZARIA_LIBRARY_URL: 'file://' + otz, SEFARIA_ARCHIVE_DIR: arch, SEFARIA_MIN_BOOKS: '1', INCLUDE_EXTRABOOKS: '0', FETCH_RETRY_SLEEP: '0' } });
+      assert.notStrictEqual(bad.status, 0, 'a part of the wrong size fails the fetch');
+      assert.ok(/expected \d+/.test(bad.out), bad.out);
     });
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
