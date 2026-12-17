@@ -211,7 +211,8 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 >
 > **Text-first commentary cards (no schema change):** `CommentaryPane.tsx` card header = one row: `ChevronIcon` (∨ open, rotated 90°
 > = pointing along the RTL reading direction when folded, `commentary-chevron`) + bold name at the start, ⭐ (`commentary-pin`, hitSlop 10)
-> at the end; no shaded bar, no count badge, no boxed badges (role / scope names = quiet text: `commentary-tier`, `parallel-tier`,
+> at the end; the texts (name, role, scope, place) are spans of ONE `Text` line (`commentary-header-line`, `inlineParts`: one baseline =
+> the same height whatever their font / size; ⭐ on the same `HEADER_LINE` line height); no shaded bar, no count badge, no boxed badges (role / scope names = quiet text: `commentary-tier`, `parallel-tier`,
 > `quoting-badge`, `commentary-scope`). A DIRECT card never shows its own location (`commentary-block` is gone; the header's
 > accessibilityLabel still reads it); `quoting-location` / `parallel-block` / `reference-block` stay; explicit-link entries name their
 > place (`commentary-entry-location`) only when they come from different places. No header `פתח בספר ↗` (`commentary-open-block` /

@@ -52,7 +52,7 @@
  * (`מדרש (3)`, `הלכה (2)` ... in Sefaria's order), folded by default, without ⭐ and never in the commentator dropdown; the
  * title counts them as `קישורים (N)`.
  */
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -215,6 +215,19 @@ export function commentaryPaneHeight(areaHeight: number, ratio: number): number 
 const TOOLS_MIN_GROUPS = 4;
 /** Accessibility action of a commentary paragraph: "פתח בספר" (the long-press toolbar's first action). */
 const ENTRY_OPEN_ACTION = 'open-in-book';
+/** Line height shared by a card header's text line and its ⭐ (so both sit on one line, centred alike). */
+const HEADER_LINE = 22;
+/**
+ * The texts of a card header (name, role, scope, place) as spans of ONE text line: they share its baseline, so a 15 px name and
+ * an 12 px role name in another font sit at the same height (separate boxes were each centred on their own font metrics).
+ */
+const inlineParts = (parts: ReactNode[]) =>
+  parts.filter(Boolean).map((p, i) => (
+    <Fragment key={i}>
+      {i ? '\u2002' : ''}
+      {p}
+    </Fragment>
+  ));
 /** Header of the drawer's quoting commentary section (the cards keep their `פרשנות מצטטת` badge). */
 const QUOTING_SECTION_LABEL = 'פרשנים מצטטים';
 
@@ -515,7 +528,7 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
   /** A coarse link (the note belongs to the whole chapter / siman / amud, not this line): a subtle scope badge. */
   const scopeBadge = (g: RankedGroup) =>
     g.block?.coarse && g.block.scope ? (
-      <Text style={s.scopeTag} numberOfLines={1} accessibilityLabel={`קישור ${g.block.scope}`} testID="commentary-scope">
+      <Text style={s.scopeTag} accessibilityLabel={`קישור ${g.block.scope}`} testID="commentary-scope">
         {g.block.scope}
       </Text>
     ) : null;
@@ -561,7 +574,7 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
   // `focus`: one commentator isolated in the dropdown -> no card chrome and no repeated name; just a slim row above the text.
   /** The `פרשנות מצטטת` badge of a quoting card. */
   const quotingBadge = () => (
-    <Text style={[s.tierTag, s.tierQuoting]} numberOfLines={1} testID="quoting-badge">
+    <Text style={[s.tierTag, s.tierQuoting]} testID="quoting-badge">
       {QUOTING_LABEL}
     </Text>
   );
@@ -585,17 +598,15 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
       quotingBadge()
     ) : par || g.kind === 'targum' || g.isSource ? (
       // Only a different ROLE is named (פרשנות מצטטת / מקביל / תרגומים / מקור), as quiet text; every commentator looks the same.
-      <Text style={[s.tierTag, par && s.tierParallel]} numberOfLines={1} testID={par ? 'parallel-tier' : 'commentary-tier'}>
+      <Text style={[s.tierTag, par && s.tierParallel]} testID={par ? 'parallel-tier' : 'commentary-tier'}>
         {par ? '⇄ מקביל' : g.tier}
       </Text>
     ) : null;
     const whereText = where ? (
-      <Text style={focus ? s.focusLabel : s.inlineLabel} numberOfLines={1} testID={whereId}>
+      <Text style={focus ? s.focusLabel : s.inlineLabel} testID={whereId}>
         {par && focus ? `⇄ ${g.displayName} · ${where}` : where}
       </Text>
-    ) : (
-      <View style={s.fill} />
-    );
+    ) : null;
     return (
       <View
         key={cardKey(g)}
@@ -609,9 +620,9 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
             accessibilityLabel={g.displayName}
             testID={par ? 'parallel-focus-row' : quoting ? 'quoting-focus-row' : ref ? 'reference-focus-row' : 'commentary-focus-row'}
           >
-            {quoting ? quotingBadge() : null}
-            {direct ? scopeBadge(g) : null}
-            {whereText}
+            <Text style={s.headerLine} numberOfLines={1} testID="commentary-header-line">
+              {inlineParts([quoting ? quotingBadge() : null, direct ? scopeBadge(g) : null, whereText])}
+            </Text>
             {ref ? null : pinButton(g)}
           </View>
         ) : (
@@ -639,16 +650,21 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
               <View style={[s.chevron, !open && s.chevronFolded]} testID="commentary-chevron">
                 <ChevronIcon up size={14} color={c.textMuted} />
               </View>
-              <Text
-                style={[s.groupName, ref && s.groupNameReference, { fontFamily: font.bold }]}
-                numberOfLines={1}
-                testID={par ? 'parallel-group-name' : quoting ? 'quoting-group-name' : ref ? 'reference-group-name' : 'commentary-group-name'}
-              >
-                {g.displayName}
+              {/* Name, role, scope and place: spans of one line (one baseline); the place is what an overflow cuts. */}
+              <Text style={s.headerLine} numberOfLines={1} testID="commentary-header-line">
+                {inlineParts([
+                  <Text
+                    key="name"
+                    style={[s.groupName, ref && s.groupNameReference, { fontFamily: font.bold }]}
+                    testID={par ? 'parallel-group-name' : quoting ? 'quoting-group-name' : ref ? 'reference-group-name' : 'commentary-group-name'}
+                  >
+                    {g.displayName}
+                  </Text>,
+                  roleTag,
+                  par ? null : scopeBadge(g),
+                  whereText,
+                ])}
               </Text>
-              {roleTag}
-              {par ? null : scopeBadge(g)}
-              {whereText}
             </Pressable>
             {/* A cross-reference is a book of its own, not a commentator: no ⭐. */}
             {ref ? null : pinButton(g)}
@@ -1062,17 +1078,19 @@ const createStyles = (c: Palette) =>
     sectionTitle: { flex: 1, fontSize: 12, fontWeight: '700', color: c.accent, ...alignRight },
     sectionHint: { fontSize: 11, color: c.textMuted },
     focusRow: { flexDirection: 'row', alignItems: 'center', height: 28, paddingHorizontal: spacing.sm, gap: spacing.xs, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.border },
-    focusLabel: { flex: 1, fontSize: 12, fontWeight: '600', color: c.textMuted, ...alignRight },
-    inlineLabel: { flex: 1, fontSize: 11, color: c.textMuted, ...alignRight },
+    // One header line: every text in it is a span on the same baseline (see inlineParts).
+    headerLine: { flex: 1, minWidth: 0, lineHeight: HEADER_LINE, ...alignRight },
+    focusLabel: { fontSize: 12, fontWeight: '600', color: c.textMuted },
+    inlineLabel: { fontSize: 12, color: c.textMuted },
     cardToggle: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: spacing.xs + 2, paddingStart: spacing.sm, paddingVertical: spacing.sm, minHeight: 40, minWidth: 0 },
-    chevron: { width: 14, height: 14, alignItems: 'center', justifyContent: 'center', opacity: 0.8 },
+    // `top: -2`: on the letters' optical middle (above the line box centre, where the baseline-aligned letters sit).
+    chevron: { width: 14, height: 14, top: -2, alignItems: 'center', justifyContent: 'center', opacity: 0.8 },
     // Folded: ∨ turned a quarter clockwise = pointing left, the reading direction of an RTL row (a rotation, never mirrored).
     chevronFolded: { transform: [{ rotate: '90deg' }] },
-    fill: { flex: 1 },
-    groupName: { flexShrink: 0, maxWidth: '55%', fontSize: 15, fontWeight: '700', color: c.accent, writingDirection: 'rtl' },
+    groupName: { fontSize: 15, fontWeight: '700', color: c.accent },
     // Role / scope names: quiet text beside the name, never a boxed badge.
-    tierTag: { flexShrink: 0, fontSize: 11, color: c.textMuted },
-    scopeTag: { flexShrink: 0, fontSize: 11, color: c.textMuted },
+    tierTag: { fontSize: 12, color: c.textMuted },
+    scopeTag: { fontSize: 12, color: c.textMuted },
     continueBtn: { alignSelf: 'flex-start', marginHorizontal: spacing.sm, marginVertical: spacing.xs, paddingHorizontal: spacing.sm, paddingVertical: 4, borderRadius: radius.sm, backgroundColor: c.accentSoft },
     tierParallel: { color: c.accent },
     // Quoting commentary: a subtle dotted frame + a muted role name (another passage's note, not this one's).
@@ -1088,7 +1106,7 @@ const createStyles = (c: Palette) =>
     sectionReference: { color: c.text },
     // The ⭐ sits on the name's line with a comfortable hit target (hitSlop), no frame.
     pinBtn: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
-    pinText: { fontSize: 17, lineHeight: 20, color: c.textMuted },
+    pinText: { fontSize: 17, lineHeight: HEADER_LINE, color: c.textMuted },
     entry: { paddingHorizontal: spacing.sm, paddingVertical: spacing.xs, gap: 2 },
     entryRow: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.xs },
     entryPath: { flex: 1, fontSize: 12, color: c.textMuted, ...alignRight },

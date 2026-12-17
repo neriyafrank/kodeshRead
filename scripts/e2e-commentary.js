@@ -122,6 +122,26 @@ try {
     await rawTid('copy-open-in-book').click();
   };
   /** Accessible name of a card's header (it still names a direct commentary's block, which the row no longer shows). */
+  /**
+   * Baselines of the texts in a card header (name, role, scope, place): a zero-size inline-block probe appended to each span
+   * sits on that span's baseline. All equal = one line of text, not boxes centred on their own font metrics.
+   */
+  const headerBaselines = (row) =>
+    row.evaluate((r) =>
+      [...r.querySelectorAll('[data-testid$="group-name"], [data-testid$="-tier"], [data-testid="quoting-badge"], [data-testid="quoting-location"], [data-testid="commentary-scope"], [data-testid="parallel-block"], [data-testid="reference-block"]')].map((el) => {
+        const probe = document.createElement('span');
+        probe.style.cssText = 'display:inline-block;width:0;height:0';
+        el.appendChild(probe);
+        const y = probe.getBoundingClientRect().top;
+        probe.remove();
+        return [el.dataset.testid, Math.round(y * 10) / 10];
+      }),
+    );
+  const assertOneBaseline = async (row, what) => {
+    const b = await headerBaselines(row);
+    assert.ok(b.length >= 1 && b.every(([, y]) => Math.abs(y - b[0][1]) <= 0.5), `${what}: every header text on one baseline ${JSON.stringify(b)}`);
+    return b;
+  };
   const headerA11y = (loc) => loc.locator('[data-testid="commentary-group-header"]').getAttribute('aria-label');
   try {
     await page.goto(BASE + '/', { timeout: 180000 });
@@ -183,7 +203,8 @@ try {
       const nb = await row.locator('[data-testid="commentary-group-name"]').boundingBox();
       const pb = await row.locator('[data-testid="commentary-pin"]').boundingBox();
       assert.ok(cb.x > nb.x && nb.x > pb.x && pb.x - rb.x < 40 && rb.x + rb.width - (cb.x + cb.width) < 24, `chevron | name ... ⭐ (${JSON.stringify({ rb, cb, nb, pb })})`);
-      assert.ok(Math.abs(pb.y + pb.height / 2 - (nb.y + nb.height / 2)) <= 4, '⭐ on the name\'s line');
+      assert.ok(Math.abs(pb.y + pb.height / 2 - (nb.y + nb.height / 2)) <= 2, `⭐ centred on the name's line (${pb.y + pb.height / 2} / ${nb.y + nb.height / 2})`);
+      await assertOneBaseline(row, 'direct card');
       assert.ok(rb.height >= 38, `comfortable header height (${rb.height})`);
       const bg = await row.evaluate((e) => getComputedStyle(e).backgroundColor);
       assert.ok(bg === 'rgba(0, 0, 0, 0)' || bg === 'transparent', `no shaded header bar (${bg})`);
@@ -1005,6 +1026,7 @@ try {
     assert.deepStrictEqual(await tid('parallel-tier').allInnerTexts(), ['⇄ מקביל']);
     assert.ok((await tid('parallel-section').innerText()).includes("מקבילים · שבת פרק א'"), await tid('parallel-section').innerText());
     assert.ok((await tid('parallel-block').innerText()).includes("שבת פרק א'"));
+    assert.strictEqual((await assertOneBaseline(page.locator('[data-testid="parallel-card-header"]'), 'parallel card')).length, 3, 'משנה, ⇄ מקביל, its unit');
     assert.strictEqual(await tid('parallel-group-header').getAttribute('aria-expanded'), 'false', 'parallels start folded');
     assert.strictEqual(await tid('parallel-entry').count(), 0);
     assert.ok((await tid('commentary-title').innerText()).includes('מקבילים (1)'), await tid('commentary-title').innerText());
@@ -1145,6 +1167,10 @@ try {
     assert.ok(ruleBg !== 'rgba(0, 0, 0, 0)' && ruleBg !== 'transparent', `themed rule colour (${ruleBg})`);
     assert.deepStrictEqual((await tid('quoting-badge').allInnerTexts()).map((t) => t.trim()), ['פרשנות מצטטת']);
     assert.strictEqual((await tid('quoting-location').innerText()).trim(), 'פרק לז · פסוק ב');
+    // Name, "פרשנות מצטטת", "פרק לז · פסוק ב" (+ אונקלוס's "תרגומים"): the same height, one baseline per header.
+    assert.strictEqual((await assertOneBaseline(page.locator('[data-testid="quoting-card-header"]'), 'quoting card')).length, 3);
+    const onkelosRow = page.locator('[data-testid="commentary-card-header"]').first();
+    assert.strictEqual((await assertOneBaseline(onkelosRow, 'אונקלוס + תרגומים')).length, 2);
     // The direct cards do not repeat לט:ז (the verse being read); the quoting card names WHERE it really is (above).
     assert.strictEqual(await tid('commentary-block').count(), 0, 'no repeated location on the direct cards');
     for (const t of await page.locator('[data-testid="commentary-card-header"]').allInnerTexts()) assert.ok(!/פרק|פסוק|[0-9]/.test(t), `direct header without location / count: "${t}"`);

@@ -11929,7 +11929,11 @@ async function copyFormatTests() {
     assert.ok(!pane.includes('openButton') && !pane.includes('openGroup') && !pane.includes('openBtnParallel'), 'no header open button');
     assert.ok(pane.includes('<ChevronIcon up size={14}') && /chevronFolded: \{ transform: \[\{ rotate: '90deg' \}\] \}/.test(pane), 'chevron: ∨ open, rotated when folded (never mirrored)');
     assert.ok(/cardHeader: \{[^}]*minHeight: 40/.test(pane) && !/cardHeader: \{[^}]*backgroundColor/.test(pane), 'header: a quiet row, comfortable height, no shaded bar');
-    assert.ok(/tierTag: \{ flexShrink: 0, fontSize: 11, color: c\.textMuted \}/.test(pane) && !/scopeTag: \{[^}]*(backgroundColor|borderWidth)/.test(pane), 'role / scope names: plain text, no box');
+    assert.ok(/tierTag: \{ fontSize: 12, color: c\.textMuted \}/.test(pane) && !/scopeTag: \{[^}]*(backgroundColor|borderWidth)/.test(pane), 'role / scope names: plain text, no box');
+    // The header texts are spans of ONE text line (one baseline: the same height whatever their font / size), the ⭐ on its line height.
+    assert.ok(pane.includes('const inlineParts = (parts: ReactNode[])') && (pane.match(/testID="commentary-header-line"/g) || []).length === 2, 'card header + focus row: one text line each');
+    assert.ok(/headerLine: \{[^}]*lineHeight: HEADER_LINE/.test(pane) && /pinText: \{[^}]*lineHeight: HEADER_LINE/.test(pane), 'the ⭐ shares the text line height');
+    assert.ok(!/(groupName|tierTag|scopeTag|inlineLabel): \{[^}]*(flex|maxWidth)/.test(pane), 'no box layout on the spans (they are inline text)');
     assert.ok(/onPress=\{\(\) => togglePinned\(g\.key\)\}\s*hitSlop=\{10\}/.test(pane), '⭐ with a comfortable hit target');
     const header = pane.slice(pane.indexOf('style={s.cardHeader}'), pane.indexOf('{open && g.pending ?'));
     assert.ok(header && !header.includes('onOpenEntry') && !header.includes('↗'), 'nothing in the header navigates');
