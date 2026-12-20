@@ -3,7 +3,8 @@
  * (ללא / עיקריים / הכל) and the download button. `הורד הכל` (toolbar) lives in the tree header.
  */
 import { useMemo } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
+import { Pressable } from '../Pressable';
 
 import { expandWithCommentaries, planDownload } from '../../../shared/bookPack';
 import type { LibraryCatalog } from '../../../shared/libraryCatalog';

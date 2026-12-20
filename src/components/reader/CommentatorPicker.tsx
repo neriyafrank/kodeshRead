@@ -21,7 +21,8 @@
  * right edge, below it; above it only when there is clearly more room there (a short drawer at the bottom of the screen).
  */
 import { useRef, useState, type ComponentRef } from 'react';
-import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import { FlatList, StyleSheet, Text, View } from 'react-native';
+import { Pressable } from '../Pressable';
 
 import { alignRight } from '../../lib/direction';
 import { spacing, type Palette } from '../../theme';

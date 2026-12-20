@@ -2,7 +2,8 @@
  * Progress of the books being downloaded (one line per running job, with ביטול): floats above the screens so a tap on a book
  * anywhere (library, search, links) is answered at once. Hidden when nothing is downloading.
  */
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
+import { Pressable } from '../Pressable';
 
 import { isolateLtr } from '../../lib/direction';
 import { useBookDownloads } from '../../services/bookLibrary';

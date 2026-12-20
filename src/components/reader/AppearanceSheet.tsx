@@ -4,7 +4,8 @@
  * persisted settings store, so the reader behind the sheet re-renders live. The line-height
  * slider sets plain-text leading; visible marks add their own room (shared/typography.js).
  */
-import { Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { Platform, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { Pressable } from '../Pressable';
 
 import { READER_FONTS, readerFont, useReaderFont } from '../../fonts';
 import { FONT_SIZE, LINE_HEIGHT, effectiveLineHeight, useSettings, type ThemeName } from '../../state/settingsStore';

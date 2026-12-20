@@ -11,7 +11,8 @@
  *  - LoadingMoreFooter for pagination.
  */
 import { memo, useEffect, useState } from 'react';
-import { ActivityIndicator, Animated, Easing, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Animated, Easing, Platform, StyleSheet, Text, View } from 'react-native';
+import { Pressable } from '../Pressable';
 
 import type { SearchScope } from '../../../shared/search';
 import { BANNER_DELAY_MS, formatElapsed, stageLabel, type SearchStage } from '../../../shared/searchLifecycle';

@@ -3,7 +3,8 @@
  * and the search are already there, what a tap on a ☁ book does, and that the text search covers installed books only.
  * Home: `library-notice`, Search: `search-library-notice`. "הבנתי" hides one kind for the rest of the session.
  */
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
+import { Pressable } from '../Pressable';
 import { create } from 'zustand';
 
 import { useLibraryNotice } from '../../services/bookAvailability';

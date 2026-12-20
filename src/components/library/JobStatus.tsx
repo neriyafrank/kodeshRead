@@ -1,5 +1,6 @@
 /** Live progress of the running library job (bar + stage + detail + cancel) and its result. */
-import { Alert, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, Platform, StyleSheet, Text, View } from 'react-native';
+import { Pressable } from '../Pressable';
 
 import { isolateLtr } from '../../lib/direction';
 import { useLibraryJobs } from '../../state/libraryJobs';

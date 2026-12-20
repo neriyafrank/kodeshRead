@@ -7,7 +7,8 @@
 import Constants from 'expo-constants';
 import { Stack } from 'expo-router';
 import type { ReactNode } from 'react';
-import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable } from '../components/Pressable';
 
 import { ABOUT } from '../../shared/about';
 import { HomeBackButton } from '../components/HomeBackButton';

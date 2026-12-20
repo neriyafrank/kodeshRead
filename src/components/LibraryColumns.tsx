@@ -24,7 +24,8 @@
  * only while some cloud book is missing (BookAvailability.allInstalled hides it).
  */
 import { useCallback, useDeferredValue, useEffect, useMemo, useReducer, useRef, useState, type ReactElement } from 'react';
-import { ActivityIndicator, FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type LayoutChangeEvent, type ScrollViewInstance } from 'react-native';
+import { ActivityIndicator, FlatList, ScrollView, StyleSheet, Text, TextInput, View, type LayoutChangeEvent, type ScrollViewInstance } from 'react-native';
+import { Pressable } from './Pressable';
 
 import { filterHome, homeSections, type CatalogNode, type LibraryCatalog } from '../../shared/libraryCatalog';
 import { fetchLevel1, hasLevel1, knownPresence, tocPresence, type Level1Entry } from '../../shared/libraryToc';

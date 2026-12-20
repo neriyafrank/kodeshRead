@@ -8,7 +8,8 @@
  * order), the row has a fixed height and the counts use tabular digits, so nothing jumps under the finger.
  */
 import { memo, useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text } from 'react-native';
+import { ScrollView, StyleSheet, Text } from 'react-native';
+import { Pressable } from '../Pressable';
 
 import { createGroupTracker, groupModeFor, type GroupMode, type GroupTracker, type ResultGroup } from '../../../shared/resultGroups';
 import type { SearchRow, SearchScope } from '../../../shared/search';

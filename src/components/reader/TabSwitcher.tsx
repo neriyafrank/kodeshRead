@@ -6,7 +6,8 @@
  * whichever segment is shown. Ghost actions: `סגור הכל` (2+ tabs) / `נקה היסטוריה` (non-empty), both ask for a second tap.
  */
 import { useMemo, useState } from 'react';
-import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { FlatList, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable } from '../Pressable';
 
 import { relativeTimeHe, resolveEntryBook } from '../../../shared/readingHistory';
 import { filterTabs, tabLocation } from '../../../shared/tabs';

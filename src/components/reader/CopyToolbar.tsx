@@ -9,7 +9,8 @@
  */
 import * as Clipboard from 'expo-clipboard';
 import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
-import { Pressable, StyleSheet, Text, View, type ViewStyle } from 'react-native';
+import { StyleSheet, Text, View, type ViewStyle } from 'react-native';
+import { Pressable } from '../Pressable';
 
 import { alignRight } from '../../lib/direction';
 import { radius, spacing, useThemedStyles, type Palette } from '../../theme';
@@ -139,7 +140,7 @@ const createStyles = (c: Palette) =>
     btnTextPrimary: { color: c.surface },
     close: { paddingHorizontal: spacing.sm, height: 30, justifyContent: 'center', marginStart: 'auto' },
     closeText: { fontSize: 14, color: c.textMuted, fontWeight: '600' },
-    pressed: { opacity: 0.75 },
+    pressed: { opacity: 0.6 },
     toastWrap: { position: 'absolute', start: 0, end: 0, bottom: spacing.lg, alignItems: 'center', zIndex: 40 },
     toast: { backgroundColor: c.text, color: c.surface, fontSize: 13, fontWeight: '600', paddingHorizontal: spacing.md, paddingVertical: spacing.xs + 2, borderRadius: 16, overflow: 'hidden' },
   });

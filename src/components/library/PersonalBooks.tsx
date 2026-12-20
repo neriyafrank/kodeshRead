@@ -10,7 +10,8 @@
  *  - a folder's books are loaded only when that folder is expanded, a page at a time.
  */
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Platform, StyleSheet, Text, View } from 'react-native';
+import { Pressable } from '../Pressable';
 
 import { USER_ROOT_NAME } from '../../../shared/sources';
 import { useLibrary } from '../../db/LibraryContext';
@@ -175,7 +176,7 @@ function FolderRow({ folder }: { folder: UserFolderRow }) {
           ))}
           {loading ? <ActivityIndicator color={c.accent} /> : null}
           {!loading && books != null && books.length < count ? (
-            <Pressable onPress={() => void loadMore()} hitSlop={6}>
+            <Pressable onPress={() => loadMore()} hitSlop={6}>
               <Text style={[s.link, s.indent]}>הצג עוד ספרים ({num(count - books.length)} נותרו)</Text>
             </Pressable>
           ) : null}

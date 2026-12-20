@@ -5,7 +5,8 @@
  * vocalized text. Each pill shows only when the open book has those marks (`hasNikud` / `hasTaamim`, detected on the
  * raw text); the saved preferences are never touched.
  */
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
+import { Pressable } from '../Pressable';
 
 import { useSettings } from '../../state/settingsStore';
 import { radius, spacing, useThemedStyles, type Palette } from '../../theme';

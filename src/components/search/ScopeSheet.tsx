@@ -11,7 +11,8 @@
  */
 import { FlashList } from '@shopify/flash-list';
 import { useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { Pressable } from '../Pressable';
 
 import { filterTree, titleMatches, treeBookIds, type CatalogNode, type LibraryCatalog } from '../../../shared/libraryCatalog';
 import { booksScope, type SearchScope } from '../../../shared/search';

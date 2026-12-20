@@ -4,7 +4,8 @@
  * name (no book counts: numbers live exclusively on the results filter bar); a preset that resolved to no
  * books is dimmed. Themed, RTL (the first chip sits at the start/right edge).
  */
-import { ScrollView, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable } from '../Pressable';
 
 import { alignRight } from '../../lib/direction';
 import { spacing, useThemedStyles, type Palette } from '../../theme';

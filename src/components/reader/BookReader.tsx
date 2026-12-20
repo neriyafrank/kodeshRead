@@ -44,7 +44,6 @@ import {
   Animated,
   AppState,
   Platform,
-  Pressable,
   StyleSheet,
   Text,
   View,
@@ -53,6 +52,7 @@ import {
   type NativeSyntheticEvent,
   type ViewStyle,
 } from 'react-native';
+import { Pressable } from '../Pressable';
 
 import {
   estimateItemSize,
@@ -1035,7 +1035,14 @@ const ParagraphView = memo(function ParagraphView({ row, typo, selected, onPress
       onPress={() => onPress(row)}
       onLongPress={() => onLongPress(row)}
       delayLongPress={450}
-      style={[styles.row, selected && { backgroundColor: c.selection }, marked && { backgroundColor: c.accentSoft }]}
+      unstable_pressDelay={120}
+      style={({ pressed }) => [
+        styles.row,
+        // Tap feedback: a quiet tint (never dimmed text), after a short delay so a scroll never flashes it.
+        pressed && !selected && !marked && { backgroundColor: c.surfaceMuted },
+        selected && { backgroundColor: c.selection },
+        marked && { backgroundColor: c.accentSoft },
+      ]}
       accessibilityHint={links ? `${links} מפרשים` : undefined}
       accessibilityState={selected ? { selected: true } : undefined}
       aria-selected={selected || undefined}

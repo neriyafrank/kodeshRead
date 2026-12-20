@@ -5,7 +5,8 @@
  */
 import * as Clipboard from 'expo-clipboard';
 import { useEffect, useState } from 'react';
-import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, StyleSheet, Text, View } from 'react-native';
+import { Pressable } from '../Pressable';
 
 import { alignRight } from '../../lib/direction';
 import { radius, spacing, useThemedStyles, type Palette } from '../../theme';
@@ -49,7 +50,7 @@ export function ErrorDetails({ diagnostic, context, testID = 'error-details' }: 
       <Text style={s.code} selectable testID={`${testID}-text`}>
         {diagnostic}
       </Text>
-      <Pressable onPress={() => void copy()} style={({ pressed }) => [s.button, pressed && s.pressed]} accessibilityRole="button" testID={`${testID}-copy`}>
+      <Pressable onPress={() => copy()} style={({ pressed }) => [s.button, pressed && s.pressed]} accessibilityRole="button" testID={`${testID}-copy`}>
         <Text style={s.buttonText}>{copied === 'ok' ? 'הועתק ✓' : copied === 'fail' ? 'ההעתקה נכשלה — סמנו את הטקסט ידנית' : 'העתק פרטי שגיאה'}</Text>
       </Pressable>
     </View>
@@ -63,5 +64,5 @@ const createStyles = (c: Palette) =>
     code: { fontSize: 12, color: c.text, writingDirection: 'ltr', fontFamily: Platform.OS === 'web' ? 'monospace' : undefined },
     button: { alignSelf: 'flex-start', borderWidth: 1, borderColor: c.danger, borderRadius: radius.sm, paddingVertical: spacing.xs, paddingHorizontal: spacing.md },
     buttonText: { fontSize: 13, fontWeight: '700', color: c.danger },
-    pressed: { opacity: 0.8 },
+    pressed: { opacity: 0.6 },
   });

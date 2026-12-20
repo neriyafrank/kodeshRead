@@ -10,7 +10,8 @@
  * scroll offsets are plain LTR numbers on every platform (see src/lib/direction.ts).
  */
 import { useEffect, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View, type LayoutChangeEvent, type ScrollViewInstance } from 'react-native';
+import { ScrollView, StyleSheet, Text, View, type LayoutChangeEvent, type ScrollViewInstance } from 'react-native';
+import { Pressable } from '../Pressable';
 
 import { tabSubtitle } from '../../../shared/tabs';
 import { partBookTitle } from '../../../shared/bookParts';

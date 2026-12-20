@@ -56,7 +56,6 @@ import { Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore, t
 import {
   ActivityIndicator,
   FlatList,
-  Pressable,
   StyleSheet,
   Text,
   TextInput,
@@ -64,6 +63,7 @@ import {
   type AccessibilityActionEvent,
   type GestureResponderEvent,
 } from 'react-native';
+import { Pressable } from '../Pressable';
 
 import { formatCopy } from '../../../shared/copyFormat';
 import { groupKey, type CommentaryGroup, type LinkedEntry } from '../../../shared/commentary';

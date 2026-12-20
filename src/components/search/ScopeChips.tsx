@@ -3,7 +3,8 @@
  * four), a larger selection collapses into "נבחרו N ספרים" + "נקה". Shown under the scope button
  * on Simple Search and Advanced Search.
  */
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
+import { Pressable } from '../Pressable';
 
 import { booksScope, type SearchScope } from '../../../shared/search';
 import { alignRight } from '../../lib/direction';

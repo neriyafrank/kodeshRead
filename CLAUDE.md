@@ -580,6 +580,16 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > `tap feedback:`), `e2e:library` (boot shell), `e2e:reader` (cached TOC re-open, rapid open / close), `e2e:commentary` (rapid
 > paragraph taps), `e2e:search` (rapid typing).
 
+> **Tap feedback everywhere (`src/components/Pressable.tsx`, no schema change):** the app's ONLY pressable: every `.tsx` imports
+> `Pressable` from it, never from `react-native` (no `Touchable*`; source-guarded). Rules in `shared/tapFeedback.js`: a plain
+> `style` gets the pressed dim (`PRESSED_OPACITY` 0.55); a `({ pressed }) =>` style draws its own (component `pressed` styles are
+> 0.6-0.7); `feedback="none"` = no look (the 3 `Overlay.tsx` backdrops). An `onPress` that RETURNS a Promise = busy until it settles:
+> held pressed look / `BUSY_OPACITY`, `aria-busy` + `accessibilityState.busy`, further taps ignored (no double submit), an accent
+> `ActivityIndicator` (`tap-busy`) after `SPINNER_DELAY_MS` (150). So pass async handlers as `onPress={() => work()}`, not
+> `() => void work()` (keep `void` only for long jobs with their own progress UI: imports, corpus downloads). Reader paragraphs: a
+> `surfaceMuted` tint after `unstable_pressDelay` 120 (never dimmed text, no flash while scrolling). No haptics (VIBRATE is
+> blocked). Self-tested (`tap feedback: every pressable ...`).
+
 > **Performance benchmark & hot paths (`npm run perf:bench`):** `scripts/perf-bench.js` times the 4 core flows (library open /
 > catalog / filter / Quick Jump warm-up, daily-study resolve + jump, reader first window / scroll / on-open background work, Quick
 > Jump lookups / typing / deep jump) cold + warm over node:sqlite with the app's read PRAGMAs (`shared/dbPragmas.js`: query_only,

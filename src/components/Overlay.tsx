@@ -5,7 +5,8 @@
  *  - <Popover>: a dropdown panel anchored under a trigger (commentary drawer's commentator list)
  */
 import { useEffect, useState, type ReactNode } from 'react';
-import { Animated, Easing, I18nManager, Modal, Platform, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { Animated, Easing, I18nManager, Modal, Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { Pressable } from './Pressable';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { radius, useAppTheme } from '../theme';
@@ -53,7 +54,7 @@ export function BottomSheet({ visible, onClose, children, testID }: OverlayProps
   return (
     <Modal transparent visible animationType="none" onRequestClose={onClose} statusBarTranslucent navigationBarTranslucent>
       <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: c.backdrop, opacity: progress }]}>
-        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="סגור" />
+        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} feedback="none" accessibilityLabel="סגור" />
       </Animated.View>
       <Animated.View
         testID={testID}
@@ -98,7 +99,7 @@ export function SideDrawer({ visible, onClose, children, testID, maxWidth = 380,
   return (
     <Modal transparent visible animationType="none" onRequestClose={onClose} statusBarTranslucent navigationBarTranslucent>
       <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: c.backdrop, opacity: progress }]}>
-        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="סגור" />
+        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} feedback="none" accessibilityLabel="סגור" />
       </Animated.View>
       <Animated.View
         testID={testID}
@@ -178,7 +179,7 @@ export function Popover({
   const horizontal = Platform.OS === 'web' ? { right: p.rightGap } : I18nManager.isRTL ? { start: p.rightGap } : { left: W - p.rightGap - panelW };
   return (
     <Modal transparent visible animationType="none" onRequestClose={onClose} statusBarTranslucent navigationBarTranslucent>
-      <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel={closeLabel ?? 'סגור'} testID={backdropTestID} />
+      <Pressable style={StyleSheet.absoluteFill} onPress={onClose} feedback="none" accessibilityLabel={closeLabel ?? 'סגור'} testID={backdropTestID} />
       <View
         style={[styles.popover, { backgroundColor: c.surface, borderColor: c.border, width: panelW, maxHeight: p.maxHeight }, horizontal, p.down ? { top: p.top } : { bottom: p.bottom }]}
         testID={testID}

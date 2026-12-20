@@ -1,6 +1,7 @@
 import { Redirect, Stack } from 'expo-router';
 import { useCallback } from 'react';
-import { Alert, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, Platform, StyleSheet, Text, View } from 'react-native';
+import { Pressable } from '../components/Pressable';
 
 import { homeLayout } from '../../shared/homeLayout';
 import { shouldShowOnboarding } from '../../shared/onboarding';

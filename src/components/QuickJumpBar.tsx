@@ -7,7 +7,8 @@
  * "פרשת וישלח · שני (בראשית ל״ב:י״ד)", right-aligned.
  */
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
-import { Keyboard, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Keyboard, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable } from './Pressable';
 
 import { resolveReference, type JumpResult } from '../../shared/quickJump';
 import { titleMatcher, type CatalogNode } from '../../shared/libraryCatalog';

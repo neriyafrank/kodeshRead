@@ -31,7 +31,8 @@
  * The drawer navigates the current book only ("לימוד יומי" lives on the Library screen).
  */
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
-import { ActivityIndicator, FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions, type LayoutChangeEvent, type ScrollViewInstance } from 'react-native';
+import { ActivityIndicator, FlatList, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions, type LayoutChangeEvent, type ScrollViewInstance } from 'react-native';
+import { Pressable } from '../Pressable';
 
 import { normalizeHebrew } from '../../../shared/hebrew';
 import { groupTocTree } from '../../../shared/halachaTopics';

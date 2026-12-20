@@ -9,7 +9,8 @@
  * Groups and book sets: shared/corpusDownload.js.
  */
 import { useMemo, useState } from 'react';
-import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Platform, StyleSheet, Text, View } from 'react-native';
+import { Pressable } from '../Pressable';
 
 import { SLICES_MAX_BYTES } from '../../../shared/bookPack';
 import { checkState, corpusGroups, groupBookIds, groupStatus, selectionBookIds, statusText, toggleSelection, type CommentaryLevel, type CorpusGroup } from '../../../shared/corpusDownload';
@@ -237,7 +238,7 @@ const createStyles = (c: Palette) =>
     danger: { borderWidth: 1, borderColor: c.danger, borderRadius: radius.md, paddingVertical: spacing.md, paddingHorizontal: spacing.md, alignItems: 'center' },
     dangerText: { color: c.danger, fontSize: 14, fontWeight: '700' },
     off: { opacity: 0.45 },
-    pressed: { opacity: 0.8 },
+    pressed: { opacity: 0.6 },
     error: { color: c.danger, fontSize: 14, ...alignRight },
     link: { color: c.accent, fontSize: 14, fontWeight: '600', ...alignRight },
   });

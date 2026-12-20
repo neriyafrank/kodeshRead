@@ -3,7 +3,8 @@
  * breadcrumb, then a snippet around the first hit with matched words emphasized.
  */
 import { memo, useMemo } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
+import { Pressable } from '../Pressable';
 
 import { RLM, needsRtlMark } from '../../../shared/reader';
 import { buildKwic, formatTocPath, type SearchRow } from '../../../shared/search';

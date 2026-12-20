@@ -11,7 +11,8 @@
  */
 import { Stack } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Image, type NativeScrollEvent, type NativeSyntheticEvent, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, Image, type NativeScrollEvent, type NativeSyntheticEvent, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Pressable } from '../components/Pressable';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { libraryAction, libraryState } from '../../shared/libraryRelease';
@@ -332,7 +333,7 @@ const createStyles = (c: Palette) =>
     link: { color: c.accent, fontSize: 15, fontWeight: '600', textAlign: 'center' },
     later: { alignSelf: 'center', paddingVertical: spacing.sm },
     disabled: { opacity: 0.5 },
-    pressed: { opacity: 0.8 },
+    pressed: { opacity: 0.6 },
   });
 
 // A render error in this screen shows the Hebrew error screen (נסה שוב / חזור לספרייה), never a blank one.

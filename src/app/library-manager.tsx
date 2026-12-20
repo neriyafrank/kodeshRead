@@ -9,7 +9,8 @@ import { Stack } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import { HomeBackButton } from '../components/HomeBackButton';
 import { useAppNav } from '../lib/appNav';
-import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable } from '../components/Pressable';
 
 import { friendlyErrorMessage } from '../../shared/networkStatus';
 import { USER_ROOT_NAME } from '../../shared/sources';
@@ -195,7 +196,7 @@ export default function LibraryManagerScreen() {
               </Pressable>
             ) : null}
             <View style={s.btnRow}>
-              <Button label="בדוק כתובת" onPress={() => void onCheck()} disabled={busy || check.status === 'checking'} kind="secondary" testID="check-url" />
+              <Button label="בדוק כתובת" onPress={() => onCheck()} disabled={busy || check.status === 'checking'} kind="secondary" testID="check-url" />
               <Button label="הורד והתקן מהכתובת" onPress={() => void onDownload()} disabled={busy || check.status === 'checking' || isWeb} testID="download-core" />
             </View>
             {check.status === 'checking' ? <ActivityIndicator color={c.accent} style={{ marginTop: spacing.sm }} /> : null}
@@ -310,7 +311,7 @@ const createStyles = (c: Palette) =>
     btnSecondary: { backgroundColor: 'transparent', borderWidth: 1.5, borderColor: c.accent },
     btnDanger: { backgroundColor: 'transparent', borderWidth: 1, borderColor: c.danger },
     btnDisabled: { opacity: 0.45 },
-    btnPressed: { opacity: 0.8 },
+    btnPressed: { opacity: 0.6 },
     btnText: { color: c.surface, fontSize: 15, fontWeight: '700' },
     btnTextAlt: { color: c.accent },
     btnTextDanger: { color: c.danger },

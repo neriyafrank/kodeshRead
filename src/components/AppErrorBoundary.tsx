@@ -14,7 +14,8 @@ import * as Clipboard from 'expo-clipboard';
 import Constants from 'expo-constants';
 import { Stack, type ErrorBoundaryProps } from 'expo-router';
 import { useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable } from './Pressable';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { formatErrorReport } from '../../shared/errorReport';
@@ -81,7 +82,7 @@ export function ErrorScreen({ error, onRetry, onHome, where }: { error: Error; o
       {open ? (
         <View style={s.details}>
           {/* Copy first: the details can be long, the button stays in reach without scrolling. */}
-          <Pressable onPress={() => void copy()} style={({ pressed }) => [s.copy, pressed && s.pressed]} accessibilityRole="button" testID="error-copy">
+          <Pressable onPress={() => copy()} style={({ pressed }) => [s.copy, pressed && s.pressed]} accessibilityRole="button" testID="error-copy">
             <Text style={s.copyText}>{copied === 'ok' ? 'הועתק ✓' : copied === 'fail' ? 'ההעתקה נכשלה: סמנו את הטקסט ידנית' : 'העתק פרטי שגיאה'}</Text>
           </Pressable>
           {/* Technical text: left-to-right, selectable (long-press to copy part of it). */}
@@ -135,7 +136,7 @@ const createStyles = (c: Palette) =>
     primaryText: { fontSize: 17, fontWeight: '700', color: c.background },
     secondary: { minHeight: 48, borderRadius: radius.md, borderWidth: 1.5, borderColor: c.accent, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.lg },
     secondaryText: { fontSize: 17, fontWeight: '700', color: c.accent },
-    pressed: { opacity: 0.8 },
+    pressed: { opacity: 0.6 },
     toggle: { minHeight: 44, justifyContent: 'center', marginTop: spacing.sm },
     toggleText: { fontSize: 14, fontWeight: '600', color: c.textMuted, ...alignRight },
     details: { padding: spacing.sm, borderRadius: radius.sm, borderWidth: 1, borderColor: c.border, backgroundColor: c.surfaceMuted, gap: spacing.sm },

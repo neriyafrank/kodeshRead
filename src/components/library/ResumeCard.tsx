@@ -3,7 +3,8 @@
  * stopped before finishing (paused, or the app was killed): progress so far, skipped
  * malformed files, and Resume / Discard & Reset.
  */
-import { Alert, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, Platform, StyleSheet, Text, View } from 'react-native';
+import { Pressable } from '../Pressable';
 
 import { useLibraryActions } from '../../services/libraryActions';
 import { useInterruptedImports } from '../../services/ingestionLifecycle';
@@ -101,5 +102,5 @@ const createStyles = (c: Palette) =>
     primaryText: { color: c.surface, fontSize: 15, fontWeight: '700' },
     danger: { flexGrow: 1, borderWidth: 1, borderColor: c.danger, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center' },
     dangerText: { color: c.danger, fontSize: 15, fontWeight: '700' },
-    pressed: { opacity: 0.8 },
+    pressed: { opacity: 0.6 },
   });

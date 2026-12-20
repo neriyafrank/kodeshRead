@@ -2,7 +2,8 @@
  * No library on the device yet: welcome card with the ways to get books (a tap on any book downloads it; a whole library
  * from the cloud; personal files).
  */
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
+import { Pressable } from '../Pressable';
 
 import { isWeb } from '../../db/library';
 import { useLibraryJobs } from '../../state/libraryJobs';
@@ -60,5 +61,5 @@ const createStyles = (c: Palette) =>
     secondaryText: { color: c.accent, fontSize: 17, fontWeight: '700', writingDirection: 'rtl' },
     hintMuted: { color: c.textMuted, fontSize: 13, writingDirection: 'rtl' },
     disabled: { opacity: 0.5 },
-    pressed: { opacity: 0.8 },
+    pressed: { opacity: 0.6 },
   });

@@ -3,7 +3,8 @@
  * published copy changed (only those books are fetched again), download the whole library, remove the downloaded books.
  */
 import { useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
+import { Pressable } from '../Pressable';
 import { OFFLINE_MESSAGE, friendlyErrorMessage, isOfflineError } from '../../../shared/networkStatus';
 
 import { useLibrary, useLibraryController } from '../../db/LibraryContext';
@@ -105,7 +106,7 @@ export function DownloadedBooksCard() {
         </Pressable>
       ) : null}
       {index ? null : (
-        <Pressable onPress={() => void fresh()} accessibilityRole="button" testID="downloaded-index-retry">
+        <Pressable onPress={() => fresh()} accessibilityRole="button" testID="downloaded-index-retry">
           <Text style={s.msg}>רשימת הספרים בענן לא נטענה (בדקו חיבור) · נסה שוב</Text>
         </Pressable>
       )}

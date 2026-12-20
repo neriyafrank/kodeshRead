@@ -4,7 +4,8 @@
  * brings the main commentaries at once (shared/missingLinks.js).
  */
 import { useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { Pressable } from '../Pressable';
 
 import { findMissingPartners, type MissingBook, type MissingPartners } from '../../../shared/missingLinks';
 import { useLibrary } from '../../db/LibraryContext';

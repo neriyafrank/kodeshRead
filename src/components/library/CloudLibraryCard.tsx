@@ -13,7 +13,8 @@
  * "המשך הורדה" (continues from the saved bytes; with a newer cloud build it starts that one instead) and "בטל הורדה".
  */
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, AppState, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, AppState, Platform, StyleSheet, Text, View } from 'react-native';
+import { Pressable } from '../Pressable';
 
 import { libraryAction, libraryState, STAGE_TITLES, type Plan } from '../../../shared/libraryRelease';
 import { formatBytes, packageOf, planPackages, type CloudManifest } from '../../../shared/multipart';
@@ -428,5 +429,5 @@ const createStyles = (c: Palette) =>
     primaryText: { color: c.surface, fontSize: 17, fontWeight: '700', ...alignRight },
     hintOnAccent: { color: c.surface, opacity: 0.85, fontSize: 13, ...alignRight },
     disabled: { opacity: 0.5 },
-    pressed: { opacity: 0.8 },
+    pressed: { opacity: 0.6 },
   });

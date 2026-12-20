@@ -14137,4 +14137,68 @@ async function startupResponsivenessTests() {
       assert.ok(/\(\{ pressed \}\) =>/.test(tag), `${id} has a pressed style`);
     }
   });
+
+  await check('tap feedback: every pressable shows a pressed look; a tap that starts async work stays busy until it ends', async () => {
+    const tf = require('../shared/tapFeedback');
+    // Pressed look: a plain style gets the default dim; a style function draws its own; 'none' = nothing.
+    assert.deepStrictEqual(tf.feedbackStyle({ pressed: true, busy: false, custom: false }), { opacity: tf.PRESSED_OPACITY });
+    assert.strictEqual(tf.feedbackStyle({ pressed: false, busy: false, custom: false }), null);
+    assert.strictEqual(tf.feedbackStyle({ pressed: true, busy: false, custom: true }), null, 'a style function keeps its own pressed look');
+    assert.strictEqual(tf.feedbackStyle({ pressed: true, busy: true, custom: false, feedback: 'none' }), null, 'backdrops opt out');
+    assert.deepStrictEqual(tf.feedbackStyle({ pressed: false, busy: true, custom: false }), { opacity: tf.BUSY_OPACITY }, 'busy stays dimmed after release');
+    assert.ok(tf.PRESSED_OPACITY <= 0.6 && tf.SPINNER_DELAY_MS > 0 && tf.SPINNER_DELAY_MS <= 300);
+    // A style / children function sees pressed: true while busy (its own pressed look is held).
+    assert.deepStrictEqual(tf.effectiveState({ pressed: false, hovered: true }, true), { pressed: true, hovered: true });
+    const st = { pressed: false };
+    assert.strictEqual(tf.effectiveState(st, false), st);
+    // runTap: sync handlers never go busy; a Promise = busy until it settles (resolve or reject); taps while busy are ignored.
+    const log = [];
+    let calls = 0;
+    assert.strictEqual(tf.runTap({ busy: false, handler: () => { calls++; }, setBusy: (b) => log.push(b) }), false);
+    assert.strictEqual(tf.runTap({ busy: false, handler: null, setBusy: (b) => log.push(b) }), false);
+    let finish;
+    const started = tf.runTap({ busy: false, handler: (x) => { calls++; assert.strictEqual(x, 'evt'); return new Promise((r) => (finish = r)); }, args: ['evt'], setBusy: (b) => log.push(b) });
+    assert.ok(started && calls === 2);
+    assert.deepStrictEqual(log, [true]);
+    assert.strictEqual(tf.runTap({ busy: true, handler: () => { calls++; }, setBusy: () => {} }), false);
+    assert.strictEqual(calls, 2, 'a second tap while busy is ignored (no double submit)');
+    finish();
+    await new Promise((r) => setImmediate(r));
+    assert.deepStrictEqual(log, [true, false]);
+    const log2 = [];
+    tf.runTap({ busy: false, handler: () => Promise.reject(new Error('x')), setBusy: (b) => log2.push(b) });
+    await new Promise((r) => setImmediate(r));
+    assert.deepStrictEqual(log2, [true, false], 'a rejected tap ends busy too (and is handled)');
+    const log3 = [];
+    tf.runTap({ busy: false, handler: () => Promise.resolve(), setBusy: (b) => log3.push(b), alive: () => false });
+    await new Promise((r) => setImmediate(r));
+    assert.deepStrictEqual(log3, [true], 'no state update after unmount');
+
+    // Source guards: react-native's Pressable / Touchable* are never used directly; the wrapper is the only pressable.
+    const files = [];
+    const walk = (d) => {
+      for (const e of fs.readdirSync(path.join(ROOT, d), { withFileTypes: true })) {
+        const rel = path.join(d, e.name);
+        if (e.isDirectory()) walk(rel);
+        else if (/\.tsx?$/.test(e.name)) files.push(rel);
+      }
+    };
+    walk('src');
+    for (const f of files) {
+      const text = src(f);
+      if (f.endsWith(path.join('components', 'Pressable.tsx'))) continue;
+      const rn = (text.match(/import \{([^}]*)\} from 'react-native';/s) || [, ''])[1];
+      assert.ok(!/\bPressable\b/.test(rn), `${f}: Pressable comes from src/components/Pressable`);
+      assert.ok(!/\b(TouchableOpacity|TouchableHighlight|TouchableWithoutFeedback|TouchableNativeFeedback)\b/.test(text), `${f}: no Touchable* (use Pressable)`);
+      if (/<Pressable\b/.test(text)) assert.ok(/import \{ Pressable \} from '[./]+(components\/)?Pressable';/.test(text), `${f}: imports the wrapper`);
+    }
+    const wrapper = src('src/components/Pressable.tsx');
+    assert.ok(/from '\.\.\/\.\.\/shared\/tapFeedback'/.test(wrapper) && /aria-busy=\{busy !== 0 \|\| undefined\}/.test(wrapper) && /ActivityIndicator/.test(wrapper), 'wrapper: shared rules, aria-busy, spinner');
+    // Backdrops never flash; reader paragraphs get a quiet delayed tint (no dimmed text while scrolling).
+    const overlay = src('src/components/Overlay.tsx');
+    assert.strictEqual((overlay.match(/StyleSheet\.absoluteFill\} onPress=\{onClose\} feedback="none"/g) || []).length, 3, 'Overlay backdrops opt out');
+    const reader = src('src/components/reader/BookReader.tsx');
+    const row = reader.slice(reader.indexOf('const body = ('), reader.indexOf('testID={`para-${row.line_index}`}'));
+    assert.ok(/unstable_pressDelay=\{120\}/.test(row) && /pressed && !selected && !marked && \{ backgroundColor: c\.surfaceMuted \}/.test(row), 'reader row: delayed tint');
+  });
 }
