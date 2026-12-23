@@ -314,6 +314,22 @@ function applyVocalization(text, opts) {
   return text == null ? '' : String(text);
 }
 
+/**
+ * Older Otzaria library builds (the Sivan22/otzaria-library text, still on devices that downloaded the library
+ * before the 17 Dec 2026 rebuild) carry the source's parenthesis placeholders: "SB" for "(" and "SE" for ")"
+ * ("מיום הראשון SBוSE עד", "SBבדבר אחרSE", "<b>SBאתינא</b>)"). The current library already has real
+ * parentheses. Only a placeholder that touches Hebrew (or a tag / quote) on its inner side and no Latin letter on
+ * its outer side (one space between is allowed) is restored, so Latin text such as "SBS" or "USE" is never touched. No lookbehind (Hermes-safe).
+ */
+const PAREN_OPEN_MARK_RE = /(^|[^A-Za-z])SB(?= ?[\u0590-\u05FF<["'״׳])/g;
+const PAREN_CLOSE_MARK_RE = /([\u0590-\u05FF>\]"'״׳.,:;!?] ?)SE(?![A-Za-z])/g;
+function restoreParenMarkers(text) {
+  if (!text) return text == null ? '' : String(text);
+  const t = String(text);
+  if (t.indexOf('SB') === -1 && t.indexOf('SE') === -1) return t;
+  return t.replace(PAREN_OPEN_MARK_RE, '$1(').replace(PAREN_CLOSE_MARK_RE, '$1)');
+}
+
 /** Hebrew numerals (gematria) <-> integers, used for numeric fallbacks. */
 const GEMATRIA = { א: 1, ב: 2, ג: 3, ד: 4, ה: 5, ו: 6, ז: 7, ח: 8, ט: 9, י: 10, כ: 20, ל: 30, מ: 40, נ: 50, ס: 60, ע: 70, פ: 80, צ: 90, ק: 100, ר: 200, ש: 300, ת: 400 };
 
@@ -371,4 +387,5 @@ module.exports = {
   stripCantillationMarks,
   stripNikkudMarks,
   applyVocalization,
+  restoreParenMarkers,
 };

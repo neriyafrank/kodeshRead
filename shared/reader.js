@@ -7,7 +7,7 @@
 'use strict';
 
 const { adapterForBook } = require('./sources');
-const { applyVocalization, stripCantillationMarks } = require('./hebrew');
+const { applyVocalization, stripCantillationMarks, restoreParenMarkers } = require('./hebrew');
 
 /** Inline tags the reader renders (everything else is stripped, keeping its text). */
 const SAFE_TAGS = ['b', 'strong', 'i', 'em', 'u', 'small', 'big', 'sup', 'sub'];
@@ -55,7 +55,8 @@ function collapseDuplicateLeadingMarker(text) {
 /** display_text from the DB -> string ready for <RichText>. */
 function prepareDisplayText(html, opts) {
   // Tags carry no Hebrew marks, so stripping the whole sanitized HTML is safe.
-  let out = collapseDuplicateLeadingMarker(applyVocalization(sanitizeInlineHtml(html), opts));
+  // Older library builds still hold the source's "SB" / "SE" parenthesis placeholders (shared/hebrew.js).
+  let out = collapseDuplicateLeadingMarker(applyVocalization(sanitizeInlineHtml(restoreParenMarkers(html)), opts));
   if (needsRtlMark(out) && out[0] !== RLM) out = RLM + out;
   return out;
 }

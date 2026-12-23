@@ -28,7 +28,7 @@
  */
 'use strict';
 
-const { normalizeHebrew, stripHtml, decodeEntities, applyVocalization } = require('./hebrew');
+const { normalizeHebrew, stripHtml, decodeEntities, applyVocalization, restoreParenMarkers } = require('./hebrew');
 const { sourcesOf, sourceForId, sourcesForCategory } = require('./sources');
 const dict = require('./hebrewTorahDict');
 const hs = require('./hebrewSearch');
@@ -705,7 +705,7 @@ function buildKwic(displayText, terms, opts) {
   const after = (opts && opts.after) || 16;
   // Same display toggles as the reader; hits are found on normalized words, so hidden
   // nikkud / cantillation never changes what is highlighted.
-  const text = applyVocalization(decodeEntities(stripHtml(String(displayText || ''))).replace(/\s+/g, ' ').trim(), opts);
+  const text = applyVocalization(decodeEntities(stripHtml(restoreParenMarkers(String(displayText || '')))).replace(/\s+/g, ' ').trim(), opts);
   const matcher = makeTermMatcher(terms);
   // Words + separators (whitespace, maqaf, paseq) alternate in `parts`.
   const parts = text.split(/(\s+|[־׀])/);
