@@ -1848,6 +1848,15 @@ async function auditFixTests() {
       await expectJump(db, index, 'שבת דף ב עמוד ב', 'שבת', await line('שבת', 'דף ב:'));
       await expectJump(db, index, 'ר"ה טז.', 'ראש השנה', await line('ראש השנה', 'דף טז.'));
     });
+    await check('quick jump: a bare "תוס" before the tractate reaches Tosafot (as in the Responsa Project), "תוספתא" is untouched', async () => {
+      await expectJump(db, index, "תוס' שבת ב.", 'תוספות על שבת', await line('תוספות על שבת', 'דף ב.'));
+      await expectJump(db, index, 'תוס שבת ב.', 'תוספות על שבת', await line('תוספות על שבת', 'דף ב.'));
+      assert.ok(!dict.isAbbreviationWord('תוס'), 'only in quick jump: the home filter still reads "תוס" as the start of a word');
+      const raws = (q) => require('../shared/quickJump').rawTokens(q).map((w) => w.raw);
+      assert.deepStrictEqual(raws('תוס שבת'), ["תוס'", 'שבת']);
+      assert.deepStrictEqual(raws('תוס'), ['תוס'], 'alone it may still be the start of תוספתא');
+      assert.deepStrictEqual(raws('רשי תוס'), ['רשי', 'תוס']);
+    });
     await check('quick jump: a chapter that does not exist is "לא נמצא" (בראשית נא א / בראשית נא / 51:1), never a "(נא)" marker of another chapter', async () => {
       for (const q of ['בראשית נא א', 'בראשית נא', 'בראשית 51:1']) {
         const res = await resolveReference(db, index, q);
@@ -4409,7 +4418,8 @@ async function libraryCatalogTests() {
         // == the union of the three single-book searches, in id order.
         const union = [];
         for (const id of [bereshit, shabbat, rashiShabbat]) union.push(...(await run(plan, { kind: 'book', bookId: id, title: '' }, true)));
-        assert.deepStrictEqual(fts, union.sort((a, b) => a - b), `${q}: union of single-book searches`);
+        // (exact hits rank first, so compare the sets)
+        assert.deepStrictEqual([...fts].sort((a, b) => a - b), union.sort((a, b) => a - b), `${q}: union of single-book searches`);
         const books = new Set(fts.length ? (await db.all(`SELECT DISTINCT book_id FROM paragraphs WHERE id IN (${fts.join(',')})`)).map((r) => Number(r.book_id)) : []);
         for (const b of books) assert.ok([bereshit, shabbat, rashiShabbat].includes(b), `${q}: row from outside the scope (${b})`);
         const c1 = await search.countPlan(db, plan, { scope, cap: 100000, fts: true });
@@ -4486,25 +4496,30 @@ async function advancedSearchTests() {
   const adv = (q, o) => hs.buildQuery(q, { ...A, ...(o || {}) });
   const toks = (s) => hs.toTokens(s);
 
-  await check('search modes: Simple Search is literal, Advanced Search has the exact defaults', () => {
+  await check('search modes: Simple Search takes the prefix letters only, Advanced Search has the exact defaults', () => {
     for (const k of ['prefixesAndSuffixes', 'pleneDefective', 'acronyms', 'operators']) assert.strictEqual(hs.SIMPLE_DEFAULTS[k], false, `simple ${k}`);
+    assert.strictEqual(hs.SIMPLE_DEFAULTS.prefixes, true, 'simple: prefix letters');
+    assert.strictEqual(A.prefixes, false, 'advanced: its own toggle decides');
     assert.strictEqual(hs.SIMPLE_DEFAULTS.proximity.mode, 'paragraph');
     assert.deepStrictEqual(
       { p: A.prefixesAndSuffixes, k: A.pleneDefective, r: A.acronyms, prox: A.proximity.mode },
       { p: true, k: false, r: false, prox: 'paragraph' },
     );
     assert.ok(!('aramaicEquiv' in A) && !('aramaicEquiv' in hs.SIMPLE_DEFAULTS), 'no Hebrew <-> Aramaic option');
-    // Simple: every word as typed, no expansion, no operators (punctuation is sanitized away).
+    // Simple: every word as typed or with the prefix letters (exact hits first), no suffixes, no operators.
     const s = hs.buildQuery('שבת');
-    assert.strictEqual(s.match, '"שבת"');
-    assert.deepStrictEqual(s.terms, ['שבת']);
-    assert.ok(!s.exact && !s.hasExpansions && !s.needsVerify);
-    for (const q of ['שולחן', 'ב"ד', 'מותר', 'ושבתות']) assert.ok(!hs.buildQuery(q).hasExpansions, q);
-    assert.strictEqual(hs.buildQuery('"שני כחות" באדם').match, '"שני כחות" AND "באדמ"');
-    assert.strictEqual(hs.buildQuery('אמר: (רב) -חסדא*').match, '"אמר" AND "רב" AND "חסדא"', 'operators are literal in Simple Search');
+    assert.ok(s.match.startsWith('("שבת" OR "ושבת" OR ') && !s.match.includes('*'), s.match);
+    assert.deepStrictEqual(s.terms, ['שבת', '^שבת']);
+    assert.ok(s.exact && s.exact.match === '"שבת"' && s.hasExpansions && !s.needsVerify);
+    assert.ok(!hs.buildQuery('ב"ד').hasExpansions, 'two-letter words stay literal');
+    assert.strictEqual(hs.buildQuery('את').match, '"את"');
+    assert.ok(hs.buildQuery('"שני כחות" באדם').match.startsWith('"שני כחות" AND ("באדמ" OR "ובאדמ" OR '), 'a quoted phrase stays exact');
+    assert.ok(hs.buildQuery('אמר: (רב) -חסדא*').match.endsWith(' AND "רב" AND ("חסדא" OR "וחסדא" OR "שחסדא" OR "החסדא" OR "בחסדא" OR "כחסדא" OR "לחסדא" OR "מחסדא" OR "ובחסדא" OR "וכחסדא" OR "ולחסדא" OR "ומחסדא" OR "והחסדא" OR "ושחסדא" OR "שבחסדא" OR "שכחסדא" OR "שלחסדא" OR "שמחסדא" OR "שהחסדא" OR "כשחסדא" OR "לכחסדא" OR "מבחסדא" OR "מהחסדא" OR "ושבחסדא" OR "ושלחסדא" OR "וכשחסדא")'), 'operators are literal in Simple Search');
     assert.strictEqual(hs.buildQuery('-*():^\'"|').empty, true);
-    // Simple Search matches whole tokens only.
-    assert.ok(hs.evaluate(s, toks('אמר שבת')) && !hs.evaluate(s, toks('ובשבת שבתות')));
+    // Prefix letters yes, suffixes no.
+    assert.ok(hs.evaluate(s, toks('אמר שבת')) && hs.evaluate(s, toks('ובשבת')) && !hs.evaluate(s, toks('שבתות')));
+    assert.ok(hs.evaluate(hs.buildQuery('יקח קרח'), toks('ויקח קרח בן יצהר')), '"יקח קרח" finds "ויקח קרח"');
+    assert.ok(!hs.evaluate(hs.buildQuery('"יקח קרח"'), toks('ויקח קרח בן יצהר')), 'quoted: exact');
     // The app's stores and screens are wired that way.
     const store = fs.readFileSync(path.join(ROOT, 'src/state/searchStore.ts'), 'utf8');
     assert.ok(store.includes('ADVANCED_DEFAULTS.prefixesAndSuffixes') && !/smart:\s*true/.test(store));
@@ -4683,16 +4698,23 @@ async function advancedSearchTests() {
   };
   const textOf = async (id) => (await db.all('SELECT clean_text FROM paragraphs WHERE id = ?', [id]))[0].clean_text;
   try {
-    await check('sample: Simple Search is literal (whole tokens only)', async () => {
+    await check('sample: Simple Search takes whole tokens, with the prefix letters only', async () => {
       const s = hs.buildQuery('שבת');
       const rows = await all(s);
       const c = await search.countPlan(db, s, { cap: 100000 });
       assert.strictEqual(rows.length, c.count);
-      for (const r of rows.slice(0, 200)) assert.ok(hs.toTokens(await textOf(r.id)).includes('שבת'), r.id);
-      assert.strictEqual(c.count, (await search.countMatches(db, 'שבת', { cap: 100000 })).count, 'same as the historical exact search');
-      assert.strictEqual((await search.countPlan(db, hs.buildQuery('שולחן'), { cap: 100000 })).count, 0, 'no ktiv expansion (sample spells שלחן)');
+      const pre = hs.compilePattern('^שבת');
+      for (const r of rows.slice(0, 200)) assert.ok(hs.toTokens(await textOf(r.id)).some(pre), r.id);
+      const exact = (await search.countMatches(db, 'שבת', { cap: 100000 })).count;
+      assert.ok(c.count > exact, `prefixed forms add rows (${c.count} vs exact ${exact})`);
+      const firstExact = rows.slice(0, exact);
+      for (const r of firstExact.slice(0, 50)) assert.ok(hs.toTokens(await textOf(r.id)).includes('שבת'), `exact hits first: ${r.id}`);
+      const sh = await all(hs.buildQuery('שולחן'));
+      const shPre = hs.compilePattern('^שולחנ');
+      for (const r of sh) assert.ok(hs.toTokens(await textOf(r.id)).some(shPre), `no ktiv expansion (sample spells שלחן): ${r.id}`);
+      assert.ok(sh.length < (await search.countPlan(db, adv('שולחן', { pleneDefective: true }), { cap: 100000 })).count);
       const a = await search.countPlan(db, adv('שבת'), { cap: 100000 });
-      assert.ok(a.count > c.count * 2, `advanced ${a.count} vs simple ${c.count}`);
+      assert.ok(a.count > c.count, `advanced (suffixes too) ${a.count} vs simple ${c.count}`);
     });
 
     await check('sample: exact matches are ranked ahead of expanded variants; paging covers every hit once', async () => {
