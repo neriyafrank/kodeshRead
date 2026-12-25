@@ -4554,6 +4554,20 @@ async function advancedSearchTests() {
     assert.ok(store.includes('queryAt: Date.now()') && /partialize: \(\{ query, queryAt,/.test(store), 'stamped on change and saved');
   });
 
+  await check('library tree: Android Back steps back through the open columns; a long press deletes a downloaded book', () => {
+    const tree = fs.readFileSync(path.join(ROOT, 'src/components/LibraryColumns.tsx'), 'utf8');
+    // Back: selection mode -> filter -> deepest column, and only at the root the default (leave the app).
+    const back = tree.slice(tree.indexOf("BackHandler.addEventListener('hardwareBackPress'"));
+    assert.ok(tree.includes('useFocusEffect(') && back.length > 0, 'registered while the library screen is focused');
+    assert.ok(/if \(b\.selecting\) setSelecting\(false\);\s*else if \(b\.filter\) setFilter\(''\);\s*else if \(b\.path\.length\) setPath\(b\.path\.slice\(0, -1\)\);\s*else return false;\s*return true;/.test(back), 'one step per press, in that order');
+    assert.ok(back.includes('return () => sub.remove();'));
+    // Long press: only books downloaded one by one (lib.localIds), never while picking or busy; asks first.
+    assert.ok(tree.includes('const removable = (bookId: number) => !picking && lib.localIds.has(bookId) && !avail.busy(bookId);'));
+    assert.strictEqual((tree.match(/onLongPress=\{removable\(/g) || []).length, 2, 'book rows and commentary rows');
+    assert.ok(/confirmAsk\('למחוק מהמכשיר\?'[^\n]*'מחק'\)\)\) return;\s*try \{\s*await downloads\.remove\(\[bookId\]\);/.test(tree), 'deleted only after the confirmation');
+    assert.ok(fs.readFileSync(path.join(ROOT, 'src/components/library/DownloadedBooksCard.tsx'), 'utf8').includes('לוחצים עליו לחיצה ארוכה בספרייה'), 'told in the downloaded-books card');
+  });
+
   await check('hebrewSearch: grammatical prefixes (מש"ה וכל"ב) and real suffixes', () => {
     for (const p of ['ו', 'ש', 'ה', 'ב', 'כ', 'ל', 'מ', 'וב', 'וכ', 'ול', 'ומ', 'וה', 'וש', 'שב', 'שכ', 'של', 'שמ', 'שה', 'כש', 'לכ', 'מב', 'מה', 'ושב', 'ושל']) assert.ok(hs.isValidPrefix(p), p);
     for (const p of ['הב', 'בה', 'לב', 'הו', 'בו', 'הל', 'למ']) assert.ok(!hs.isValidPrefix(p), `illegal prefix ${p}`);

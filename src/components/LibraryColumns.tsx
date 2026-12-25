@@ -21,10 +21,15 @@
  * differ between browsers and Android); the column contents are RTL. The path persists (useLibraryUi.catalogPath).
  *
  * On-demand libraries: books not on the device show `☁ <size>`; the toolbar (בחירת ספרים / הורד הכל / מאגרים) shows
- * only while some cloud book is missing (BookAvailability.allInstalled hides it).
+ * only while some cloud book is missing (BookAvailability.allInstalled hides it). A long press on a book that was
+ * downloaded to the device offers to delete it (it can be downloaded again at any time).
+ *
+ * Android Back on the library screen steps back through the tree: it first leaves the selection mode, then clears the
+ * filter, then closes the deepest open column; only with the tree at its root does it leave the app as before.
  */
+import { useFocusEffect } from 'expo-router';
 import { useCallback, useDeferredValue, useEffect, useMemo, useReducer, useRef, useState, type ReactElement } from 'react';
-import { ActivityIndicator, FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type LayoutChangeEvent, type ScrollViewInstance } from 'react-native';
+import { ActivityIndicator, BackHandler, FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type LayoutChangeEvent, type ScrollViewInstance } from 'react-native';
 
 import { filterHome, homeSections, type CatalogNode, type LibraryCatalog } from '../../shared/libraryCatalog';
 import { fetchLevel1, hasLevel1, knownPresence, tocPresence, type Level1Entry } from '../../shared/libraryToc';
@@ -34,7 +39,7 @@ import { planDownloadAll, useBookDownloads } from '../services/bookLibrary';
 import { useBookAvailability } from '../services/bookAvailability';
 import { useBookLibrary } from '../state/bookLibraryStore';
 import { useLibrary } from '../db/LibraryContext';
-import { notify } from '../lib/notify';
+import { confirmAsk, notify } from '../lib/notify';
 import { useAppNav } from '../lib/appNav';
 import { usePick } from '../state/pickStore';
 import { PickBar } from './library/PickBar';
@@ -295,6 +300,38 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
     return [...col.rows, { kind: 'toc-status', key: 'status', target: t, state: d === 'error' ? 'error' : 'loading' }];
   };
 
+  // Android Back steps back through the tree (selection mode -> filter -> deepest column) before it leaves the app.
+  // Registered while the library screen is focused, after the root guard: BackHandler calls the newest listener first.
+  const backState = useRef({ selecting, filter, path });
+  backState.current = { selecting, filter, path };
+  useFocusEffect(
+    useCallback(() => {
+      const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+        const b = backState.current;
+        if (b.selecting) setSelecting(false);
+        else if (b.filter) setFilter('');
+        else if (b.path.length) setPath(b.path.slice(0, -1));
+        else return false;
+        return true;
+      });
+      return () => sub.remove();
+    }, [setSelecting, setPath]),
+  );
+
+  /** Long press on a book downloaded to the device: offer to delete it (books of a full library package are not removable one by one). */
+  const removable = (bookId: number) => !picking && lib.localIds.has(bookId) && !avail.busy(bookId);
+  const askRemove = useCallback(
+    async (bookId: number, title: string) => {
+      if (!(await confirmAsk('למחוק מהמכשיר?', `הספר ״${title}״ יימחק מהמכשיר, ויהיה אפשר להוריד אותו שוב בכל עת.`, 'מחק'))) return;
+      try {
+        await downloads.remove([bookId]);
+      } catch (e) {
+        notify('המחיקה נכשלה', e instanceof Error ? e.message : String(e));
+      }
+    },
+    [downloads],
+  );
+
   const select = useCallback(
     (depth: number, id: string) => {
       // Re-tapping the open node closes everything to its left.
@@ -447,6 +484,8 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
             {check([bookId], n.part ? `pick-part-${bookId}-${n.partIndex ?? 0}` : `pick-book-${bookId}`)}
             <Pressable
               onPress={() => (picking ? toggle([bookId]) : onOpenBook(bookId, n.bookTitle ?? n.title ?? n.name, n.part ? { part: n.part } : undefined))}
+              onLongPress={removable(bookId) ? () => void askRemove(bookId, n.bookTitle ?? n.title ?? n.name) : undefined}
+              accessibilityHint={removable(bookId) ? 'לחיצה ארוכה: מחיקה מהמכשיר' : undefined}
               style={({ pressed }) => [s.rowMain, pressed && s.pressed]}
               accessibilityRole="link"
               // A part of the one-book Tur is a book row of its own: `tree-part-<id>-<i>` (the book id is shared by the four).
@@ -518,6 +557,8 @@ export function LibraryColumns({ onOpenBook, header, emptyText }: Props) {
         <View style={s.bookLine}>
       <Pressable
         onPress={() => (picking ? toggle([row.bookId]) : onOpenBook(row.bookId, row.title))}
+        onLongPress={removable(row.bookId) ? () => void askRemove(row.bookId, row.title) : undefined}
+        accessibilityHint={removable(row.bookId) ? 'לחיצה ארוכה: מחיקה מהמכשיר' : undefined}
         style={({ pressed }) => [s.rowMain, pressed && s.pressed]}
         accessibilityRole="link"
         testID={`tree-commentary-${row.bookId}`}

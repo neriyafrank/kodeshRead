@@ -83,7 +83,7 @@ export function DownloadedBooksCard() {
       <Text style={s.title}>ספרים שהורדו</Text>
       <Text style={s.body} testID="downloaded-books-count">
         {localBookCount
-          ? `${localBookCount} ספרים במכשיר${allInstalled ? ' (כל ספרי הספרייה)' : ''}, זמינים בלי חיבור לאינטרנט.`
+          ? `${localBookCount} ספרים במכשיר${allInstalled ? ' (כל ספרי הספרייה)' : ''}, זמינים בלי חיבור לאינטרנט. כדי למחוק ספר אחד, לוחצים עליו לחיצה ארוכה בספרייה.`
           : 'עדיין לא הורדו ספרים. לחיצה על ספר בספרייה מורידה ופותחת אותו, ואפשר לבחור כמה ספרים (״בחירת ספרים״) או מאגרים שלמים (למעלה).'}
       </Text>
       <View style={s.row}>
