@@ -147,6 +147,9 @@ function rawTokens(input) {
     if (toks.length === 1) out.push({ tok: toks[0], raw });
     else for (const t of toks) out.push({ tok: t, raw: t });
   }
+  // "תוס שבת ב" (as in Bar-Ilan's Responsa Project): a bare leading "תוס" followed by more words is Tosafot. Only here:
+  // in the dictionary it would turn "תוס" into a whole-word abbreviation everywhere and break typing "תוספתא".
+  if (out.length >= 2 && out[0].tok === 'תוס' && out[0].raw === 'תוס') out[0] = { ...out[0], raw: "תוס'" };
   return out;
 }
 

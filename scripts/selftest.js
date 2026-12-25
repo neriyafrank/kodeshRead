@@ -1848,6 +1848,15 @@ async function auditFixTests() {
       await expectJump(db, index, 'שבת דף ב עמוד ב', 'שבת', await line('שבת', 'דף ב:'));
       await expectJump(db, index, 'ר"ה טז.', 'ראש השנה', await line('ראש השנה', 'דף טז.'));
     });
+    await check('quick jump: a bare "תוס" before the tractate reaches Tosafot (as in the Responsa Project), "תוספתא" is untouched', async () => {
+      await expectJump(db, index, "תוס' שבת ב.", 'תוספות על שבת', await line('תוספות על שבת', 'דף ב.'));
+      await expectJump(db, index, 'תוס שבת ב.', 'תוספות על שבת', await line('תוספות על שבת', 'דף ב.'));
+      assert.ok(!dict.isAbbreviationWord('תוס'), 'only in quick jump: the home filter still reads "תוס" as the start of a word');
+      const raws = (q) => require('../shared/quickJump').rawTokens(q).map((w) => w.raw);
+      assert.deepStrictEqual(raws('תוס שבת'), ["תוס'", 'שבת']);
+      assert.deepStrictEqual(raws('תוס'), ['תוס'], 'alone it may still be the start of תוספתא');
+      assert.deepStrictEqual(raws('רשי תוס'), ['רשי', 'תוס']);
+    });
     await check('quick jump: a chapter that does not exist is "לא נמצא" (בראשית נא א / בראשית נא / 51:1), never a "(נא)" marker of another chapter', async () => {
       for (const q of ['בראשית נא א', 'בראשית נא', 'בראשית 51:1']) {
         const res = await resolveReference(db, index, q);
@@ -4409,7 +4418,8 @@ async function libraryCatalogTests() {
         // == the union of the three single-book searches, in id order.
         const union = [];
         for (const id of [bereshit, shabbat, rashiShabbat]) union.push(...(await run(plan, { kind: 'book', bookId: id, title: '' }, true)));
-        assert.deepStrictEqual(fts, union.sort((a, b) => a - b), `${q}: union of single-book searches`);
+        // (exact hits rank first, so compare the sets)
+        assert.deepStrictEqual([...fts].sort((a, b) => a - b), union.sort((a, b) => a - b), `${q}: union of single-book searches`);
         const books = new Set(fts.length ? (await db.all(`SELECT DISTINCT book_id FROM paragraphs WHERE id IN (${fts.join(',')})`)).map((r) => Number(r.book_id)) : []);
         for (const b of books) assert.ok([bereshit, shabbat, rashiShabbat].includes(b), `${q}: row from outside the scope (${b})`);
         const c1 = await search.countPlan(db, plan, { scope, cap: 100000, fts: true });
@@ -4486,25 +4496,30 @@ async function advancedSearchTests() {
   const adv = (q, o) => hs.buildQuery(q, { ...A, ...(o || {}) });
   const toks = (s) => hs.toTokens(s);
 
-  await check('search modes: Simple Search is literal, Advanced Search has the exact defaults', () => {
+  await check('search modes: Simple Search takes the prefix letters only, Advanced Search has the exact defaults', () => {
     for (const k of ['prefixesAndSuffixes', 'pleneDefective', 'acronyms', 'operators']) assert.strictEqual(hs.SIMPLE_DEFAULTS[k], false, `simple ${k}`);
+    assert.strictEqual(hs.SIMPLE_DEFAULTS.prefixes, true, 'simple: prefix letters');
+    assert.strictEqual(A.prefixes, false, 'advanced: its own toggle decides');
     assert.strictEqual(hs.SIMPLE_DEFAULTS.proximity.mode, 'paragraph');
     assert.deepStrictEqual(
       { p: A.prefixesAndSuffixes, k: A.pleneDefective, r: A.acronyms, prox: A.proximity.mode },
       { p: true, k: false, r: false, prox: 'paragraph' },
     );
     assert.ok(!('aramaicEquiv' in A) && !('aramaicEquiv' in hs.SIMPLE_DEFAULTS), 'no Hebrew <-> Aramaic option');
-    // Simple: every word as typed, no expansion, no operators (punctuation is sanitized away).
+    // Simple: every word as typed or with the prefix letters (exact hits first), no suffixes, no operators.
     const s = hs.buildQuery('שבת');
-    assert.strictEqual(s.match, '"שבת"');
-    assert.deepStrictEqual(s.terms, ['שבת']);
-    assert.ok(!s.exact && !s.hasExpansions && !s.needsVerify);
-    for (const q of ['שולחן', 'ב"ד', 'מותר', 'ושבתות']) assert.ok(!hs.buildQuery(q).hasExpansions, q);
-    assert.strictEqual(hs.buildQuery('"שני כחות" באדם').match, '"שני כחות" AND "באדמ"');
-    assert.strictEqual(hs.buildQuery('אמר: (רב) -חסדא*').match, '"אמר" AND "רב" AND "חסדא"', 'operators are literal in Simple Search');
+    assert.ok(s.match.startsWith('("שבת" OR "ושבת" OR ') && !s.match.includes('*'), s.match);
+    assert.deepStrictEqual(s.terms, ['שבת', '^שבת']);
+    assert.ok(s.exact && s.exact.match === '"שבת"' && s.hasExpansions && !s.needsVerify);
+    assert.ok(!hs.buildQuery('ב"ד').hasExpansions, 'two-letter words stay literal');
+    assert.strictEqual(hs.buildQuery('את').match, '"את"');
+    assert.ok(hs.buildQuery('"שני כחות" באדם').match.startsWith('"שני כחות" AND ("באדמ" OR "ובאדמ" OR '), 'a quoted phrase stays exact');
+    assert.ok(hs.buildQuery('אמר: (רב) -חסדא*').match.endsWith(' AND "רב" AND ("חסדא" OR "וחסדא" OR "שחסדא" OR "החסדא" OR "בחסדא" OR "כחסדא" OR "לחסדא" OR "מחסדא" OR "ובחסדא" OR "וכחסדא" OR "ולחסדא" OR "ומחסדא" OR "והחסדא" OR "ושחסדא" OR "שבחסדא" OR "שכחסדא" OR "שלחסדא" OR "שמחסדא" OR "שהחסדא" OR "כשחסדא" OR "לכחסדא" OR "מבחסדא" OR "מהחסדא" OR "ושבחסדא" OR "ושלחסדא" OR "וכשחסדא")'), 'operators are literal in Simple Search');
     assert.strictEqual(hs.buildQuery('-*():^\'"|').empty, true);
-    // Simple Search matches whole tokens only.
-    assert.ok(hs.evaluate(s, toks('אמר שבת')) && !hs.evaluate(s, toks('ובשבת שבתות')));
+    // Prefix letters yes, suffixes no.
+    assert.ok(hs.evaluate(s, toks('אמר שבת')) && hs.evaluate(s, toks('ובשבת')) && !hs.evaluate(s, toks('שבתות')));
+    assert.ok(hs.evaluate(hs.buildQuery('יקח קרח'), toks('ויקח קרח בן יצהר')), '"יקח קרח" finds "ויקח קרח"');
+    assert.ok(!hs.evaluate(hs.buildQuery('"יקח קרח"'), toks('ויקח קרח בן יצהר')), 'quoted: exact');
     // The app's stores and screens are wired that way.
     const store = fs.readFileSync(path.join(ROOT, 'src/state/searchStore.ts'), 'utf8');
     assert.ok(store.includes('ADVANCED_DEFAULTS.prefixesAndSuffixes') && !/smart:\s*true/.test(store));
@@ -4518,6 +4533,39 @@ async function advancedSearchTests() {
     for (const label of ['חיפוש מתקדם', 'מילות החיפוש / ביטוי', 'תחיליות וסופיות', 'כתיב מלא/חסר', 'ראשי תיבות', 'קרבת מילים', 'שמור על סדר המילים', 'סינון לפי מדור', 'נקה הכל', 'הספר הנוכחי']) assert.ok(advSrc.includes(label), label);
     assert.ok(/input: \{[^}]*\.\.\.inputAlignRight/.test(advSrc) && /label: \{[^}]*\.\.\.alignRight/.test(advSrc), 'RTL alignment helpers');
     assert.deepStrictEqual(require('../shared/corpora').CORPORA.map((c) => c.label), ['תנ"ך', 'משנה', 'בבלי', 'ירושלמי', 'משנה תורה', 'שולחן ערוך', 'מפרשים']);
+  });
+
+  await check('search: the last query is kept for a while only (cleared after QUERY_TTL_MS without a change; recent list stays)', () => {
+    const ex = require('../shared/searchExpiry');
+    const H = 3600e3;
+    const now = 1.8e12;
+    assert.strictEqual(ex.QUERY_TTL_MS, 12 * H);
+    const adv = { fields: { query: 'אמר רב' }, options: { pleneDefective: true }, corpora: ['bavli'] };
+    const old = { query: 'שבת', queryAt: now - 13 * H, recent: ['שבת'], advanced: adv };
+    const p = ex.expireQueryPatch(old, now);
+    assert.deepStrictEqual(p, { query: '', queryAt: now, advanced: { ...adv, fields: { query: '' } } }, 'both queries cleared, options kept');
+    assert.ok(!('recent' in p) && !('scope' in p), 'recent list and scope untouched');
+    assert.strictEqual(ex.expireQueryPatch({ ...old, queryAt: now - 11 * H }, now), null, 'a recent query stays');
+    assert.deepStrictEqual(ex.expireQueryPatch({ query: 'שבת' }, now), { queryAt: now }, 'state from an older version: stamped now, not wiped');
+    assert.strictEqual(ex.expireQueryPatch({ query: '', queryAt: now - 99 * H, advanced: { fields: { query: '' } } }, now), null, 'nothing to clear');
+    const store = fs.readFileSync(path.join(ROOT, 'src/state/searchStore.ts'), 'utf8');
+    assert.ok(store.includes('expireQueryPatch(merged, Date.now())'), 'applied when the saved state is restored');
+    assert.ok(/st !== 'active'[\s\S]{0,80}else expireQuery\(\)/.test(store), 'and when the app comes back to the foreground');
+    assert.ok(store.includes('queryAt: Date.now()') && /partialize: \(\{ query, queryAt,/.test(store), 'stamped on change and saved');
+  });
+
+  await check('library tree: Android Back steps back through the open columns; a long press deletes a downloaded book', () => {
+    const tree = fs.readFileSync(path.join(ROOT, 'src/components/LibraryColumns.tsx'), 'utf8');
+    // Back: selection mode -> filter -> deepest column, and only at the root the default (leave the app).
+    const back = tree.slice(tree.indexOf("BackHandler.addEventListener('hardwareBackPress'"));
+    assert.ok(tree.includes('useFocusEffect(') && back.length > 0, 'registered while the library screen is focused');
+    assert.ok(/if \(b\.selecting\) setSelecting\(false\);\s*else if \(b\.filter\) setFilter\(''\);\s*else if \(b\.path\.length\) setPath\(b\.path\.slice\(0, -1\)\);\s*else return false;\s*return true;/.test(back), 'one step per press, in that order');
+    assert.ok(back.includes('return () => sub.remove();'));
+    // Long press: only books downloaded one by one (lib.localIds), never while picking or busy; asks first.
+    assert.ok(tree.includes('const removable = (bookId: number) => !picking && lib.localIds.has(bookId) && !avail.busy(bookId);'));
+    assert.strictEqual((tree.match(/onLongPress=\{removable\(/g) || []).length, 2, 'book rows and commentary rows');
+    assert.ok(/confirmAsk\('למחוק מהמכשיר\?'[^\n]*'מחק'\)\)\) return;\s*try \{\s*await downloads\.remove\(\[bookId\]\);/.test(tree), 'deleted only after the confirmation');
+    assert.ok(fs.readFileSync(path.join(ROOT, 'src/components/library/DownloadedBooksCard.tsx'), 'utf8').includes('לוחצים עליו לחיצה ארוכה בספרייה'), 'told in the downloaded-books card');
   });
 
   await check('hebrewSearch: grammatical prefixes (מש"ה וכל"ב) and real suffixes', () => {
@@ -4683,16 +4731,23 @@ async function advancedSearchTests() {
   };
   const textOf = async (id) => (await db.all('SELECT clean_text FROM paragraphs WHERE id = ?', [id]))[0].clean_text;
   try {
-    await check('sample: Simple Search is literal (whole tokens only)', async () => {
+    await check('sample: Simple Search takes whole tokens, with the prefix letters only', async () => {
       const s = hs.buildQuery('שבת');
       const rows = await all(s);
       const c = await search.countPlan(db, s, { cap: 100000 });
       assert.strictEqual(rows.length, c.count);
-      for (const r of rows.slice(0, 200)) assert.ok(hs.toTokens(await textOf(r.id)).includes('שבת'), r.id);
-      assert.strictEqual(c.count, (await search.countMatches(db, 'שבת', { cap: 100000 })).count, 'same as the historical exact search');
-      assert.strictEqual((await search.countPlan(db, hs.buildQuery('שולחן'), { cap: 100000 })).count, 0, 'no ktiv expansion (sample spells שלחן)');
+      const pre = hs.compilePattern('^שבת');
+      for (const r of rows.slice(0, 200)) assert.ok(hs.toTokens(await textOf(r.id)).some(pre), r.id);
+      const exact = (await search.countMatches(db, 'שבת', { cap: 100000 })).count;
+      assert.ok(c.count > exact, `prefixed forms add rows (${c.count} vs exact ${exact})`);
+      const firstExact = rows.slice(0, exact);
+      for (const r of firstExact.slice(0, 50)) assert.ok(hs.toTokens(await textOf(r.id)).includes('שבת'), `exact hits first: ${r.id}`);
+      const sh = await all(hs.buildQuery('שולחן'));
+      const shPre = hs.compilePattern('^שולחנ');
+      for (const r of sh) assert.ok(hs.toTokens(await textOf(r.id)).some(shPre), `no ktiv expansion (sample spells שלחן): ${r.id}`);
+      assert.ok(sh.length < (await search.countPlan(db, adv('שולחן', { pleneDefective: true }), { cap: 100000 })).count);
       const a = await search.countPlan(db, adv('שבת'), { cap: 100000 });
-      assert.ok(a.count > c.count * 2, `advanced ${a.count} vs simple ${c.count}`);
+      assert.ok(a.count > c.count, `advanced (suffixes too) ${a.count} vs simple ${c.count}`);
     });
 
     await check('sample: exact matches are ranked ahead of expanded variants; paging covers every hit once', async () => {
@@ -8698,7 +8753,7 @@ async function cloudLibraryTests() {
       assert.strictEqual(new Set([...sel.ids, ...ext.map((b) => b.id)]).size, books.length, 'no book in both');
       const byCorpus = {};
       for (const c of sel.baseCorpusOf.values()) byCorpus[c] = (byCorpus[c] || 0) + 1;
-      assert.deepStrictEqual(byCorpus, { tanach: 39, mishna: 63, bavli: 37, rambam: 85, 'shulchan-aruch': 4 }, 'the base books of the five core corpora');
+      assert.deepStrictEqual(byCorpus, { tanach: 39, mishna: 63, bavli: 37, yerushalmi: 39, rambam: 85, 'shulchan-aruch': 4, prayer: 7 }, 'the base books of the six core corpora + the siddurim and ברכת המזון');
       assert.ok(sel.ids.size > 400 && sel.ids.size < books.length * 0.15, `a genuinely small core (${sel.ids.size} of ${books.length})`);
       const titleOf = (id) => books.find((b) => b.id === id).title;
       const names = new Set([...sel.commentaries].map((id) => titleOf(id).split(' על ')[0].replace(/["״]/g, '')));
@@ -8706,7 +8761,12 @@ async function cloudLibraryTests() {
       for (const never of ['כתב יד רשי', 'פסקי תוספות', 'תוספות הראש', 'חידושי רמבן']) assert.ok(!names.has(never), `${never} is extended`);
       // every core commentary is on a core base book
       assert.ok([...sel.commentaries].every((id) => id !== undefined));
-      assert.ok(books.filter((b) => sel.ids.has(b.id)).every((b) => !/ירושלמי/.test(b.categoryPath.split('/')[0] || '') || false), 'the Yerushalmi is not core');
+      // The Yerushalmi tractates are core, their commentaries are not.
+      const yer = books.filter((b) => sel.ids.has(b.id) && /ירושלמי/.test(b.categoryPath.split('/')[0] || ''));
+      assert.ok(yer.length === 39 && yer.every((b) => !/מפרשים/.test(b.categoryPath)), 'the Yerushalmi tractates, no commentaries');
+      // Prayer: every siddur directly in סדר התפילה/סידור and ברכת המזון; the machzorim, the Haggadah and the rest stay extended.
+      const prayer = books.filter((b) => sel.ids.has(b.id) && b.categoryPath.startsWith('סדר התפילה')).map((b) => b.title).sort();
+      assert.deepStrictEqual(prayer, ['ברכת המזון', 'סידור אשכנז', 'סידור חבד לימות החול', 'סידור נוסח עדות המזרח', 'סידור ספרד', 'סידור ספרד לימות החול', 'סידור ספרד לשבת']);
     });
     await check('two-stage: split databases are disjoint, id-namespaced, each with its own FTS index and meta', async () => {
       assert.strictEqual(splitResult.overlap, 0);
@@ -10540,7 +10600,7 @@ async function navHistoryTests() {
     assert.strictEqual(ob.COPY.action.coreLabel, 'הורד ספריית יסוד');
     assert.strictEqual(ob.COPY.action.fullLabel, 'הורד ספרייה מלאה');
     assert.strictEqual(ob.COPY.action.later, 'התחל ללמוד: אוריד ספרים לפי הצורך');
-    assert.strictEqual(ob.COPY.action.coreBody, 'תנ"ך, משנה, בבלי, משנה תורה ושולחן ערוך עם המפרשים העיקריים. אפשר להרחיב בכל שלב.');
+    assert.strictEqual(ob.COPY.action.coreBody, 'תנ"ך, משנה, בבלי, ירושלמי, משנה תורה ושולחן ערוך עם המפרשים העיקריים, סידורים וברכת המזון. אפשר להרחיב בכל שלב.');
     assert.strictEqual(ob.COPY.action.fullBody, 'כל מאגר אוצריא בהורדה אחת.');
     // accurate offline framing: no library on the device until downloaded, background download, no claim of installed sample books
     assert.ok(ob.COPY.action.subtitle.startsWith('כרגע לא מותקן אף ספר על המכשיר.') && ob.COPY.action.subtitle.includes('כל ספר נפתח בלחיצה ויורד למכשיר במקום') && ob.COPY.action.subtitle.includes('בלי אינטרנט') && ob.COPY.action.subtitle.includes('ההורדה ממשיכה ברקע גם אם תצאו מהאפליקציה או תכבו את המסך.'));

@@ -277,8 +277,13 @@ function acronymsFor(phrase) {
 // Options
 // ---------------------------------------------------------------------------
 
-/** Simple Search: literal FTS5 (no operators, no expansion). */
+/**
+ * Simple Search: FTS5 without operators. Each typed word also matches with the proclitic prefixes only (ו ה ב כ ל
+ * מ ש and their compounds: "יקח" finds "ויקח", "שיקח"), never with suffixes or other spellings; exact hits rank first
+ * (plan.exact). A "quoted phrase" stays exact.
+ */
 const SIMPLE_DEFAULTS = Object.freeze({
+  prefixes: true,
   prefixesAndSuffixes: false,
   pleneDefective: false,
   acronyms: false,
@@ -288,6 +293,8 @@ const SIMPLE_DEFAULTS = Object.freeze({
 
 /** Advanced Search screen defaults. */
 const ADVANCED_DEFAULTS = Object.freeze({
+  // Prefix-only matching is Simple Search's; here the "תחיליות וסופיות" toggle decides.
+  prefixes: false,
   prefixesAndSuffixes: true,
   pleneDefective: false,
   acronyms: false,
@@ -420,6 +427,8 @@ function expandAtom(atom, o, budget) {
   // 1. The typed word, inflected (an abbreviation such as שו"ע only takes prefixes: בשו"ע).
   const marked = dict.hasAbbrevMark(atom.raw);
   if (ps && !short) add(wordAlt((marked ? '^' : '~') + tok)) || add(wordAlt('^' + tok));
+  // 1b. Simple Search: the typed word with the proclitic prefixes only ("יקח" -> "ויקח"), no suffixes.
+  else if (o.prefixes && !short) add(wordAlt('^' + tok));
   // 2. Torah acronyms.
   if (o.acronyms) {
     for (const full of marked || tok.length >= 3 ? acronymExpansions(atom.raw) : []) {
