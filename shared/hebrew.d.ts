@@ -32,3 +32,5 @@ export function stripCantillationMarks(text: string | null | undefined): string;
 export function stripNikkudMarks(text: string | null | undefined): string;
 /** Hiding nikkud hides cantillation too; hiding cantillation keeps the vowels. */
 export function applyVocalization(text: string | null | undefined, opts?: VocalizationOptions): string;
+/** Older library builds: "SB" / "SE" parenthesis placeholders next to Hebrew -> "(" / ")". */
+export function restoreParenMarkers(text: string | null | undefined): string;

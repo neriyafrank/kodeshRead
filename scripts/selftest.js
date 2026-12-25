@@ -189,6 +189,20 @@ async function main() {
     assert.strictEqual(reader.prepareDisplayText('כׇּל־עֲדַ֣ת בְּנֵֽי׃', { showNiqqud: false }), 'כל־עדת בני׃', 'keeps maqaf + sof pasuq');
     assert.strictEqual(reader.prepareDisplayText('<b>בָּרָא</b>', { showNiqqud: false }), '<b>ברא</b>');
   });
+  await check('reader: older library "SB" / "SE" parenthesis placeholders are shown as ( )', () => {
+    const RLM = reader.RLM;
+    const p = (x) => reader.prepareDisplayText(x);
+    // Chavruta on Arakhin 18a in the older library build (the bug report) and the other shapes seen there
+    assert.strictEqual(p('מישראל <b>מיום הראשון SBוSE עד יום השביעי", יכול</b>'), RLM + 'מישראל <b>מיום הראשון (ו) עד יום השביעי", יכול</b>');
+    assert.strictEqual(p('כפרה, SBבדבר אחרSE ומצינו'), RLM + 'כפרה, (בדבר אחר) ומצינו');
+    assert.strictEqual(p('<b>SBאתינא</b>) <b>מסהידנא</b>'), RLM + '<b>(אתינא</b>) <b>מסהידנא</b>');
+    assert.strictEqual(p("<b>SBדברים י\"ד כה'SE \"וצרת"), RLM + "<b>(דברים י\"ד כה') \"וצרת");
+    assert.strictEqual(p('<b>האוסר. SE</b> (375) מקשה'), RLM + '<b>האוסר. )</b> (375) מקשה');
+    // search snippets get the same text
+    assert.strictEqual(search.buildKwic('מיום הראשון SBוSE עד', []).segments.map((x) => x.text).join(''), 'מיום הראשון (ו) עד');
+    // Latin text and the current library's real parentheses are untouched
+    for (const t of ['USB SE SBS', 'ISBN 965', 'SEO SB', 'מיום הראשון (ו) עד', 'MSE ו', 'אבSEO']) assert.strictEqual(require('../shared/hebrew').restoreParenMarkers(t), t, t);
+  });
   await check('reader: window math', () => {
     const W = reader.WINDOW_SIZE;
     assert.deepStrictEqual(reader.windowAround(1, 5000), { from: 1, to: W });
