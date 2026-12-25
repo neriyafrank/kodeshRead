@@ -7,6 +7,8 @@
  *               - Mishnah + ברטנורא
  *               - Talmud Bavli + רש"י, תוספות
  *               - Mishneh Torah (Rambam) + Shulchan Aruch (with the Rema glosses) + משנה ברורה
+ *               - Talmud Yerushalmi (the tractates, no commentaries)
+ *               - the siddurim (סדר התפילה/סידור) and ברכת המזון
  *   extended  "הרחבה לספרייה מלאה"  EVERY other book and commentator (zero overlap with core).
  *
  * Each stage is its own SQLite database with its own FTS index. Ids stay unique across them by namespace:
@@ -21,8 +23,8 @@ const { pairCommentaries } = require('./pairing');
 
 const { EXTENDED_ID_BASE } = require('./indexer');
 
-/** Base corpora of the core library (corpora.js preset ids). The Yerushalmi is NOT part of it. */
-const CORE_CORPORA = ['tanach', 'mishna', 'bavli', 'rambam', 'shulchan-aruch'];
+/** Base corpora of the core library (corpora.js preset ids). */
+const CORE_CORPORA = ['tanach', 'mishna', 'bavli', 'yerushalmi', 'rambam', 'shulchan-aruch'];
 
 /**
  * Primary commentators included per base corpus, matched on the WHOLE commentator name (the title before " על "), so
@@ -32,11 +34,24 @@ const CORE_COMMENTATORS = {
   tanach: ['רש"י', 'רמב"ן', 'אבן עזרא', 'אונקלוס', 'תרגום אונקלוס', 'מצודת דוד', 'מצודת ציון'],
   mishna: ['ברטנורא', 'עובדיה מברטנורא', 'רבי עובדיה מברטנורא'],
   bavli: ['רש"י', 'תוספות'],
+  yerushalmi: [],
   rambam: [],
   'shulchan-aruch': ['הגהות הרמ"א', 'רמ"א', 'משנה ברורה'],
 };
 
 const key = (s) => aliasKey(String(s || '')).toLowerCase();
+
+/** Prayer books of the core library, by folder: every book directly under סדר התפילה/סידור, and ברכת המזון in סדר התפילה. */
+const PRAYER_ROOT = key('סדר התפילה');
+const SIDDUR_DIR = key('סידור');
+const BIRKAT_HAMAZON = key('ברכת המזון');
+function isCorePrayerBook(b) {
+  const dirs = String(b.categoryPath || '').split('/').filter(Boolean).map(key);
+  const i = dirs.indexOf(PRAYER_ROOT);
+  if (i < 0) return false;
+  const below = dirs.slice(i + 1);
+  return (below.length === 1 && below[0] === SIDDUR_DIR) || key(b.title) === BIRKAT_HAMAZON;
+}
 const commentatorOf = (title) => {
   const t = String(title || '').trim();
   const i = t.lastIndexOf(' על ');
@@ -63,6 +78,11 @@ function selectCoreBooks(books) {
   }
   // משנה ברורה is a standalone book of Orach Chayim in Otzaria.
   for (const b of books) if (!bases.has(b.id) && key(b.title) === key('משנה ברורה')) commentaries.add(b.id);
+  // The siddurim and ברכת המזון (base books of their own, no commentaries).
+  for (const b of books) if (!bases.has(b.id) && !commentaries.has(b.id) && isCorePrayerBook(b)) {
+    bases.add(b.id);
+    baseCorpusOf.set(b.id, 'prayer');
+  }
   return { ids: new Set([...bases, ...commentaries]), bases, commentaries, baseCorpusOf };
 }
 
@@ -70,4 +90,4 @@ function selectCoreBooks(books) {
 const toExtendedId = (id) => id + EXTENDED_ID_BASE;
 const isExtendedId = (id) => id >= EXTENDED_ID_BASE && id < 1000000000;
 
-module.exports = { EXTENDED_ID_BASE, CORE_CORPORA, CORE_COMMENTATORS, selectCoreBooks, toExtendedId, isExtendedId };
+module.exports = { EXTENDED_ID_BASE, CORE_CORPORA, CORE_COMMENTATORS, isCorePrayerBook, selectCoreBooks, toExtendedId, isExtendedId };

@@ -592,7 +592,7 @@ ExtraBooks were included (also in the run summary). The on-demand `books.pack` +
 
 | Stage | Database | Contents |
 | --- | --- | --- |
-| **ספריית יסוד** (small, fast) | `core_library.db` | תנ"ך + רש"י, רמב"ן, אבן עזרא, אונקלוס, מצודות · משנה + ברטנורא · תלמוד בבלי + רש"י, תוספות · משנה תורה · שולחן ערוך (with the Rema) + משנה ברורה |
+| **ספריית יסוד** (small, fast) | `core_library.db` | תנ"ך + רש"י, רמב"ן, אבן עזרא, אונקלוס, מצודות · משנה + ברטנורא · תלמוד בבלי + רש"י, תוספות · תלמוד ירושלמי · משנה תורה · שולחן ערוך (with the Rema) + משנה ברורה · the siddurim + ברכת המזון |
 | **הרחבה לספרייה מלאה** (optional, anytime) | `extended_library.db` | every other book and commentator (zero overlap with core); ids shifted by `EXTENDED_ID_BASE` |
 
 Each database has its own FTS5 index and meta (`part` = `core` / `extended`). The app queries them through one router

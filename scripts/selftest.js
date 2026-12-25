@@ -8753,7 +8753,7 @@ async function cloudLibraryTests() {
       assert.strictEqual(new Set([...sel.ids, ...ext.map((b) => b.id)]).size, books.length, 'no book in both');
       const byCorpus = {};
       for (const c of sel.baseCorpusOf.values()) byCorpus[c] = (byCorpus[c] || 0) + 1;
-      assert.deepStrictEqual(byCorpus, { tanach: 39, mishna: 63, bavli: 37, rambam: 85, 'shulchan-aruch': 4 }, 'the base books of the five core corpora');
+      assert.deepStrictEqual(byCorpus, { tanach: 39, mishna: 63, bavli: 37, yerushalmi: 39, rambam: 85, 'shulchan-aruch': 4, prayer: 7 }, 'the base books of the six core corpora + the siddurim and ברכת המזון');
       assert.ok(sel.ids.size > 400 && sel.ids.size < books.length * 0.15, `a genuinely small core (${sel.ids.size} of ${books.length})`);
       const titleOf = (id) => books.find((b) => b.id === id).title;
       const names = new Set([...sel.commentaries].map((id) => titleOf(id).split(' על ')[0].replace(/["״]/g, '')));
@@ -8761,7 +8761,12 @@ async function cloudLibraryTests() {
       for (const never of ['כתב יד רשי', 'פסקי תוספות', 'תוספות הראש', 'חידושי רמבן']) assert.ok(!names.has(never), `${never} is extended`);
       // every core commentary is on a core base book
       assert.ok([...sel.commentaries].every((id) => id !== undefined));
-      assert.ok(books.filter((b) => sel.ids.has(b.id)).every((b) => !/ירושלמי/.test(b.categoryPath.split('/')[0] || '') || false), 'the Yerushalmi is not core');
+      // The Yerushalmi tractates are core, their commentaries are not.
+      const yer = books.filter((b) => sel.ids.has(b.id) && /ירושלמי/.test(b.categoryPath.split('/')[0] || ''));
+      assert.ok(yer.length === 39 && yer.every((b) => !/מפרשים/.test(b.categoryPath)), 'the Yerushalmi tractates, no commentaries');
+      // Prayer: every siddur directly in סדר התפילה/סידור and ברכת המזון; the machzorim, the Haggadah and the rest stay extended.
+      const prayer = books.filter((b) => sel.ids.has(b.id) && b.categoryPath.startsWith('סדר התפילה')).map((b) => b.title).sort();
+      assert.deepStrictEqual(prayer, ['ברכת המזון', 'סידור אשכנז', 'סידור חבד לימות החול', 'סידור נוסח עדות המזרח', 'סידור ספרד', 'סידור ספרד לימות החול', 'סידור ספרד לשבת']);
     });
     await check('two-stage: split databases are disjoint, id-namespaced, each with its own FTS index and meta', async () => {
       assert.strictEqual(splitResult.overlap, 0);
@@ -10595,7 +10600,7 @@ async function navHistoryTests() {
     assert.strictEqual(ob.COPY.action.coreLabel, 'הורד ספריית יסוד');
     assert.strictEqual(ob.COPY.action.fullLabel, 'הורד ספרייה מלאה');
     assert.strictEqual(ob.COPY.action.later, 'התחל ללמוד: אוריד ספרים לפי הצורך');
-    assert.strictEqual(ob.COPY.action.coreBody, 'תנ"ך, משנה, בבלי, משנה תורה ושולחן ערוך עם המפרשים העיקריים. אפשר להרחיב בכל שלב.');
+    assert.strictEqual(ob.COPY.action.coreBody, 'תנ"ך, משנה, בבלי, ירושלמי, משנה תורה ושולחן ערוך עם המפרשים העיקריים, סידורים וברכת המזון. אפשר להרחיב בכל שלב.');
     assert.strictEqual(ob.COPY.action.fullBody, 'כל מאגר אוצריא בהורדה אחת.');
     // accurate offline framing: no library on the device until downloaded, background download, no claim of installed sample books
     assert.ok(ob.COPY.action.subtitle.startsWith('כרגע לא מותקן אף ספר על המכשיר.') && ob.COPY.action.subtitle.includes('כל ספר נפתח בלחיצה ויורד למכשיר במקום') && ob.COPY.action.subtitle.includes('בלי אינטרנט') && ob.COPY.action.subtitle.includes('ההורדה ממשיכה ברקע גם אם תצאו מהאפליקציה או תכבו את המסך.'));

@@ -62,7 +62,7 @@ export function confirmAnyway(title: string, message: string, ok: string, onOk: 
 
 /** Short Hebrew description of a stage. */
 const DESCRIPTIONS = {
-  core: 'תנ"ך, משנה, בבלי, משנה תורה ושולחן ערוך עם המפרשים העיקריים. אפשר להרחיב בהמשך.',
+  core: 'תנ"ך, משנה, בבלי, ירושלמי, משנה תורה ושולחן ערוך עם המפרשים העיקריים, סידורים וברכת המזון. אפשר להרחיב בהמשך.',
   full: 'כל מאגר אוצריא בהורדה אחת.',
   extended: 'כל שאר הספרים והמפרשים. יורדת רק ההרחבה.',
 } as const;
