@@ -4,6 +4,8 @@
  *  - Advanced Search ("חיפוש מתקדם"): one query field (inline operators), linguistic toggles, proximity and
  *    corpus chips (defaults: shared/hebrewSearch.js ADVANCED_DEFAULTS);
  * plus a short recent-queries list shared by both.
+ * The last query is kept for a while only (shared/searchExpiry.js QUERY_TTL_MS): it is cleared when the app opens or
+ * comes back to the foreground after that long without a change.
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppState } from 'react-native';
@@ -12,6 +14,7 @@ import { persist } from 'zustand/middleware';
 
 import { createDeferredStorage } from '../../shared/deferredStorage';
 import { ADVANCED_DEFAULTS, type ProximityMode } from '../../shared/hebrewSearch';
+import { expireQueryPatch } from '../../shared/searchExpiry';
 import type { SearchScope } from '../../shared/search';
 
 const MAX_RECENT = 8;
@@ -60,6 +63,8 @@ export function advancedDefaults(): AdvancedState {
 
 interface SearchState {
   query: string;
+  /** When the query (Simple or Advanced) last changed, ms since the epoch; 0 = never. */
+  queryAt: number;
   scope: SearchScope;
   recent: string[];
   advanced: AdvancedState;
@@ -72,21 +77,33 @@ interface SearchState {
 }
 
 /** Coalesced writes (shared/deferredStorage.js): one stringify + write per pause in typing, not per key press. */
-const searchStorage = createDeferredStorage<Pick<SearchState, 'query' | 'scope' | 'recent' | 'advanced'>>(AsyncStorage, { delayMs: 300, onError: (e) => console.warn('search state not saved', e) });
+const searchStorage = createDeferredStorage<Pick<SearchState, 'query' | 'queryAt' | 'scope' | 'recent' | 'advanced'>>(AsyncStorage, { delayMs: 300, onError: (e) => console.warn('search state not saved', e) });
 AppState.addEventListener('change', (st) => {
   if (st !== 'active') void searchStorage.flush();
+  else expireQuery();
 });
+
+/** Clears a query that has not changed for QUERY_TTL_MS (on start and whenever the app comes back to the foreground). */
+function expireQuery(): void {
+  const patch = expireQueryPatch(useSearch.getState(), Date.now());
+  if (patch) useSearch.setState(patch);
+}
 
 export const useSearch = create<SearchState>()(
   persist(
     (set) => ({
       query: '',
+      queryAt: 0,
       scope: { kind: 'all' },
       recent: [],
       advanced: advancedDefaults(),
-      setQuery: (query) => set({ query }),
+      setQuery: (query) => set((s) => (query === s.query ? s : { query, queryAt: Date.now() })),
       setScope: (scope) => set({ scope }),
-      setAdvanced: (patch) => set((s) => ({ advanced: { ...s.advanced, ...patch } })),
+      setAdvanced: (patch) =>
+        set((s) => {
+          const advanced = { ...s.advanced, ...patch };
+          return advanced.fields.query !== s.advanced.fields.query ? { advanced, queryAt: Date.now() } : { advanced };
+        }),
       resetAdvanced: () => set({ advanced: advancedDefaults() }),
       remember: (q) =>
         set((s) => {
@@ -101,24 +118,26 @@ export const useSearch = create<SearchState>()(
       // The query changes per keystroke: written once typing pauses (and when the app leaves the foreground).
       storage: searchStorage,
       version: 2,
-      // v1 had a "חיפוש מורחב" toggle on the main screen: Simple Search is now always literal.
+      // v1 had a "חיפוש מורחב" toggle on the main screen (dropped).
       migrate: (persisted) => {
         const p = (persisted || {}) as Partial<SearchState> & { smart?: boolean };
-        return { query: p.query ?? '', scope: p.scope ?? { kind: 'all' }, recent: p.recent ?? [], advanced: advancedDefaults() } as unknown as SearchState;
+        return { query: p.query ?? '', queryAt: 0, scope: p.scope ?? { kind: 'all' }, recent: p.recent ?? [], advanced: advancedDefaults() } as unknown as SearchState;
       },
       merge: (persisted, current) => {
         const p = (persisted || {}) as Partial<SearchState>;
         const d = advancedDefaults();
         const a = p.advanced;
-        return {
+        const merged: SearchState = {
           ...current,
           ...p,
           advanced: a
             ? { fields: { query: legacyQuery(a.fields as unknown as Record<string, string> | undefined) }, options: { prefixesAndSuffixes: a.options?.prefixesAndSuffixes ?? d.options.prefixesAndSuffixes, pleneDefective: a.options?.pleneDefective ?? d.options.pleneDefective, acronyms: a.options?.acronyms ?? d.options.acronyms }, proximity: { ...d.proximity, ...a.proximity }, corpora: Array.isArray(a.corpora) && a.corpora.length ? a.corpora : d.corpora }
             : d,
         };
+        // A query left from days ago is not restored (shared/searchExpiry.js).
+        return { ...merged, ...(expireQueryPatch(merged, Date.now()) || {}) };
       },
-      partialize: ({ query, scope, recent, advanced }) => ({ query, scope, recent, advanced }),
+      partialize: ({ query, queryAt, scope, recent, advanced }) => ({ query, queryAt, scope, recent, advanced }),
     },
   ),
 );

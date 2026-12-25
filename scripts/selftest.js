@@ -4535,6 +4535,25 @@ async function advancedSearchTests() {
     assert.deepStrictEqual(require('../shared/corpora').CORPORA.map((c) => c.label), ['תנ"ך', 'משנה', 'בבלי', 'ירושלמי', 'משנה תורה', 'שולחן ערוך', 'מפרשים']);
   });
 
+  await check('search: the last query is kept for a while only (cleared after QUERY_TTL_MS without a change; recent list stays)', () => {
+    const ex = require('../shared/searchExpiry');
+    const H = 3600e3;
+    const now = 1.8e12;
+    assert.strictEqual(ex.QUERY_TTL_MS, 12 * H);
+    const adv = { fields: { query: 'אמר רב' }, options: { pleneDefective: true }, corpora: ['bavli'] };
+    const old = { query: 'שבת', queryAt: now - 13 * H, recent: ['שבת'], advanced: adv };
+    const p = ex.expireQueryPatch(old, now);
+    assert.deepStrictEqual(p, { query: '', queryAt: now, advanced: { ...adv, fields: { query: '' } } }, 'both queries cleared, options kept');
+    assert.ok(!('recent' in p) && !('scope' in p), 'recent list and scope untouched');
+    assert.strictEqual(ex.expireQueryPatch({ ...old, queryAt: now - 11 * H }, now), null, 'a recent query stays');
+    assert.deepStrictEqual(ex.expireQueryPatch({ query: 'שבת' }, now), { queryAt: now }, 'state from an older version: stamped now, not wiped');
+    assert.strictEqual(ex.expireQueryPatch({ query: '', queryAt: now - 99 * H, advanced: { fields: { query: '' } } }, now), null, 'nothing to clear');
+    const store = fs.readFileSync(path.join(ROOT, 'src/state/searchStore.ts'), 'utf8');
+    assert.ok(store.includes('expireQueryPatch(merged, Date.now())'), 'applied when the saved state is restored');
+    assert.ok(/st !== 'active'[\s\S]{0,80}else expireQuery\(\)/.test(store), 'and when the app comes back to the foreground');
+    assert.ok(store.includes('queryAt: Date.now()') && /partialize: \(\{ query, queryAt,/.test(store), 'stamped on change and saved');
+  });
+
   await check('hebrewSearch: grammatical prefixes (מש"ה וכל"ב) and real suffixes', () => {
     for (const p of ['ו', 'ש', 'ה', 'ב', 'כ', 'ל', 'מ', 'וב', 'וכ', 'ול', 'ומ', 'וה', 'וש', 'שב', 'שכ', 'של', 'שמ', 'שה', 'כש', 'לכ', 'מב', 'מה', 'ושב', 'ושל']) assert.ok(hs.isValidPrefix(p), p);
     for (const p of ['הב', 'בה', 'לב', 'הו', 'בו', 'הל', 'למ']) assert.ok(!hs.isValidPrefix(p), `illegal prefix ${p}`);
