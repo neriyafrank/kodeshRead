@@ -8,6 +8,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { RLM, needsRtlMark } from '../../../shared/reader';
 import { buildKwic, formatTocPath, type SearchRow } from '../../../shared/search';
 import { useReaderFont } from '../../fonts';
+import { useResultText } from '../../services/resultText';
 import { useSettings } from '../../state/settingsStore';
 import { radius, spacing, useThemedStyles, type Palette } from '../../theme';
 
@@ -23,9 +24,11 @@ export const ResultCard = memo(function ResultCard({ row, terms, onPress }: Prop
   const fontKey = useSettings((x) => x.fontFamily);
   const font = useReaderFont(fontKey);
   const showCantillation = useSettings((x) => x.showCantillation);
-  const kwic = useMemo(() => buildKwic(row.display_text, terms, { showNikkud, showCantillation }), [row.display_text, terms, showNikkud, showCantillation]);
+  // Rows beyond the first screens arrive without their text (shared/searchStream.js textRows): read when drawn.
+  const text = useResultText(row);
+  const kwic = useMemo(() => (text === undefined ? null : buildKwic(text, terms, { showNikkud, showCantillation })), [text, terms, showNikkud, showCantillation]);
   const crumb = formatTocPath(row.toc_path);
-  const plain = kwic.segments.map((x) => x.text).join('');
+  const plain = kwic ? kwic.segments.map((x) => x.text).join('') : '';
   const rlm = needsRtlMark(plain) ? RLM : '';
 
   return (
@@ -43,22 +46,29 @@ export const ResultCard = memo(function ResultCard({ row, terms, onPress }: Prop
           {row.book_title}
           {crumb ? <Text style={s.crumb}>{'  ‹  ' + crumb.split(' › ').join('  ‹  ')}</Text> : null}
         </Text>
-        {kwic.hitCount > 1 ? <Text style={s.hits}>×{kwic.hitCount}</Text> : null}
+        {kwic && kwic.hitCount > 1 ? <Text style={s.hits}>×{kwic.hitCount}</Text> : null}
       </View>
-      <Text style={[s.snippet, font.regular ? { fontFamily: font.regular } : null]} numberOfLines={3}>
-        {rlm}
-        {kwic.clippedStart ? '… ' : ''}
-        {kwic.segments.map((seg, i) =>
-          seg.hit ? (
-            <Text key={i} testID="search-hit" style={[s.hit, font.bold ? { fontFamily: font.bold } : { fontWeight: '700' }]}>
-              {seg.text}
-            </Text>
-          ) : (
-            seg.text
-          ),
-        )}
-        {kwic.clippedEnd ? ' …' : ''}
-      </Text>
+      {kwic ? (
+        <Text style={[s.snippet, font.regular ? { fontFamily: font.regular } : null]} numberOfLines={3}>
+          {rlm}
+          {kwic.clippedStart ? '… ' : ''}
+          {kwic.segments.map((seg, i) =>
+            seg.hit ? (
+              <Text key={i} testID="search-hit" style={[s.hit, font.bold ? { fontFamily: font.bold } : { fontWeight: '700' }]}>
+                {seg.text}
+              </Text>
+            ) : (
+              seg.text
+            ),
+          )}
+          {kwic.clippedEnd ? ' …' : ''}
+        </Text>
+      ) : (
+        // Text being read (a frame or two): a quiet line keeps the card's height steady.
+        <Text style={[s.snippet, s.pending]} numberOfLines={1} testID="search-result-pending">
+          …
+        </Text>
+      )}
     </Pressable>
   );
 });
@@ -83,4 +93,6 @@ const createStyles = (c: Palette) =>
     hits: { fontSize: 12, color: c.textMuted },
     snippet: { fontSize: 16, lineHeight: 25, color: c.text, writingDirection: 'rtl' },
     hit: { color: c.accent, backgroundColor: c.highlight },
+    // Same height as a 3-line snippet, so the card does not grow when its text arrives.
+    pending: { color: c.textMuted, minHeight: 75 },
   });

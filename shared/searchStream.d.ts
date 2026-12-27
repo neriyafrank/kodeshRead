@@ -5,6 +5,8 @@ import type { LibraryDb } from './sources';
 export const STREAM_CAP: number;
 export const FIRST_BATCH: number;
 export const STREAM_BATCH: number;
+export const TEXT_ROWS: number;
+export const LATE_BATCH: number;
 
 export interface SearchSession {
   begin(): { searchId: number; signal: AbortSignal | { aborted: boolean } };
@@ -45,6 +47,10 @@ export function streamPlan(
     isCurrent?: (id: number) => boolean;
     firstBatch?: number;
     batchSize?: number;
+    /** Only the first `textRows` rows carry display_text (default: every row). */
+    textRows?: number;
+    /** Emit size once rows carry no text (default: batchSize). */
+    lateBatch?: number;
     maxRows?: number;
     onBatch?: (b: StreamBatch) => void;
     onProgress?: (p: { stage: 'verify'; scanned: number }) => void;

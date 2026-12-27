@@ -112,7 +112,8 @@ function adapterMemo(max) {
 }
 
 const partnerCache = adapterMemo(200);
-const kindCache = adapterMemo(500);
+// Heading facts per (book, start line): a busy siman of the full library alone has ~1,000 coarse ranges.
+const kindCache = adapterMemo(20000);
 
 /**
  * Books aligned with `bookId` on one side (its commentaries for 'base', its base books for 'comm'), each with the
@@ -169,11 +170,16 @@ async function overlapRows(a, side, bookId, from, to, lean) {
   const S = SIDES[side];
   const finer =
     side === 'base'
-      ? `(r.base_end > r.base_start AND EXISTS (
-           SELECT 1 FROM ref_links f
-            WHERE f.base_book_id = r.base_book_id AND f.comm_book_id = r.comm_book_id
-              AND f.base_start BETWEEN r.base_start AND r.base_end AND f.base_end <= r.base_end
-              AND (f.base_start > r.base_start OR f.base_end < r.base_end)))`
+      ? // Two index seeks instead of one range walk: a finer row starts at r's start and ends earlier, OR starts later
+        // inside r's range (and ends inside it). One walk over [start, end] also visited every row with r's exact range
+        // (a commentator with dozens of notes on one seif: n² per window, ~230 ms on שולחן ערוך אורח חיים).
+        `(r.base_end > r.base_start AND (
+           EXISTS (SELECT 1 FROM ref_links f
+                    WHERE f.base_book_id = r.base_book_id AND f.comm_book_id = r.comm_book_id
+                      AND f.base_start = r.base_start AND f.base_end < r.base_end)
+           OR EXISTS (SELECT 1 FROM ref_links f
+                    WHERE f.base_book_id = r.base_book_id AND f.comm_book_id = r.comm_book_id
+                      AND f.base_start > r.base_start AND f.base_start <= r.base_end AND f.base_end <= r.base_end)))`
       : '0';
   const out = [];
   for (const part of chunked(partners, 2)) {
@@ -344,39 +350,86 @@ function scopeLabel(kind) {
 /**
  * Unit kind of a coarse ref_links row (its range in the base book): the kind of the base heading the range starts at
  * when the range is that whole heading unit (a chapter / siman / amud), else the leaf of the row's ref_key (an inline
- * seif / mishna spanning several paragraphs), else '' (unknown). Memoized per database (many commentators share one
- * chapter / siman range; the TOC of a library generation never changes).
+ * seif / mishna spanning several paragraphs), else '' (unknown).
+ * `items`: [{ bookId, start, end, refKey }] -> kinds in the same order. The heading facts (innermost heading starting
+ * at `start`, the next heading of its level or above) are read in ONE batched statement per owning database for every
+ * start not seen yet (was two statements per range: ~2,200 per paragraph on שולחן ערוך אורח חיים of the full library),
+ * memoized per database (the TOC of a library generation never changes).
  */
-function coarseKind(db, baseBookId, start, end, refKey) {
-  const a = adapterForBook(db, baseBookId);
-  const memo = kindCache.of(a);
-  const key = `${baseBookId}|${start}|${end}|${refKey}`;
-  if (memo.has(key)) return memo.get(key);
-  const load = coarseKindUncached(a, baseBookId, start, end, refKey);
-  memo.set(key, load);
-  load.catch(() => memo.get(key) === load && memo.delete(key));
-  return load;
+async function coarseKinds(db, items, opts) {
+  checkpoint(opts); // before any shared (memoized) load starts: a stale load never rejects another caller's lookup
+  const facts = new Map(); // item index -> heading facts promise
+  const missing = new Map(); // adapter -> Map(key -> { bookId, start })
+  const keyOf = (it) => `${it.bookId}|${it.start}`;
+  items.forEach((it, i) => {
+    const a = adapterForBook(db, it.bookId);
+    const memo = kindCache.of(a);
+    const key = keyOf(it);
+    if (memo.has(key)) facts.set(i, memo.get(key));
+    else {
+      let m = missing.get(a);
+      if (!m) missing.set(a, (m = new Map()));
+      if (!m.has(key)) m.set(key, { key, bookId: it.bookId, start: it.start });
+    }
+  });
+  const loads = [];
+  for (const [a, m] of missing) {
+    const memo = kindCache.of(a);
+    for (const part of chunked([...m.values()], 3)) {
+      const load = headingFacts(a, part);
+      part.forEach((h) => {
+        const one = load.then((byKey) => byKey.get(h.key) || null);
+        memo.set(h.key, one);
+        one.catch(() => memo.get(h.key) === one && memo.delete(h.key));
+      });
+      loads.push(load);
+    }
+    items.forEach((it, i) => {
+      if (!facts.has(i) && adapterForBook(db, it.bookId) === a) facts.set(i, memo.get(keyOf(it)));
+    });
+  }
+  const resolved = await Promise.all(items.map((_it, i) => facts.get(i)));
+  return items.map((it, i) => kindFromFacts(resolved[i], it.end, it.refKey));
 }
 
-async function coarseKindUncached(a, baseBookId, start, end, refKey) {
+/** Heading facts of starts [{ key, bookId, start }] in one statement: Map key -> { title, level, next } (no heading = absent). */
+async function headingFacts(a, part) {
+  const out = new Map();
+  try {
+    const rows = await a.all(
+      `SELECT x.k AS k, h.title AS title, h.level AS level,
+              (SELECT MIN(n.start_line) FROM toc_nodes n WHERE n.book_id = x.b AND n.start_line > x.s AND n.level <= h.level) AS next
+         FROM (SELECT v.column1 AS k, v.column2 AS b, v.column3 AS s,
+                      (SELECT t.id FROM toc_nodes t WHERE t.book_id = v.column2 AND t.start_line = v.column3 ORDER BY t.level DESC LIMIT 1) AS hid
+                 FROM (VALUES ${valuesClause(part.length, 3)}) v) x
+         JOIN toc_nodes h ON h.id = x.hid`,
+      part.flatMap((h) => [h.key, h.bookId, h.start]),
+    );
+    for (const r of rows) out.set(r.k, { title: r.title, level: r.level, next: r.next == null ? null : Number(r.next) });
+  } catch (e) {
+    if (!noTable(e)) throw e;
+  }
+  return out;
+}
+
+function kindFromFacts(head, end, refKey) {
   const leafOfKey = () => {
     const labels = labelsFromRefKey(refKey);
     return labels.length ? labels[labels.length - 1].type : '';
   };
-  try {
-    const head = await a.all('SELECT title, level FROM toc_nodes WHERE book_id = ? AND start_line = ? ORDER BY level DESC LIMIT 1', [baseBookId, start]);
-    if (head.length) {
-      const next = await a.all('SELECT start_line FROM toc_nodes WHERE book_id = ? AND start_line > ? AND level <= ? ORDER BY start_line LIMIT 1', [baseBookId, start, head[0].level]);
-      // No later heading of that level: the unit runs to the end of the book.
-      const wholeUnit = !next.length || end >= next[0].start_line - 1;
-      const labels = unitLabels(head[0].title);
-      const kind = labels.length ? labels[labels.length - 1].type : '';
-      if (kind && (wholeUnit || !leafOfKey())) return kind;
-    }
-  } catch (e) {
-    if (!noTable(e)) throw e;
+  if (head) {
+    // No later heading of that level: the unit runs to the end of the book.
+    const wholeUnit = head.next == null || end >= head.next - 1;
+    const labels = unitLabels(head.title);
+    const kind = labels.length ? labels[labels.length - 1].type : '';
+    if (kind && (wholeUnit || !leafOfKey())) return kind;
   }
   return leafOfKey();
+}
+
+/** One range's kind (coarseKinds of a single item). */
+async function coarseKind(db, baseBookId, start, end, refKey) {
+  return (await coarseKinds(db, [{ bookId: baseBookId, start, end, refKey }]))[0];
 }
 
 /** Explicit link rows of one line, from every holder (rows live with one of their books), in holder order. */
@@ -709,10 +762,11 @@ async function planLinkedEntries(db, bookId, line, opts) {
     ids.push(id);
   }
   const [kinds, meta] = await Promise.all([
-    Promise.all(kept.map((k) => (k.coarse ? coarseKind(db, ranges[k.i].bookId, ranges[k.i].start, ranges[k.i].end, k.u.refKey) : null))),
+    coarseKinds(db, kept.filter((k) => k.coarse).map((k) => ({ bookId: ranges[k.i].bookId, start: ranges[k.i].start, end: ranges[k.i].end, refKey: k.u.refKey })), opts),
     opts && opts.meta ? bookMeta(db, ids, opts) : null,
   ]);
-  kept.forEach((k, n) => (k.kind = kinds[n]));
+  let nk = 0;
+  for (const k of kept) k.kind = k.coarse ? kinds[nk++] : null;
   return { bookId, line, refs, kept, loose, ids, meta, explicit: new Set(refs.filter(isDirect).map((r) => r.book_id + ':' + r.line)) };
 }
 

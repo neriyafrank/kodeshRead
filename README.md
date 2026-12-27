@@ -63,6 +63,9 @@ lightweight APK with downloadable / on-device-indexed libraries (M5, see
     the same words occurring separately earlier in the paragraph never take over; a paragraph without the
     consecutive phrase still marks the separate words (`=a b` preferred-phrase terms in `makeTermMatcher`). Results stream in library order (keyset paging, 40 per page);
     the total is counted up to 1000+.
+  * With the full library, only the first screens of results carry their text; later rows are counted and grouped
+    without it, and each card reads its snippet when it is drawn (`shared/resultText.js`), so a search with tens of
+    thousands of results finishes several times faster and holds far less memory on the phone.
   * Tapping a result opens or re-uses the book's tab, jumps to the line and highlights it for 2 s.
   * The web preview's SQLite has no FTS5, so there (only) search falls back to a slower `LIKE`
     candidate scan, decided by the same JS evaluator, so it returns exactly the FTS5 results.

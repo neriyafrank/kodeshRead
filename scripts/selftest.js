@@ -12954,6 +12954,36 @@ async function searchUpgradeTests() {
       }
     });
 
+    await check('streaming search: text only for the first textRows rows, later rows load their text per card (same rows, same texts)', async () => {
+      const rt = require('../shared/resultText');
+      for (const word of ['ויאמר', 'שבת']) {
+        const plan = hs.buildQuery(word);
+        const full = [];
+        const lazy = [];
+        const sizes = [];
+        await ss.streamPlan(db, plan, { fts: true, firstBatch: 5, batchSize: 10, onBatch: (b) => full.push(...b.rows) });
+        await ss.streamPlan(db, plan, { fts: true, firstBatch: 5, batchSize: 10, textRows: 25, lateBatch: 40, onBatch: (b) => (lazy.push(...b.rows), sizes.push(b.rows.length)) });
+        assert.deepStrictEqual(ids(lazy), ids(full), `${word}: same rows, same order`);
+        assert.ok(full.length > 30, `${word}: sample has ${full.length} rows`);
+        lazy.forEach((r, i) => assert.strictEqual(typeof r.display_text === 'string', i < 25, `${word}: row ${i} text`));
+        assert.ok(sizes.slice(1, -1).every((n) => n <= 40) && sizes.some((n) => n > 10), `${word}: late batches grow to lateBatch (${sizes})`);
+        let flushes = 0;
+        const counting = { all: async (sql, p) => (flushes++, db.all(sql, p)) };
+        const loader = rt.createResultTextLoader(counting, { max: 1000 });
+        const later = lazy.slice(25);
+        const texts = await Promise.all(later.map((r) => loader.load(r)));
+        assert.deepStrictEqual(texts, full.slice(25).map((r) => r.display_text), `${word}: loaded texts equal the streamed ones`);
+        assert.strictEqual(flushes, Math.ceil(later.length / rt.IDS_PER_QUERY), `${word}: one statement per frame`);
+        assert.strictEqual(loader.peek(later[0]), full[25].display_text);
+        assert.strictEqual(loader.peek(lazy[0]), full[0].display_text, 'a row that carries its text is peeked as is');
+      }
+      const small = rt.createResultTextLoader(db, { max: 3 });
+      const some = (await search.searchPlan(db, hs.buildQuery('ויאמר'), { fts: true, limit: 5 })).rows.map((r) => ({ id: r.id, book_id: r.book_id }));
+      await Promise.all(some.map((r) => small.load(r)));
+      assert.strictEqual(small.size(), 3, 'the text cache is bounded');
+      assert.strictEqual(await small.load({ id: 987654321, book_id: some[0].book_id }), '', 'a paragraph that is gone reads as empty');
+    });
+
     await check('streaming search: capped runs return a cursor that searchPlan continues exactly (load more)', async () => {
       const plan = hs.buildQuery('אמר');
       const paged = await allPages(db, plan);

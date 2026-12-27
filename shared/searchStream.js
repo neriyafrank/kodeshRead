@@ -14,6 +14,10 @@
  *       while the run is current: a newer query or "ביטול" stops the loop at the next batch boundary and
  *       no row of a stale run is ever delivered. Stops at `maxRows` (STREAM_CAP, the same cap as the
  *       count) and returns a cursor that shared/search.js searchPlan() continues from (load more).
+ *       With `textRows` (the app: TEXT_ROWS) only the first rows carry `display_text`; later rows are id / book / line /
+ *       breadcrumb only (the result card reads its text when drawn: shared/resultText.js) and arrive in `lateBatch`
+ *       chunks: a 40,000-row result of the full library is ~1.5M characters instead of 50-100M, with ~80 UI updates
+ *       instead of ~400.
  */
 'use strict';
 
@@ -26,6 +30,10 @@ const STREAM_CAP = search.COUNT_CAP;
 const FIRST_BATCH = 20;
 /** Later emits. */
 const STREAM_BATCH = 100;
+/** Rows that carry their text when the caller asks for `textRows` (about the first screens of results). */
+const TEXT_ROWS = 120;
+/** Emits once rows no longer carry text (fewer, larger UI updates). */
+const LATE_BATCH = 500;
 
 function abortError() {
   return Object.assign(new Error('search aborted'), { name: 'AbortError' });
@@ -90,6 +98,8 @@ async function streamPlan(db, plan, opts) {
   const cap = Math.max(1, o.maxRows || STREAM_CAP);
   const first = Math.max(1, o.firstBatch || FIRST_BATCH);
   const size = Math.max(1, o.batchSize || STREAM_BATCH);
+  const textRows = o.textRows == null ? Infinity : Math.max(0, o.textRows);
+  const late = Math.max(1, o.lateBatch || size);
   const done = (extra) => ({ searchId, total, batches, scanned, capped: false, hasMore: false, cursor: null, ...extra });
   let total = 0;
   let batches = 0;
@@ -115,7 +125,8 @@ async function streamPlan(db, plan, opts) {
     else await yieldTick();
     check();
   };
-  const target = () => (batches === 0 ? first : size);
+  const withText = () => total + pending.length < textRows;
+  const target = () => (batches === 0 ? first : total >= textRows ? late : size);
 
   for (let phase = 0; phase < phases.length; phase++) {
     const ph = phases[phase];
@@ -125,8 +136,11 @@ async function streamPlan(db, plan, opts) {
         check();
         // One row beyond the cap tells whether more results exist.
         const room = cap + 1 - total - pending.length;
-        const take = ph.verify ? search.VERIFY_BATCH : Math.max(1, Math.min(room, target() - pending.length));
-        const rows = await search.sourceCandidates(s.adapter, ph, o, afterId, take);
+        const text = withText();
+        // A text batch stops where the text rows end (a later batch reads the rest without text).
+        const want = text && textRows !== Infinity ? Math.min(target() - pending.length, textRows - total - pending.length) : target() - pending.length;
+        const take = ph.verify ? search.VERIFY_BATCH : Math.max(1, Math.min(room, want));
+        const rows = await search.sourceCandidates(s.adapter, ph, o, afterId, take, text);
         check();
         for (const r of rows) {
           afterId = r.id;
@@ -159,4 +173,4 @@ async function streamPlan(db, plan, opts) {
   return done();
 }
 
-module.exports = { STREAM_CAP, FIRST_BATCH, STREAM_BATCH, createSearchSession, streamPlan };
+module.exports = { STREAM_CAP, FIRST_BATCH, STREAM_BATCH, TEXT_ROWS, LATE_BATCH, createSearchSession, streamPlan };

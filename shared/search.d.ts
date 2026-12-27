@@ -63,7 +63,8 @@ export interface SearchRow {
   book_id: number;
   line_index: number;
   toc_path: string | null;
-  display_text: string;
+  /** Absent on streamed rows beyond streamPlan's `textRows` (read on demand: shared/resultText.js). */
+  display_text?: string;
   is_heading: number;
   book_title: string;
   /** searchPlan: 0 = exact match, 1 = found through an expanded variant only. */
@@ -120,4 +121,4 @@ export const MAX_COUNT_SCAN: number;
 export function wordCoreSpan(word: string): [number, number];
 /** UTF-16 ranges of the words of plain (possibly vocalized) text that match the search terms. */
 export function highlightRanges(text: string, terms: string[]): { start: number; end: number }[];
-export function sourceCandidates(adapter: { all(sql: string, params?: unknown[]): Promise<any[]> }, phase: ReturnType<typeof planPhases>[number], opts: { scope?: SearchScope; fts?: boolean } | undefined, afterId: number | null, take: number): Promise<any[]>;
+export function sourceCandidates(adapter: { all(sql: string, params?: unknown[]): Promise<any[]> }, phase: ReturnType<typeof planPhases>[number], opts: { scope?: SearchScope; fts?: boolean } | undefined, afterId: number | null, take: number, withText?: boolean): Promise<any[]>;
