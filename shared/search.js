@@ -577,13 +577,16 @@ function planPhases(plan, fts) {
   return [exact, rest];
 }
 
-/** Candidate rows of one phase from ONE database (keyset by id, library order). */
-function sourceCandidates(adapter, phase, opts, afterId, take) {
+/**
+ * Candidate rows of one phase from ONE database (keyset by id, library order). `withText` false leaves out
+ * `display_text` (a streamed result beyond the first screens: its card reads the text when it is drawn, see
+ * shared/resultText.js), which halves the read and keeps ~50-100M characters of a 40,000-row result out of memory.
+ */
+function sourceCandidates(adapter, phase, opts, afterId, take, withText = true) {
   const src = planSource(phase, opts);
   const hasAfter = afterId != null;
   return adapter.all(
-    `SELECT p.id AS id, p.book_id AS book_id, p.line_index AS line_index, p.toc_path AS toc_path,
-            p.display_text AS display_text, p.is_heading AS is_heading,${phase.verify ? ' p.clean_text AS clean_text,' : ''}
+    `SELECT p.id AS id, p.book_id AS book_id, p.line_index AS line_index, p.toc_path AS toc_path,${withText ? '\n            p.display_text AS display_text,' : ''} p.is_heading AS is_heading,${phase.verify ? ' p.clean_text AS clean_text,' : ''}
             (SELECT title FROM books WHERE id = p.book_id) AS book_title
        ${src.sql}${hasAfter ? ` AND ${src.idCol} > ?` : ''}
       ORDER BY ${src.idCol}

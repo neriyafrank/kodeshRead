@@ -48,7 +48,7 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > statements per paragraph (was one per explicit link + per block + per coarse check: ~220 on a busy verse of the full library):
 > explicit-link rows + `ref_links` units of every holder at once, then batched `(VALUES ...)` lookups per owning database
 > (`coarseRanges` = 2nd body paragraph via LIMIT 1 OFFSET 1, `blockRows`, `explicitLinkTexts` only for links outside a kept
-> block), `coarseKind` memoized per database. `refPartners` caches each partner's widest range (`span`, one covering-index pass per
+> block), `coarseKinds` memoized per database: the heading facts of every coarse range of a paragraph in ONE `(VALUES ...)` statement per database (was one TOC query per coarse link: ~2,200 statements on a שו"ע או"ח seif of the full library; the memo holds 20,000 keys, so a busy paragraph never clears it mid-load). The `finer` test of `overlapRows` is two index seeks (same start + shorter end, or a later start inside the range) instead of a range walk (~230 ms -> ~14 ms per window on שו"ע או"ח). `refPartners` caches each partner's widest range (`span`, one covering-index pass per
 > book) so `overlapRows` seeks `start BETWEEN from - span AND to` instead of walking every earlier unit; link counts read only
 > covering-index columns (`lean`). `dedupeCommentaryGroups` normalizes text only for same-name groups. `opts.isStale()` ->
 > `StaleLoadError` / `isStaleError` (rapid ‹ ›: abandoned loads stop at their next statement). `CommentaryPane`: live keys = shown
@@ -276,7 +276,10 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 
 > **Progressive search, result groups, search -> reader jumps:** `shared/searchStream.js` `streamPlan` streams plan results
 > (exact phase first; core -> extended -> user/local, each database's rows emitted before the next is queried; first batch 20,
-> then 100; cap `STREAM_CAP` = `COUNT_CAP` = 40,000 (the group tracker in `useResultGroups` is incremental: O(batch) per batch), cursor continues in `searchPlan`) under a `createSearchSession` searchId + AbortController
+> then 100; only the first `TEXT_ROWS` = 120 rows carry `display_text`, later rows come in batches of `LATE_BATCH` = 500 without it and
+> `ResultCard` reads the text when the card is drawn (`shared/resultText.js` + `src/services/resultText.ts`: batched per frame, one
+> `WHERE id IN (...)` per database, LRU of 600 texts per library generation): a 40,000-row search no longer reads and holds 40,000
+> paragraphs (full library: ~4 s -> ~0.4 s for "שבת", ~+115 MB -> ~+16 MB); cap `STREAM_CAP` = `COUNT_CAP` = 40,000 (the group tracker in `useResultGroups` is incremental: O(batch) per batch), cursor continues in `searchPlan`) under a `createSearchSession` searchId + AbortController
 > (a newer query / ביטול stops at the next batch, `lifecycleReducer` 'batch' / 'end' drop stale ids; `streaming` flag, "N+ · מחפש עוד…",
 > dimmed sweep bar). `usePlanResults` runs only while its screen is focused (a covered copy never re-searches). `shared/resultGroups.js`
 > + `ResultGroupsBar.tsx`: jump / filter pills with live counts above the results (whole library -> broad categories, משנה תורה preset ->

@@ -11,7 +11,7 @@ import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import type { SearchPlan } from '../../../shared/hebrewSearch';
 import { searchPlan, type PlanCursor, type SearchRow, type SearchScope } from '../../../shared/search';
 import { initialLifecycle, lifecycleReducer, viewOf } from '../../../shared/searchLifecycle';
-import { createSearchSession, streamPlan } from '../../../shared/searchStream';
+import { LATE_BATCH, TEXT_ROWS, createSearchSession, streamPlan } from '../../../shared/searchStream';
 import { useLibrary } from '../../db/LibraryContext';
 import { cancelPrefetch } from '../../services/searchPrefetch';
 
@@ -119,6 +119,9 @@ export function usePlanResults(plan: SearchPlan | null, scope: SearchScope, debo
           isCurrent: session.current.isCurrent,
           firstBatch: batch,
           batchSize: batch,
+          // Only the first screens carry their text; ResultCard reads the rest when drawn (shared/resultText.js).
+          textRows: TEXT_ROWS,
+          lateBatch: batch ?? LATE_BATCH,
           onProgress,
           pause: betweenBatches(signal as AbortSignal),
           onBatch: (b) => {
