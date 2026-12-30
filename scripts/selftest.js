@@ -13549,6 +13549,64 @@ async function responsivenessTests() {
     assert.ok(Date.now() - t0 < 1500, `4 keystrokes took ${Date.now() - t0} ms`);
   });
 
+  await check('startup taps: the filter-key warm-up (real library) yields on a time budget, collecting the commentators included, same keys as the one-piece walk', async () => {
+    const catalog = lc.buildLibraryCatalog({ categories, books: books.map(({ category_path, ...b }) => b) });
+    // A clock that jumps 3 ms per reading: with an 8 ms budget a pause comes every few names, never after a whole count slice.
+    let clock = 0;
+    let pauses = 0;
+    let maxRun = 0;
+    let run = 0;
+    const now = () => (run++, (clock += 3));
+    const warmed = await lc.warmFilterKeys(catalog, async () => {
+      pauses++;
+      maxRun = Math.max(maxRun, run);
+      run = 0;
+    }, { slice: 1e9, now });
+    assert.ok(warmed > 7000, `warmed ${warmed} names`);
+    assert.ok(pauses > warmed / 4, `time budget: ${pauses} pauses for ${warmed} names`);
+    assert.ok(maxRun <= 4, `no long stretch between pauses (${maxRun} clock readings)`);
+    // Same names as before the change: every section, book and ranked commentator name (counted the old way).
+    let expected = 0;
+    const seen = new Set();
+    const walk = (list) => {
+      for (const n of list || []) {
+        expected++;
+        if (n.kind === 'section') walk(n.children);
+        else if (n.bookId != null && !seen.has(n.bookId)) {
+          seen.add(n.bookId);
+          expected += 2 * catalog.commentariesOf(n.bookId).length;
+        }
+      }
+    };
+    walk(catalog.sections);
+    walk(catalog.commentarySections);
+    assert.strictEqual(warmed, expected, 'every name the live filters test is warmed');
+    // Aborted midway: stops at once.
+    const again = lc.buildLibraryCatalog({ categories, books: books.map(({ category_path, ...b }) => b) });
+    const ctl = { aborted: false };
+    let k = 0;
+    const part = await lc.warmFilterKeys(again, async () => void (++k === 3 && (ctl.aborted = true)), { slice: 100, signal: ctl });
+    assert.ok(part > 0 && part < warmed, `aborted after ${part} names`);
+  });
+
+  await check('startup taps: aliasKey / canon memo returns exactly the unmemoized keys (also past the memo bound and for long strings)', () => {
+    const { aliasKey } = require('../shared/hebrew');
+    const { canon } = require('../shared/canonLists');
+    const { skeletonPhrase } = require('../shared/hebrewTorahDict');
+    const samples = [...new Set(books.flatMap((b) => [b.title, ...String(b.category_path || '').split('/')]))].filter(Boolean);
+    assert.ok(samples.length > 5000);
+    for (let round = 0; round < 2; round++) {
+      for (const t of samples) {
+        const k = normalizeHebrew(t, { keepPunctuation: false });
+        assert.strictEqual(aliasKey(t), k, t);
+        assert.strictEqual(canon(t), skeletonPhrase(k), t);
+      }
+    }
+    // Past the bound (the memo is cleared and refilled), odd inputs, and a long text (never kept).
+    for (let i = 0; i < 60000; i++) assert.strictEqual(aliasKey('שבת ' + i), normalizeHebrew('שבת ' + i, { keepPunctuation: false }));
+    for (const odd of ['', null, undefined, 'רש"י', 'ב\'', 'א'.repeat(500) + ' ספר']) assert.strictEqual(aliasKey(odd), normalizeHebrew(odd, { keepPunctuation: false }), String(odd));
+  });
+
   await check('live filter: abbreviations typed WITHOUT gershayim match like the marked ones and never inside other words (real library)', () => {
     const catalog = lc.buildLibraryCatalog({ categories, books: books.map(({ category_path, ...b }) => b) });
     const hits = (q) => lc.filterHome(catalog, q).map((h) => (h.kind === 'node' ? h.node.title || h.node.name : h.commentary.title));
@@ -13609,6 +13667,34 @@ async function responsivenessTests() {
     const expected = (await resolveReference(db, cold, 'ב"ק')).map((r) => r.bookId);
     assert.ok(expected.length > 0);
     assert.deepStrictEqual(res.map((r) => r.bookId), expected, 'same answer as a cold index');
+  });
+
+  await check('startup taps: Quick Jump warm-up (real library) builds its per-book lists in small timed steps, identical to the on-demand build', async () => {
+    const db = { all: async (sql) => (/FROM books/.test(sql) ? books : []) };
+    const cold = await loadBookIndex(db, { lazyAliases: true });
+    await cold.ensureAliases();
+    const warm = await loadBookIndex(db, { lazyAliases: true });
+    // Every pause comes after a stretch of at most the budget plus one small step (real clock; generous bound for CI).
+    let last = Date.now();
+    let longest = 0;
+    let pauses = 0;
+    await quickJump.warmQuickJump(warm, async () => {
+      longest = Math.max(longest, Date.now() - last);
+      pauses++;
+      await new Promise((r) => setTimeout(r, 0));
+      last = Date.now();
+    });
+    assert.ok(pauses > 50, `${pauses} pauses`);
+    assert.ok(longest < 250, `longest stretch ${longest} ms`);
+    const ids = (list) => list.map((x) => (x.book ? x.book.id : x.id));
+    assert.deepStrictEqual([...quickJump.rambamBooks(warm)].map((x) => `${x.book.id}:${x.kind}:${x.tokens.join(' ')}:${x.order}`), [...quickJump.rambamBooks(cold)].map((x) => `${x.book.id}:${x.kind}:${x.tokens.join(' ')}:${x.order}`));
+    assert.ok(quickJump.rambamBooks(warm).length > 10, 'Rambam books found');
+    for (const q of ['בראשית ב', 'שמות פרשת בא', 'רמבם תפילה ב', 'שוע ציצית', 'טור בשר בחלב', 'תוספתא ברכות', 'משנה ברורה', 'שבת ב.']) {
+      const a = (await resolveReference(db, cold, q)).map((r) => `${r.bookId}:${r.targetLine}:${r.suggestion}:${r.location || ''}`);
+      const b = (await resolveReference(db, warm, q)).map((r) => `${r.bookId}:${r.targetLine}:${r.suggestion}:${r.location || ''}`);
+      assert.deepStrictEqual(b, a, `"${q}"`);
+    }
+    assert.ok(ids(quickJump.rambamBooks(cold)).length === ids(quickJump.rambamBooks(warm)).length);
   });
 }
 

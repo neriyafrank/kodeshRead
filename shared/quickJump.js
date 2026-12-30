@@ -81,8 +81,11 @@ async function loadBookIndex(db, opts) {
 async function buildAliasIndex(db, index, pause) {
   const byAlias = new Map();
   let n = 0;
+  let since = Date.now();
+  let maxAliasTokens = 1;
   for (const s of sourcesOf(db)) {
     const rows = await s.adapter.all('SELECT id, title, aliases FROM books ORDER BY id', []);
+    since = Date.now();
     for (const r of rows) {
       const book = index.books.get(r.id);
       if (!book) continue; // removed since the index was loaded
@@ -90,15 +93,22 @@ async function buildAliasIndex(db, index, pause) {
       const aliases = String(r.aliases).split('|').filter(Boolean);
       if (!aliases.includes(titleKey)) aliases.unshift(titleKey);
       for (const a of aliases) {
-        const list = byAlias.get(a) || [];
+        let list = byAlias.get(a);
+        if (!list) {
+          list = [];
+          byAlias.set(a, list);
+          const words = a.split(' ').length;
+          if (words > maxAliasTokens) maxAliasTokens = words;
+        }
         list.push({ book, exactTitle: a === titleKey });
-        byAlias.set(a, list);
       }
-      if (pause && ++n % 500 === 0) await pause();
+      // Yields every few hundred books, and sooner when a slice runs long (a slow phone): taps stay answered.
+      if (pause && (++n % 500 === 0 || Date.now() - since >= WARM_BUDGET_MS)) {
+        await pause();
+        since = Date.now();
+      }
     }
   }
-  let maxAliasTokens = 1;
-  for (const a of byAlias.keys()) maxAliasTokens = Math.max(maxAliasTokens, a.split(' ').length);
   index.byAlias = byAlias;
   index.maxAliasTokens = maxAliasTokens;
 }
@@ -208,9 +218,13 @@ function canonicalIndexAsync(index, pause) {
       const m = new Map();
       const ids = new Map();
       let n = 0;
+      let since = Date.now();
       for (const [alias, list] of index.byAlias) {
         addCanonical(m, alias, list, ids);
-        if (pause && ++n % 300 === 0) await pause();
+        if (pause && (++n % 300 === 0 || Date.now() - since >= WARM_BUDGET_MS)) {
+          await pause();
+          since = Date.now();
+        }
       }
       if (!canonCache.has(index)) canonCache.set(index, m);
       return canonCache.get(index);
@@ -552,19 +566,67 @@ async function previewText(router, bookId, line) {
   return t.length > 160 ? t.slice(0, 160) + '…' : t;
 }
 
+// --- per-index book lists, built in steps -------------------------------------------------------------------------
+
+/** Books per step of a list builder: a step is a few milliseconds even on a slow phone. */
+const STEP_BOOKS = 10;
+/** Longest stretch (ms) the cooperative warm-up runs before it yields to the UI (taps, frames). */
+const WARM_BUDGET_MS = 8;
+
+/** The finished result of a step generator, run to the end at once (on demand: a query needs it now). */
+function runSteps(it) {
+  for (;;) {
+    const r = it.next();
+    if (r.done) return r.value;
+  }
+}
+
+/** The same, cooperatively: `pause()` whenever one stretch has run `budgetMs` (the steps are small). */
+async function runStepsAsync(it, pause, budgetMs = WARM_BUDGET_MS) {
+  let since = Date.now();
+  for (;;) {
+    const r = it.next();
+    if (r.done) return r.value;
+    if (pause && Date.now() - since >= budgetMs) {
+      await pause();
+      since = Date.now();
+    }
+  }
+}
+
+/** `cache.get(index)`, else the steps' result (built at once) stored there. */
+function cachedSteps(cache, index, steps) {
+  let v = cache.get(index);
+  if (v === undefined) {
+    v = runSteps(steps(index));
+    cache.set(index, v);
+  }
+  return v;
+}
+
+/** Fills `cache[key]` from `steps(index)` cooperatively (a synchronous build that finished first wins: same content). */
+async function warmSteps(cache, key, steps, index, pause) {
+  if (cache.has(key)) return cache.get(key);
+  const v = await runStepsAsync(steps(index), pause);
+  if (!cache.has(key)) cache.set(key, v);
+  return cache.get(key);
+}
+
 // --- Torah parshiot / aliyot --------------------------------------------------------------
 
 const chumashCache = new WeakMap();
 /** The library's Chumash books: Map(book name -> indexed book), core first. */
 function chumashBooks(index) {
-  let m = chumashCache.get(index);
-  if (m) return m;
-  m = new Map();
+  return cachedSteps(chumashCache, index, chumashSteps);
+}
+function* chumashSteps(index) {
+  const m = new Map();
+  let n = 0;
   for (const b of index.books.values()) {
+    if (++n % STEP_BOOKS === 0) yield;
     const name = torah.chumashBookOf(b.title, b.categoryPath);
     if (name && !m.has(name)) m.set(name, b);
   }
-  chumashCache.set(index, m);
   return m;
 }
 
@@ -633,9 +695,11 @@ const rambamCache = new WeakMap();
  * Each entry carries the name tokens used for matching (title minus the work's prefix and "הלכות").
  */
 function rambamBooks(index) {
-  let list = rambamCache.get(index);
-  if (list) return list;
-  list = [];
+  return cachedSteps(rambamCache, index, rambamSteps);
+}
+function* rambamSteps(index) {
+  const list = [];
+  let n = 0;
   // Folder names repeat across thousands of books: normalize each distinct one once.
   const memo = new Map();
   const T = (x) => {
@@ -648,6 +712,7 @@ function rambamBooks(index) {
   };
   const segCache = new Map();
   for (const b of index.books.values()) {
+    if (++n % STEP_BOOKS === 0) yield;
     const path = String(b.categoryPath || '');
     let segs = segCache.get(path);
     if (!segs) {
@@ -670,7 +735,6 @@ function rambamBooks(index) {
     const tokens = rest.split(' ').filter((t) => t && !RAMBAM_NOISE.has(t));
     if (tokens.length) list.push({ book: b, kind, tokens, order: list.length });
   }
-  rambamCache.set(index, list);
   return list;
 }
 
@@ -886,14 +950,16 @@ const topicBookCache = new WeakMap();
 
 /** [{ book, info }] of the library's Shulchan Aruch / Tur section books (commentaries never), core first. */
 function topicBooks(index) {
-  let list = topicBookCache.get(index);
-  if (list) return list;
-  list = [];
+  return cachedSteps(topicBookCache, index, topicSteps);
+}
+function* topicSteps(index) {
+  const list = [];
+  let n = 0;
   for (const b of index.books.values()) {
+    if (++n % STEP_BOOKS === 0) yield;
     const info = halacha.sectionOfBook(b.title, b.categoryPath);
     if (info) list.push({ book: b, info });
   }
-  topicBookCache.set(index, list);
   return list;
 }
 
@@ -982,9 +1048,17 @@ const toseftaListCache = new WeakMap();
 function toseftaBooks(index) {
   let list = toseftaListCache.get(index.books);
   if (!list) {
-    list = [];
-    for (const b of index.books.values()) if (tosefta.isToseftaBook(b)) list.push({ book: b, stem: editionStem(b.title) });
+    list = runSteps(toseftaSteps(index));
     toseftaListCache.set(index.books, list);
+  }
+  return list;
+}
+function* toseftaSteps(index) {
+  const list = [];
+  let n = 0;
+  for (const b of index.books.values()) {
+    if (++n % STEP_BOOKS === 0) yield;
+    if (tosefta.isToseftaBook(b)) list.push({ book: b, stem: editionStem(b.title) });
   }
   return list;
 }
@@ -1009,21 +1083,21 @@ const bucketOf = (k) => (k.length >= 2 ? k.slice(0, 2) : k);
  * insertion order with the keys' insertion ordinals. Built once per map in one pass (no sort).
  */
 function bucketsOf(map) {
-  let b = prefixBuckets.get(map);
-  if (!b) {
-    b = new Map();
-    let o = 0;
-    for (const k of map.keys()) {
-      const id = bucketOf(k);
-      let e = b.get(id);
-      if (!e) {
-        e = { keys: [], ords: [] };
-        b.set(id, e);
-      }
-      e.keys.push(k);
-      e.ords.push(o++);
+  return cachedSteps(prefixBuckets, map, bucketSteps);
+}
+function* bucketSteps(map) {
+  const b = new Map();
+  let o = 0;
+  for (const k of map.keys()) {
+    if (o % 1000 === 999) yield;
+    const id = bucketOf(k);
+    let e = b.get(id);
+    if (!e) {
+      e = { keys: [], ords: [] };
+      b.set(id, e);
     }
-    prefixBuckets.set(map, b);
+    e.keys.push(k);
+    e.ords.push(o++);
   }
   return b;
 }
@@ -1176,10 +1250,13 @@ async function resolveGenericReference(db, index, words, limit) {
 async function warmQuickJump(index, pause) {
   if (index.ensureAliases && !index.aliasesReady) await index.ensureAliases(pause);
   const canon = await canonicalIndexAsync(index, pause);
-  for (const build of [chumashBooks, rambamBooks, topicBooks, toseftaBooks, () => bucketsOf(index.byAlias), () => bucketsOf(canon)]) {
-    build(index);
-    if (pause) await pause();
-  }
+  // The per-book lists in small steps (each was one long task on the JS thread right after startup).
+  await warmSteps(chumashCache, index, chumashSteps, index, pause);
+  await warmSteps(rambamCache, index, rambamSteps, index, pause);
+  await warmSteps(topicBookCache, index, topicSteps, index, pause);
+  await warmSteps(toseftaListCache, index.books, toseftaSteps, index, pause);
+  await warmSteps(prefixBuckets, index.byAlias, bucketSteps, index.byAlias, pause);
+  await warmSteps(prefixBuckets, canon, bucketSteps, canon, pause);
 }
 
 module.exports = {

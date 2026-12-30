@@ -170,8 +170,24 @@ const GENERIC_CATEGORIES = new Set(
     'אחרונימ', 'מפרשימ', 'אוצריא', 'ספרימ', 'כללי', 'שונות'].map(normalizeFinals),
 );
 
+/**
+ * Memo of aliasKey for short strings (titles, folder names, list constants): the catalog build, role classification and
+ * parallel-works membership key the same few thousand names over and over (on a phone that repetition was most of a
+ * multi-second freeze right after startup). Bounded: cleared when full; long strings are never kept.
+ */
+const ALIAS_MEMO_MAX = 50000;
+const ALIAS_MEMO_LEN = 120;
+let aliasMemo = new Map();
+
 function aliasKey(s) {
-  return normalizeHebrew(s, { keepPunctuation: false });
+  if (typeof s !== 'string' || s.length > ALIAS_MEMO_LEN) return normalizeHebrew(s, { keepPunctuation: false });
+  let k = aliasMemo.get(s);
+  if (k === undefined) {
+    k = normalizeHebrew(s, { keepPunctuation: false });
+    if (aliasMemo.size >= ALIAS_MEMO_MAX) aliasMemo = new Map();
+    aliasMemo.set(s, k);
+  }
+  return k;
 }
 
 /**
