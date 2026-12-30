@@ -583,6 +583,15 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > `tap feedback:`), `e2e:library` (boot shell), `e2e:reader` (cached TOC re-open, rapid open / close), `e2e:commentary` (rapid
 > paragraph taps), `e2e:search` (rapid typing).
 
+> **Home taps right after startup (no schema change):** the background work that starts after the first paint never holds the
+> JS thread in one long piece (it used to: Home buttons did not react for a while after the app opened). `libraryCatalog.warmFilterKeys`
+> slices on a time budget (`budgetMs`, default 8 ms; `now` injectable) as well as by count, and collecting the names (ranking every
+> base book's commentators, ~170 ms desktop in one piece) is sliced too. Quick Jump warm-up: `buildAliasIndex` / `canonicalIndexAsync`
+> also yield on `WARM_BUDGET_MS`; `chumashBooks` / `rambamBooks` / `topicBooks` / `toseftaBooks` / `bucketsOf` are step generators
+> (`STEP_BOOKS`; `runSteps` on demand, `runStepsAsync` + `warmSteps` in `warmQuickJump`, same results). `hebrew.aliasKey` and
+> `canonLists.canon` memoize short strings (bounded maps; cut the catalog build on a cache miss ~1.2 s -> ~0.55 s desktop, its
+> synchronous assembly ~600 -> ~90 ms). Self-tested (`startup taps:` checks).
+
 > **Performance benchmark & hot paths (`npm run perf:bench`):** `scripts/perf-bench.js` times the 4 core flows (library open /
 > catalog / filter / Quick Jump warm-up, daily-study resolve + jump, reader first window / scroll / on-open background work, Quick
 > Jump lookups / typing / deep jump) cold + warm over node:sqlite with the app's read PRAGMAs (`shared/dbPragmas.js`: query_only,

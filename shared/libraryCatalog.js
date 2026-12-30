@@ -693,42 +693,61 @@ function filterTree(nodes, query, extra) {
 const warmed = new WeakSet();
 
 /**
- * Pre-computes the filter keys (normalized names + abbreviation keys) of every name the live filters test, in slices
- * of `slice` names with `await pause()` in between, so the FIRST keystroke in the library / scope filter does not pay
- * for normalizing the whole library at once. Runs once per catalog; `signal.aborted` stops it.
+ * Pre-computes the filter keys (normalized names + abbreviation keys) of every name the live filters test, cooperatively:
+ * `await pause()` after every `slice` names AND whenever one slice has run `budgetMs` (default 8 ms; `now` = clock,
+ * injectable), so the FIRST keystroke in the library / scope filter does not pay for normalizing the whole library at
+ * once and the screen keeps answering taps meanwhile. Collecting the names (ranking each base book's commentaries) is
+ * sliced too: run in one piece it was the longest task on the JS thread right after startup. Runs once per catalog;
+ * `signal.aborted` stops it.
  * @returns {Promise<number>} names warmed
  */
 async function warmFilterKeys(catalog, pause, opts) {
   if (!catalog || warmed.has(catalog)) return 0;
   warmed.add(catalog);
   const slice = (opts && opts.slice) || 250;
+  const budgetMs = (opts && opts.budgetMs) || 8;
+  const now = (opts && opts.now) || Date.now;
   const signal = opts && opts.signal;
-  const items = [];
+  let since = now();
+  let inSlice = 0;
+  /** One unit of work done: yields at the end of a slice (count or time). */
+  const tick = async () => {
+    if (!pause) return;
+    if (++inSlice >= slice || now() - since >= budgetMs) {
+      await pause();
+      inSlice = 0;
+      since = now();
+    }
+  };
+  let warmedNames = 0;
+  const warm = async (name, cat, book) => {
+    nameKey(name);
+    if (book && name) bookKeys(name, cat);
+    warmedNames++;
+    await tick();
+  };
   const seenBase = new Set();
-  const walk = (list) => {
+  const walk = async (list) => {
     for (const n of list || []) {
+      if (signal && signal.aborted) return false;
       if (n.kind === 'section') {
-        items.push([n.name, null, false]);
-        walk(n.children);
+        await warm(n.name, null, false);
+        if ((await walk(n.children)) === false) return false;
       } else {
-        items.push([n.title || n.name, n.categoryPath, true]);
+        await warm(n.title || n.name, n.categoryPath, true);
         if (n.bookId != null && !seenBase.has(n.bookId) && typeof catalog.commentariesOf === 'function') {
           seenBase.add(n.bookId);
-          for (const c of catalog.commentariesOf(n.bookId)) items.push([c.name, c.categoryPath, true], [c.title, c.categoryPath, true]);
+          for (const c of catalog.commentariesOf(n.bookId)) {
+            await warm(c.name, c.categoryPath, true);
+            await warm(c.title, c.categoryPath, true);
+          }
         }
       }
     }
+    return true;
   };
-  walk(catalog.sections);
-  walk(catalog.commentarySections);
-  for (let i = 0; i < items.length; i++) {
-    if (signal && signal.aborted) return i;
-    const [name, cat, book] = items[i];
-    nameKey(name);
-    if (book && name) bookKeys(name, cat);
-    if (pause && i % slice === slice - 1) await pause();
-  }
-  return items.length;
+  if ((await walk(catalog.sections)) !== false) await walk(catalog.commentarySections);
+  return warmedNames;
 }
 
 /** All base-book ids below tree nodes. */

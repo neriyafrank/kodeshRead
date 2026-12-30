@@ -9,7 +9,18 @@ const { aliasKey } = require('./hebrew');
 const { skeletonPhrase } = require('./hebrewTorahDict');
 
 /** Spelling-insensitive key (final letters, gershayim, niqqud, ktiv male/chaser). */
-const canon = (s) => skeletonPhrase(aliasKey(s));
+const CANON_MEMO_MAX = 20000;
+let canonMemo = new Map();
+const canon = (s) => {
+  if (typeof s !== 'string' || s.length > 120) return skeletonPhrase(aliasKey(s));
+  let k = canonMemo.get(s);
+  if (k === undefined) {
+    k = skeletonPhrase(aliasKey(s));
+    if (canonMemo.size >= CANON_MEMO_MAX) canonMemo = new Map();
+    canonMemo.set(s, k);
+  }
+  return k;
+};
 
 const TORAH = ['בראשית', 'שמות', 'ויקרא', 'במדבר', 'דברים'];
 const NEVIIM = ['יהושע', 'שופטים', 'שמואל א', 'שמואל ב', 'מלכים א', 'מלכים ב', 'ישעיהו', 'ירמיהו', 'יחזקאל', 'הושע', 'יואל', 'עמוס', 'עובדיה', 'יונה', 'מיכה', 'נחום', 'חבקוק', 'צפניה', 'חגי', 'זכריה', 'מלאכי'];
