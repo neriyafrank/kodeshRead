@@ -67,7 +67,7 @@ import {
 
 import { formatCopy } from '../../../shared/copyFormat';
 import { groupKey, type CommentaryGroup, type LinkedEntry } from '../../../shared/commentary';
-import { createCommentaryLoad, type CommentaryLoad, type CommentarySnapshot } from '../../../shared/commentaryLoad';
+import { type CommentarySnapshot } from '../../../shared/commentaryLoad';
 import {
   defaultExpandedKeys,
   expandKey,
@@ -82,17 +82,14 @@ import {
   selectionLabel,
   type Ranked,
 } from '../../../shared/commentaryRank';
-import { findParallels } from '../../../shared/parallelWorks';
 import { baseTitleOf, QUOTING_LABEL } from '../../../shared/quotingCommentary';
 import { prepareDisplayText } from '../../../shared/reader';
-import type { LibraryDb } from '../../../shared/sources';
 import { lineHeightPx } from '../../../shared/typography';
 import { useLibrary } from '../../db/LibraryContext';
 import { MissingBooks } from './MissingBooks';
 import { useReaderFont } from '../../fonts';
 import { alignRight, inputAlignRight } from '../../lib/direction';
-import { runAfterRender } from '../../lib/perf';
-import { commentaryLoads } from '../../services/readerCaches';
+import { commentaryKey, commentaryLive, commentarySession } from '../../services/commentarySessions';
 import { useCommentaryPrefs } from '../../state/commentaryStore';
 import { COMMENTARY_RATIO, useSettings } from '../../state/settingsStore';
 import { radius, spacing, useAppTheme, type Palette } from '../../theme';
@@ -110,76 +107,6 @@ type ListRow =
   | { kind: 'quoting-section'; count: number; divider: boolean }
   | { kind: 'reference-section'; category: string; label: string; count: number }
   | { kind: 'card'; g: RankedGroup };
-
-/** Cards whose text the first frame reads: the top of the drawer (an open card usually fills the visible area). */
-const FIRST_FRAME_BOOKS = 2;
-
-/**
- * Resolves once the frame that is being rendered has painted (phase 2 of a load never competes with it).
- * e2e: `globalThis.__KODESHREAD_COMMENTARY_DELAY_MS__` holds phase 2 back that long (the first frame can be inspected).
- */
-const afterFrame = () =>
-  new Promise<void>((resolve) =>
-    runAfterRender(() => {
-      const hold = (globalThis as { __KODESHREAD_COMMENTARY_DELAY_MS__?: number }).__KODESHREAD_COMMENTARY_DELAY_MS__;
-      if (hold && hold > 0) setTimeout(resolve, hold);
-      else resolve();
-    }),
-  );
-
-interface FramePrefs {
-  bookId: number;
-  bookTitle?: string;
-  pinned: string[];
-  selection: string[];
-  expanded: Record<string, boolean>;
-}
-
-/**
- * One drawer's load bookkeeping, outside React state (read by the loads while they run, never during render): which
- * paragraphs are still wanted (the shown one + its ‹ › neighbours; any other load pauses at its next statement) and the
- * drawer state a new paragraph's first frame depends on.
- */
-class DrawerLoads {
-  private live = new Set<string>();
-  constructor(private prefs: FramePrefs) {}
-  setLive(keys: string[]) {
-    this.live = new Set(keys);
-  }
-  setPrefs(prefs: FramePrefs) {
-    this.prefs = prefs;
-  }
-  /** The (cached, per library generation) progressive load of one paragraph. */
-  session(adapter: LibraryDb, bookId: number, line: number): CommentaryLoad {
-    const k = `${bookId}:${line}`;
-    return commentaryLoads.ensure(adapter, k, () =>
-      createCommentaryLoad(adapter, bookId, line, {
-        isStale: () => !this.live.has(k),
-        // Parallel works (shared/parallelWorks.js): resolved from the TOCs, after the commentaries' first frame.
-        parallels: () => findParallels(adapter, bookId, line),
-        prioritize: (skeleton) => firstFramePriority(skeleton, this.prefs),
-        parallelsFirst: () => this.prefs.selection.some((x) => x.startsWith('parallel:')),
-        yieldFn: afterFrame,
-      }),
-    );
-  }
-}
-
-/**
- * Which books' text a paragraph's FIRST frame needs (shared/commentaryLoad.js phase 1): the active dropdown selection, else
- * the cards that will be open at the top of the drawer (⭐ pins + the default top cards, the user's own open / close
- * choices), at most FIRST_FRAME_BOOKS; the rest (collapsed cards, off-screen ones, parallels) loads after that frame.
- * Rank order is the background order too.
- */
-function firstFramePriority(skeleton: CommentaryGroup[], p: FramePrefs) {
-  const ranked = rankCommentaries(skeleton, { pinned: p.pinned, context: { title: p.bookTitle } });
-  const order = ranked.map((g) => g.bookId);
-  const chosen = p.selection.length ? selectCommentaries(ranked, p.selection) : [];
-  if (chosen.length) return { first: chosen.map((g) => g.bookId), order };
-  const open = defaultExpandedKeys(ranked);
-  const first = ranked.filter((g) => p.expanded[expandKey(g)] ?? open.has(expandKey(g))).slice(0, FIRST_FRAME_BOOKS);
-  return { first: first.map((g) => g.bookId), order };
-}
 
 /** Prepared HTML of an entry per vocalization setting (entries are cached objects: ‹ › back never re-prepares). */
 const htmlMemo = new WeakMap<LinkedEntry, { k: string; html: string }>();
@@ -283,24 +210,23 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
   // (src/services/readerCaches.ts): the first frame reads which commentators there are (dropdown, counts, every card
   // header) + the text of the top open cards only; collapsed / off-screen cards and the parallel works follow after
   // that frame painted. Stepping back to a paragraph, or reopening the drawer on it, renders at once.
-  const key = `${bookId}:${line}`;
+  const key = commentaryKey(bookId, line);
   // Paragraphs the drawer still wants: the shown one + its ‹ › neighbours. A load of any other paragraph (rapid
   // stepping) pauses at its next SQL statement instead of delaying the paragraph the user is on now (and resumes
   // where it stopped if the user steps back).
-  const neighbourKeys = (prefetchLines ?? []).filter((l) => l !== line).map((l) => `${bookId}:${l}`);
+  const neighbourKeys = (prefetchLines ?? []).filter((l) => l !== line).map((l) => commentaryKey(bookId, l));
   const neighbourSig = neighbourKeys.join(',');
-  const [loads] = useState(() => new DrawerLoads({ bookId, bookTitle, pinned, selection: storedSelection, expanded: expandedOverrides }));
+  // Shared with the reader's background preload (src/services/commentarySessions.ts): a paragraph the preload already
+  // read opens on its ready frame, and a session the preload (or an earlier drawer) started is resumed, never left paused.
+  const [owner] = useState(() => ({}));
   useEffect(() => {
-    loads.setPrefs({ bookId, bookTitle, pinned, selection: storedSelection, expanded: expandedOverrides });
-  });
-  useEffect(() => {
-    loads.setLive([key, ...(neighbourSig ? neighbourSig.split(',') : [])]);
-  }, [loads, key, neighbourSig]);
+    commentaryLive.set(owner, [key, ...(neighbourSig ? neighbourSig.split(',') : [])]);
+  }, [owner, key, neighbourSig]);
   useEffect(
-    () => () => loads.setLive([]), // closed: nothing in flight is wanted any more
-    [loads],
+    () => () => commentaryLive.clear(owner), // closed: nothing in flight is wanted any more (by the drawer)
+    [owner],
   );
-  const session = useMemo(() => loads.session(adapter, bookId, line), [loads, adapter, bookId, line]);
+  const session = useMemo(() => commentarySession(adapter, bookId, line, bookTitle), [adapter, bookId, line, bookTitle]);
   const snap = useSyncExternalStore(session.subscribe, session.snapshot, session.snapshot);
   useEffect(() => {
     void session.start(); // a paused load (stepped away and back) resumes where it stopped
@@ -321,13 +247,13 @@ export function CommentaryPane({ bookId, bookTitle, line, tocPath, areaHeight, h
     void (async () => {
       for (const k of neighbourSig.split(',')) {
         if (!alive) return;
-        await loads.session(adapter, bookId, Number(k.slice(k.indexOf(':') + 1))).start();
+        await commentarySession(adapter, bookId, Number(k.slice(k.indexOf(':') + 1)), bookTitle).start();
       }
     })();
     return () => {
       alive = false;
     };
-  }, [complete, neighbourSig, loads, adapter, bookId]);
+  }, [complete, neighbourSig, adapter, bookId, bookTitle]);
 
   // --- priority, filter, expansion ------------------------------------------------
   // Quoting commentary is always included (its own section after the direct cards, see the rows below).

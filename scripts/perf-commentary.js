@@ -175,6 +175,94 @@ async function main() {
       });
     }
   }
+  // 1c. Background preload while reading (shared/commentaryPreload.js): a tap on a paragraph WITHOUT it (the book is open,
+  //     its connection + partner spans warm, this paragraph never loaded) vs the background pass over one screen
+  //     (MAX_TARGETS paragraphs: FULL_TARGETS complete, the rest first frames) and a tap on a preloaded paragraph.
+  let preloadMod = null;
+  try {
+    preloadMod = progressive && progressive.createLiveKeys ? app('commentaryPreload') : null;
+  } catch {
+    /* older checkout */
+  }
+  if (progressive) {
+    // The book is open and the drawer was used once (connection + partner spans warm); each run taps a NEW paragraph.
+    const lib = openLibrary(fx);
+    await paneLoad(lib.router, verse(30, 1));
+    let tap = 0;
+    await measure('tap a paragraph while reading, no preload: first frame (warm book)', async () => {
+      const line = verse(30, 3 + tap++);
+      let first = null;
+      const s = progressive.createCommentaryLoad(lib.router, BASE, line, {
+        parallels: () => parallel.findParallels(lib.router, BASE, line),
+        context: { title: 'בראשית' },
+        yieldFn: async () => {
+          first = s.snapshot();
+          throw Object.assign(new Error('stale commentary load'), { name: 'StaleLoadError', stale: true });
+        },
+      });
+      await s.start();
+      return `${first.groups.length} headers, a spinner until then`;
+    });
+    lib.close();
+  }
+  if (preloadMod) {
+    const rowsOf = async (router, from, to) =>
+      commentary.attachLinkCounts(
+        Array.from({ length: to - from + 1 }, (_, i) => ({ line_index: from + i, is_heading: 0 })),
+        await commentary.fetchLinkCounts(router, BASE, from, to),
+      );
+    const preloadScreen = async (router, rows, anchorLine, lastLine) => {
+      const live = progressive.createLiveKeys();
+      const cache = progressive.createCommentaryLoadCache({ maxEntries: 48 });
+      const session = (l) =>
+        cache.ensure(router, l, () =>
+          progressive.createCommentaryLoad(router, BASE, l, {
+            isStale: () => !live.has(String(l)),
+            parallels: () => parallel.findParallels(router, BASE, l),
+            prioritize: (sk) => progressive.framePriority(sk, { bookTitle: 'בראשית', pinned: [], selection: [], expanded: {} }),
+            yieldFn: async () => undefined,
+          }),
+        );
+      const at = (l) => rows.findIndex((r) => r.line_index === l);
+      const targets = preloadMod.preloadTargets(rows, { anchor: at(anchorLine), last: at(lastLine) });
+      const p = preloadMod.createCommentaryPreloader({ live, keyOf: String, session });
+      await p.update(targets);
+      await p.idle();
+      return { p, targets, session, live };
+    };
+    const plib = openLibrary(fx);
+    await paneLoad(plib.router, verse(29, 1));
+    let screen = 0;
+    await measure(`background preload of one screen (${preloadMod.MAX_TARGETS} paragraphs: ${preloadMod.FULL_TARGETS} complete + first frames), drawer closed`, async () => {
+      const c = 34 + 2 * screen++; // a screen never preloaded before
+      const rows = await rowsOf(plib.router, verse(c, 1), verse(c + 1, 30));
+      const q0 = queryCount;
+      const t0 = now();
+      const { targets, session } = await preloadScreen(plib.router, rows, verse(c, 3), verse(c, 7));
+      const dt = now() - t0;
+      const chars = targets.reduce((n, l) => n + session(l).stats().chars, 0);
+      return `${targets.length} paragraphs, ${queryCount - q0} statements, ${(dt / targets.length).toFixed(1)} ms each in the background, ${(chars / 1024).toFixed(0)}K chars of text kept`;
+    });
+    plib.close();
+    for (const [label, which] of [
+      ['first frame', 'near'],
+      ['complete', 'full'],
+    ]) {
+      let opened = '';
+      const lib = openLibrary(fx);
+      const rows = await rowsOf(lib.router, verse(32, 1), verse(33, 30));
+      const { targets, session, live } = await preloadScreen(lib.router, rows, verse(32, 3), verse(32, 7));
+      const line = which === 'full' ? targets[0] : targets[targets.length - 1];
+      await measure(`tap a preloaded paragraph: drawer ${label}`, async () => {
+        live.set('drawer', [String(line)]);
+        const s = session(line);
+        const snap = s.snapshot();
+        opened = `${snap.groups.length} headers, ready=${snap.ready}, complete=${snap.complete}`;
+        return opened;
+      });
+      lib.close();
+    }
+  }
   // 2. Stepping › through 15 verses, one at a time (each awaited, like a reader taking a beat per verse).
   await measure('step › 15 verses (sequential, warm connection)', async () => {
     const lib = openLibrary(fx);

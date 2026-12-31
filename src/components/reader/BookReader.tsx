@@ -75,12 +75,14 @@ import { markTerms } from '../../../shared/search';
 import { VERIFY_ATTEMPTS, createJumpController, isLanded, landingDelta, planJump } from '../../../shared/readerJump';
 import { ROW_PADDING_Y, syncRowIndex, textLineHeightPx } from '../../../shared/readerSync';
 import { parallelMember } from '../../../shared/parallelWorks';
+import { createCommentaryPreloader, preloadTargets } from '../../../shared/commentaryPreload';
 import type { ReaderWindow } from '../../../shared/prefetchCache';
 import type { LineDivider } from '../../../shared/torahParshiot';
 import { useLibrary } from '../../db/LibraryContext';
 import { useReaderFont } from '../../fonts';
 import { useChumashBook, useChumashDividers } from '../../services/parshiotNav';
 import { cancelPrefetch, takePrefetched } from '../../services/searchPrefetch';
+import { commentaryKey, commentaryLive, commentarySession } from '../../services/commentarySessions';
 import { runAfterRender } from '../../lib/perf';
 import { useSettings } from '../../state/settingsStore';
 import { useReaderReturns } from '../../state/readerReturnStore';
@@ -248,6 +250,10 @@ function BookReaderImpl({ tab }: Props) {
   /** Window epoch of the list that reported `lastY` (a freshly mounted list may not have scrolled yet). */
   const lastYEpoch = useRef(-1);
   const settleUntil = useRef(0);
+  /** Last scroll event (the commentary preload waits for the user to stop scrolling). */
+  const lastScrollAt = useRef(0);
+  /** Re-plans the commentary preload once scrolling has stopped (set by the preload section below). */
+  const preloadSoon = useRef<() => void>(() => undefined);
 
   // --- window loading -----------------------------------------------------------
   /** Paragraphs [from, to] with their link counts (one indexed query each). */
@@ -557,6 +563,8 @@ function BookReaderImpl({ tab }: Props) {
     const y = e.nativeEvent.contentOffset.y;
     lastY.current = y;
     lastYEpoch.current = winRef.current?.epoch ?? -1;
+    lastScrollAt.current = Date.now();
+    preloadSoon.current();
     // The jump's own scroll (loading / being re-aligned): the jump records the landed line itself, and the landed row
     // becomes the synced row without moving the drawer.
     if (jumps.settling()) return void trackSync(y, false);
@@ -615,6 +623,83 @@ function BookReaderImpl({ tab }: Props) {
   // The drawer ALWAYS follows the reading line while it is open (no סנכרון toggle any more).
   const followRef = useRef(false);
   followRef.current = selectedLine != null;
+
+  // --- commentary preload (shared/commentaryPreload.js) ------------------------------------
+  // While the drawer is closed, the paragraphs around the reading line get their drawer session ready in the background
+  // (the screen in the reading direction, a few past it, one behind; the nearest two completely, the rest up to their
+  // first frame), so a tap opens the drawer on a ready frame. One paragraph at a time, only once the user has stopped
+  // scrolling for PRELOAD_IDLE_MS and the frame has painted; the first pass waits PRELOAD_START_MS after the first window
+  // (the book's own first paint, its TOC and parallel lookups go first). New targets pause the old ones at their next SQL
+  // statement. Off while the drawer is open (it loads its paragraph + ‹ › itself) or the reader is covered.
+  // e2e: `globalThis.__KODESHREAD_COMMENTARY_PRELOAD__ = false` turns it off; `__KODESHREAD_COMMENTARY_PRELOAD_STATS__`.
+  const preloadStart = useRef(0);
+  const [preloader] = useState(() => ({ current: null as ReturnType<typeof createCommentaryPreloader> | null, adapter: null as unknown }));
+  if (preloader.adapter !== adapter) {
+    preloader.current?.stop();
+    const idle = async () => {
+      for (;;) {
+        const wait = Math.max(preloadStart.current, lastScrollAt.current + PRELOAD_IDLE_MS) - Date.now();
+        if (wait <= 0) break;
+        await new Promise((r) => setTimeout(r, wait));
+      }
+      await new Promise<void>((r) => runAfterRender(r));
+    };
+    preloader.adapter = adapter;
+    preloader.current = createCommentaryPreloader({
+      live: commentaryLive,
+      keyOf: (l) => commentaryKey(bookId, l),
+      session: (l) => commentarySession(adapter, bookId, l, tab.bookTitle),
+      idle,
+      onDone: (st) => void ((globalThis as { __KODESHREAD_COMMENTARY_PRELOAD_STATS__?: unknown }).__KODESHREAD_COMMENTARY_PRELOAD_STATS__ = st),
+    });
+  }
+  useEffect(() => () => preloader.current?.stop(), [preloader]);
+  const preloadY = useRef(0);
+  const preloadDir = useRef<1 | -1>(1);
+  const planPreload = useCallback(() => {
+    const p = preloader.current;
+    const list = listRef.current;
+    const w = winRef.current;
+    if (!p || !list || !w || !w.rows.length) return;
+    if ((globalThis as { __KODESHREAD_COMMENTARY_PRELOAD__?: boolean }).__KODESHREAD_COMMENTARY_PRELOAD__ === false) return void p.update([]);
+    // Reading direction: where the last scroll went (a small move keeps the previous direction).
+    const y = lastY.current;
+    if (Math.abs(y - preloadY.current) > 24) preloadDir.current = y > preloadY.current ? 1 : -1;
+    preloadY.current = y;
+    const rows = w.rows;
+    const anchor = Math.max(0, indexOfLine(rows, position.current.currentLineIndex));
+    // Last row (partly) on screen: measured layouts from the reading line down to the list's bottom edge.
+    const bottom = y - list.getFirstItemOffset() + (listHeight.current || 0);
+    let last = anchor;
+    for (let i = anchor; i < rows.length; i++) {
+      const layout = list.getLayout(i);
+      if (!layout || layout.y >= bottom) break;
+      last = i;
+    }
+    void p.update(preloadTargets(rows, { anchor, last, direction: preloadDir.current }));
+  }, [preloader]);
+  const preloadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  preloadSoon.current = () => {
+    if (preloadTimer.current) clearTimeout(preloadTimer.current);
+    preloadTimer.current = setTimeout(() => {
+      preloadTimer.current = null;
+      if (!jumps.settling()) planPreload();
+      else preloadSoon.current(); // a jump's own scroll: plan from where it lands
+    }, PRELOAD_IDLE_MS);
+  };
+  useEffect(() => () => void (preloadTimer.current && clearTimeout(preloadTimer.current)), []);
+  // First window shown: the first pass after PRELOAD_START_MS. A window that grew (scrolled to its edge) is re-planned.
+  const winRowsForPreload = win?.rows;
+  useEffect(() => {
+    if (!winRowsForPreload) return;
+    if (!preloadStart.current) preloadStart.current = Date.now() + PRELOAD_START_MS;
+    preloadSoon.current();
+  }, [winRowsForPreload]);
+  const drawerOpen = selectedLine != null;
+  useEffect(() => {
+    preloader.current?.setEnabled(!drawerOpen && focused);
+    if (!drawerOpen && focused) preloadSoon.current(); // closed: plan from where the reading line is now
+  }, [preloader, drawerOpen, focused]);
 
   /**
    * Synced paragraph (shared/readerSync.js): the first content row whose LAST line is still fully visible below the
@@ -873,6 +958,10 @@ function BookReaderImpl({ tab }: Props) {
 }
 
 const keyOfRow = (r: ReaderRow) => String(r.line_index);
+/** The commentary preload waits this long after the last scroll event before it reads anything. */
+const PRELOAD_IDLE_MS = 350;
+/** ... and this long after the book's first window, the first time (its first paint, TOC and parallel lookups go first). */
+const PRELOAD_START_MS = 800;
 /**
  * FlashList's scrollToIndex runs in steps (a render each) and resolves ~200 ms after its final scroll; waiting for it
  * keeps that final scroll from landing over the exact correction. Bounded: a list that stops rendering never hangs a jump.

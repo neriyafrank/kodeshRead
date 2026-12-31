@@ -4,6 +4,13 @@ import type { LibraryDb } from './sources';
 
 export const FIRST_BOOKS: number;
 export const BATCH_BOOKS: number;
+export const FRAME_BOOKS: number;
+
+/** The drawer's first-frame priority (CommentaryPane + the reader's background preload). */
+export function framePriority(
+  skeleton: CommentaryGroup[],
+  prefs: { bookTitle?: string; pinned: string[]; selection: string[]; expanded: Record<string, boolean> },
+): { first: number[]; order: number[] };
 
 export interface CommentarySnapshot {
   key: string;
@@ -41,12 +48,13 @@ export interface CommentaryLoad {
   readonly key: string;
   readonly bookId: number;
   readonly line: number;
-  start(): Promise<void>;
+  /** `firstOnly`: a background preload, stop once the first frame is ready (a later plain start() resumes). */
+  start(options?: { firstOnly?: boolean }): Promise<void>;
   want(bookIds: number[]): Promise<void>;
   snapshot(): CommentarySnapshot;
   subscribe(fn: () => void): () => void;
   isLoaded(bookId: number): boolean;
-  stats(): { firstBooks: number[]; batches: number; parallelsInFirst: boolean };
+  stats(): { firstBooks: number[]; batches: number; parallelsInFirst: boolean; loadedBooks: number; entries: number; chars: number };
 }
 
 export function createCommentaryLoad(db: LibraryDb, bookId: number, line: number, options?: CommentaryLoadOptions): CommentaryLoad;
@@ -59,3 +67,12 @@ export interface CommentaryLoadCache {
   readonly size: number;
 }
 export function createCommentaryLoadCache(opts?: { maxEntries?: number }): CommentaryLoadCache;
+
+/** Paragraph keys wanted right now, by any owner (the drawer, the reader's background preload). */
+export interface LiveKeys {
+  set(owner: unknown, keys: string[]): void;
+  clear(owner: unknown): void;
+  has(key: string): boolean;
+  keys(): string[];
+}
+export function createLiveKeys(): LiveKeys;

@@ -978,7 +978,8 @@ try {
     await page.evaluate(() => localStorage.removeItem('kodeshread.commentary'));
     await page.goto(BASE + '/', { timeout: 180000 });
     await tid('quick-jump-input').last().waitFor({ timeout: 180000 });
-    await page.evaluate(() => (globalThis.__KODESHREAD_COMMENTARY_DELAY_MS__ = 2500));
+    // The reader's background preload (shared/commentaryPreload.js) is off here: this step inspects a COLD first frame.
+    await page.evaluate(() => ((globalThis.__KODESHREAD_COMMENTARY_DELAY_MS__ = 2500), (globalThis.__KODESHREAD_COMMENTARY_PRELOAD__ = false)));
     await tid('quick-jump-input').last().fill('בראשית א');
     await page.locator('[data-testid="quick-jump-result"]', { hasText: 'בראשית' }).last().click();
     await tid('para-3').last().waitFor({ timeout: 20000 });
@@ -1008,8 +1009,29 @@ try {
     await card('רמב"ן').locator('[data-testid^="commentary-entry"]').first().waitFor({ timeout: 6000 });
     assert.strictEqual(await tid('commentary-card-loading').count(), 0);
     assert.deepStrictEqual(await groupNames(), PRIORITY);
-    await page.evaluate(() => (globalThis.__KODESHREAD_COMMENTARY_DELAY_MS__ = 0));
+    await page.evaluate(() => ((globalThis.__KODESHREAD_COMMENTARY_DELAY_MS__ = 0), (globalThis.__KODESHREAD_COMMENTARY_PRELOAD__ = true)));
     step(`progressive drawer: first frame = 8 headers + dropdown + 2 open cards' text; a picked unread commentator in ${pickMs} ms; the rest after the frame`);
+
+    // --- background preload (shared/commentaryPreload.js): the reading line's paragraph is read before the drawer opens ---
+    // Phase 2 of a drawer-started load is held back 5 s: a drawer that opens complete at once was preloaded.
+    await page.evaluate(() => localStorage.removeItem('kodeshread.commentary'));
+    await page.goto(BASE + '/', { timeout: 180000 });
+    await tid('quick-jump-input').last().waitFor({ timeout: 180000 });
+    await page.evaluate(() => delete globalThis.__KODESHREAD_COMMENTARY_PRELOAD_STATS__);
+    await tid('quick-jump-input').last().fill('בראשית א');
+    await page.locator('[data-testid="quick-jump-result"]', { hasText: 'בראשית' }).last().click();
+    await tid('para-3').last().waitFor({ timeout: 20000 });
+    await page.waitForFunction(() => (globalThis.__KODESHREAD_COMMENTARY_PRELOAD_STATS__?.completed ?? 0) >= 1, null, { timeout: 10000 });
+    const preloadStats = await page.evaluate(() => globalThis.__KODESHREAD_COMMENTARY_PRELOAD_STATS__);
+    await page.evaluate(() => (globalThis.__KODESHREAD_COMMENTARY_DELAY_MS__ = 5000));
+    const tPre = Date.now();
+    await tid('para-3').last().click();
+    await card('רמב"ן').locator('[data-testid^="commentary-entry"]').first().waitFor({ timeout: 2000 });
+    const preMs = Date.now() - tPre;
+    assert.strictEqual(await tid('commentary-card-loading').count(), 0, 'a preloaded paragraph opens complete (no card still loading)');
+    assert.deepStrictEqual(await groupNames(), PRIORITY);
+    await page.evaluate(() => (globalThis.__KODESHREAD_COMMENTARY_DELAY_MS__ = 0));
+    step(`background preload: ${preloadStats.completed} paragraph(s) complete + ${preloadStats.firstFrames} first frame(s) before any tap; the drawer opened complete in ${preMs} ms`);
 
     // --- Parallel works (מקבילים): Bavli שבת פרק א <-> משנה שבת פרק א, both directions ------------
     await page.evaluate(() => localStorage.removeItem('kodeshread.commentary'));
