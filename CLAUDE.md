@@ -65,7 +65,7 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > (link rows, units, coarse checks, scope kinds; with `opts.meta` the linked books' titles; no paragraph text) + `loadPlanEntries(plan,
 > bookIds)` (text of any subset; every rule works within one book, so any partition == one full load); `pendingGroups` = header-only
 > groups (`pending: true`, merged by `groupLinkedEntries(entries, pending)`). `shared/commentaryLoad.js` `createCommentaryLoad` = the
-> drawer's session: phase 1 = plan + text of the `prioritize(skeleton)` books only (CommentaryPane `firstFramePriority`: the commentator
+> drawer's session: phase 1 = plan + text of the `prioritize(skeleton)` books only (`framePriority` in shared/commentaryLoad.js: the commentator
 > selection, else the top `FIRST_FRAME_BOOKS` = 2 open cards; same-name duplicates too; parallels too when a parallel work is selected or
 > the paragraph has nothing else), one snapshot; then `yieldFn` (next painted frame; e2e `__KODESHREAD_COMMENTARY_DELAY_MS__`), parallel
 > works + the rest in `batchBooks` batches; `want(ids)` (commentator picked / card opened) reads at once; `isStale` PAUSES (plan + loaded kept,
@@ -75,6 +75,16 @@ An ultra-fast, offline-first **Android** mobile application built with **Expo (R
 > scopeSelection only once the selection's keys are known. No vocalization detection on the drawer path. Self-tested
 > (`progressive drawer:`), `e2e:commentary` (first frame, dropdown entries over 8 -> 7 -> 8 commentators), `perf:commentary`
 > (`first frame (progressive, cold)` rows). (The horizontal RTL chip bar is gone: see "Commentator dropdown" below.)
+>
+> **Background commentary preload:** sessions are built by `src/services/commentarySessions.ts` `commentarySession` (shared by the
+> drawer and the reader); a session pauses unless some owner of the shared `commentaryLive` registry (`createLiveKeys`) wants its
+> paragraph (drawer: shown + ‹ › neighbours; preloader: its targets), so a session started by one is resumed by the other, never left
+> paused. `shared/commentaryPreload.js` `preloadTargets` = the linked paragraphs on screen in the reading direction, then AHEAD 3 past it,
+> BEHIND 1 behind, at most 8; `createCommentaryPreloader` reads one target at a time after scroll idle (`BookReader` PRELOAD_IDLE_MS 350,
+> first PRELOAD_START_MS 800 after the book opens, never during a jump settle), the nearest FULL_TARGETS 2 complete, the rest only their
+> first frame (`start({ firstOnly: true })`); off while the drawer is open or the reader unfocused. e2e: `__KODESHREAD_COMMENTARY_PRELOAD__
+> = false` disables it, `__KODESHREAD_COMMENTARY_PRELOAD_STATS__`. Self-tested (`commentary preload:`), `e2e:commentary` (`background preload`),
+> `perf:commentary` (`preloaded paragraph` rows).
 >
 > **Commentator dropdown (replaces the chip strip and the `סנכרון` toggle, no schema change):** the drawer ALWAYS follows the reading
 > line while the user scrolls (`BookReader` `followRef = drawer open`; the app's own scroll, a tapped paragraph revealed above the drawer,

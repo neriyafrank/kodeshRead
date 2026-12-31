@@ -47,6 +47,29 @@ function defaultPrioritize(skeleton, o) {
   return { first: ranked.filter((g) => open.has(g.key)).slice(0, limit).map((g) => g.bookId), order: ranked.map((g) => g.bookId) };
 }
 
+/** Cards whose text the drawer's first frame reads (the top of the drawer: an open card usually fills the visible area). */
+const FRAME_BOOKS = 2;
+
+/**
+ * The drawer's first-frame priority (CommentaryPane and the reader's background preload use the SAME one, so a preloaded
+ * paragraph opens with exactly the cards the drawer would open): the active dropdown selection, else the cards that will be
+ * open at the top of the drawer (⭐ pins + the default top cards, the user's own open / close choices), at most FRAME_BOOKS;
+ * the rest (collapsed cards, off-screen ones, parallels) loads after that frame. Rank order is the background order too.
+ * @param p { bookTitle?, pinned: string[], selection: string[], expanded: Record<string, boolean> }
+ */
+function framePriority(skeleton, p) {
+  const rank = require('./commentaryRank');
+  const ranked = rank.rankCommentaries(skeleton, { pinned: p.pinned || [], context: { title: p.bookTitle } });
+  const order = ranked.map((g) => g.bookId);
+  const selection = p.selection || [];
+  const chosen = selection.length ? rank.selectCommentaries(ranked, selection) : [];
+  if (chosen.length) return { first: chosen.map((g) => g.bookId), order };
+  const open = rank.defaultExpandedKeys(ranked);
+  const expanded = p.expanded || {};
+  const first = ranked.filter((g) => expanded[rank.expandKey(g)] ?? open.has(rank.expandKey(g))).slice(0, FRAME_BOOKS);
+  return { first: first.map((g) => g.bookId), order };
+}
+
 /**
  * @param db       LibraryDb
  * @param options  { isStale?, parallels?: () => Promise<ParallelResult|null>, prioritize?: (skeleton) => { first, order? },
@@ -75,6 +98,8 @@ function createCommentaryLoad(db, bookId, line, options) {
   let version = 0;
   const listeners = new Set();
   const stats = { firstBooks: [], batches: 0, parallelsInFirst: false };
+  /** Someone wants the WHOLE paragraph (the drawer); false while only a background preload asked for its first frame. */
+  let full = false;
 
   const emit = () => {
     snap = null;
@@ -180,6 +205,12 @@ function createCommentaryLoad(db, bookId, line, options) {
         commentary.checkpoint(opts);
         firstDone = true;
         emit();
+        // A background preload (start({ firstOnly: true })) stops here: the drawer opens on this frame at once, and the
+        // rest is read only if the drawer asks (a later start() resumes from here).
+        if (!full) {
+          status = 'paused';
+          return;
+        }
         if (o.yieldFn) await o.yieldFn();
       }
       const pj = loadParallels();
@@ -213,9 +244,15 @@ function createCommentaryLoad(db, bookId, line, options) {
     key,
     bookId,
     line,
-    /** Starts (or resumes after a pause) the loading; the promise settles when it completes, pauses or fails. */
-    start() {
+    /**
+     * Starts (or resumes after a pause) the loading; the promise settles when it completes, pauses or fails.
+     * `firstOnly` (background preload): stop once the first frame is ready (plan + the prioritized books' text). A
+     * plain start() while such a run is going on lets it continue to the end.
+     */
+    start(so) {
+      if (!(so && so.firstOnly)) full = true;
       if (status === 'complete') return Promise.resolve();
+      if (!full && firstDone) return running || Promise.resolve();
       if (!running) running = run();
       return running;
     },
@@ -239,7 +276,15 @@ function createCommentaryLoad(db, bookId, line, options) {
     },
     /** Whether the text of `bookId` is loaded (false for a book that is not linked here at all). */
     isLoaded: (id) => loaded.has(id),
-    stats: () => ({ ...stats, firstBooks: stats.firstBooks.slice() }),
+    stats: () => {
+      let entries = 0;
+      let chars = 0;
+      for (const list of loaded.values()) {
+        entries += list.length;
+        for (const e of list) chars += (e.display_text || '').length;
+      }
+      return { ...stats, firstBooks: stats.firstBooks.slice(), loadedBooks: loaded.size, entries, chars };
+    },
   };
   return session;
 }
@@ -284,4 +329,33 @@ function createCommentaryLoadCache(opts) {
   };
 }
 
-module.exports = { FIRST_BOOKS, BATCH_BOOKS, createCommentaryLoad, createCommentaryLoadCache, defaultPrioritize };
+/**
+ * Which paragraphs are wanted right now, by any of several owners (the open drawer: its paragraph + ‹ › neighbours; the
+ * reader's background preload: the paragraphs around the reading line). A session's `isStale` reads THIS set, not its
+ * creator's: a session is cached, so the drawer that reopens on a paragraph (or the preload that started it) shares the
+ * same session, and it must not stay paused because the owner that created it is gone.
+ */
+function createLiveKeys() {
+  const owners = new Map(); // owner -> Set<key>
+  return {
+    /** Replaces the keys `owner` wants (an empty list = none). */
+    set(owner, keys) {
+      if (keys && keys.length) owners.set(owner, new Set(keys));
+      else owners.delete(owner);
+    },
+    clear(owner) {
+      owners.delete(owner);
+    },
+    has(key) {
+      for (const set of owners.values()) if (set.has(key)) return true;
+      return false;
+    },
+    keys() {
+      const out = new Set();
+      for (const set of owners.values()) for (const k of set) out.add(k);
+      return [...out];
+    },
+  };
+}
+
+module.exports = { FIRST_BOOKS, BATCH_BOOKS, FRAME_BOOKS, framePriority, createCommentaryLoad, createCommentaryLoadCache, createLiveKeys, defaultPrioritize };

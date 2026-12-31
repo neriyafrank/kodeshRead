@@ -5927,6 +5927,184 @@ async function commentaryProgressiveTests() {
       assert.deepStrictEqual(first.groups.filter((g) => !g.pending).map((g) => g.bookId), [pick]);
       assert.deepStrictEqual(s.snapshot().groups, final);
     });
+
+    // --- background preload (shared/commentaryPreload.js + the shared live keys of shared/commentaryLoad.js) -------------
+    const preload = require('../shared/commentaryPreload');
+    await check('commentary preload: a cached session follows the SHARED live keys: a drawer reopened on a paragraph that paused when the previous drawer closed resumes and completes (was: stuck paused)', async () => {
+      const lib = router();
+      const line = verse(4, 2);
+      const k = `${BASE}:${line}`;
+      const live = load.createLiveKeys();
+      const drawerA = {};
+      const drawerB = {};
+      live.set(drawerA, [k]);
+      const cache = load.createCommentaryLoadCache({ maxEntries: 8 });
+      const make = () => load.createCommentaryLoad(lib, BASE, line, { isStale: () => !live.has(k), yieldFn: async () => live.clear(drawerA) /* closed right after the first frame */ });
+      const s = cache.ensure(lib, k, make);
+      await s.start();
+      assert.strictEqual(s.snapshot().status, 'paused', 'closing the drawer paused it');
+      assert.ok(s.snapshot().groups.some((g) => g.pending));
+      live.set(drawerB, [k]); // another drawer instance (or the preload) wants it now
+      const again = cache.ensure(lib, k, () => assert.fail('cached'));
+      assert.strictEqual(again, s);
+      await again.start();
+      assert.strictEqual(again.snapshot().status, 'complete');
+      assert.deepStrictEqual(again.snapshot().groups, await fullGroups(lib, BASE, line));
+      // Owners are independent: one owner clearing its keys never unwants another's.
+      live.set(drawerA, [k, 'x']);
+      live.clear(drawerA);
+      assert.ok(live.has(k) && !live.has('x'));
+      live.set(drawerB, []);
+      assert.ok(!live.has(k));
+      assert.deepStrictEqual(live.keys(), []);
+    });
+
+    await check('commentary preload: start({ firstOnly }) stops at the drawer\'s first frame (same books, every header); a plain start() resumes it to exactly the full load; a second firstOnly start reads nothing', async () => {
+      const lib = router();
+      const line = verse(4, 3);
+      const prefs = { bookTitle: 'בראשית', pinned: [], selection: [], expanded: {} };
+      const mk = () => load.createCommentaryLoad(lib, BASE, line, { prioritize: (sk) => load.framePriority(sk, prefs), yieldFn: async () => undefined });
+      const s = mk();
+      await s.start({ firstOnly: true });
+      const snap = s.snapshot();
+      assert.ok(snap.ready && !snap.complete && snap.status === 'paused', snap.status);
+      const full = await fullGroups(lib, BASE, line);
+      assert.strictEqual(snap.groups.length, full.length, 'every commentator header');
+      const r = rank.rankCommentaries(full, { context: { title: 'בראשית' } });
+      const open = rank.defaultExpandedKeys(r);
+      assert.deepStrictEqual(s.stats().firstBooks, r.filter((g) => open.has(g.key)).slice(0, load.FRAME_BOOKS).map((g) => g.bookId), 'the drawer\'s own first frame');
+      assert.strictEqual(snap.groups.filter((g) => !g.pending).length, load.FRAME_BOOKS);
+      const q0 = core.sql.length + ext.sql.length;
+      await s.start({ firstOnly: true });
+      assert.strictEqual(core.sql.length + ext.sql.length, q0, 'already there: no statement');
+      await s.start();
+      assert.strictEqual(s.snapshot().status, 'complete');
+      assert.deepStrictEqual(s.snapshot().groups, full);
+      assert.ok(s.stats().chars > 0 && s.stats().entries > 0 && s.stats().loadedBooks === full.length);
+      // A drawer start() while a preload's firstOnly run is still going on: the same run goes on to the end.
+      const t = mk();
+      const p1 = t.start({ firstOnly: true });
+      const p2 = t.start();
+      assert.strictEqual(p1, p2, 'one run');
+      await p2;
+      assert.strictEqual(t.snapshot().status, 'complete');
+      assert.deepStrictEqual(t.snapshot().groups, full);
+      // framePriority: a dropdown selection is the first frame; the user's own open / close choices count; at most FRAME_BOOKS.
+      const last = r[r.length - 1];
+      assert.deepStrictEqual(load.framePriority(full, { ...prefs, selection: [last.key] }).first, [last.bookId]);
+      const closed = load.framePriority(full, { ...prefs, expanded: { [rank.expandKey(r[0])]: false } }).first;
+      assert.ok(!closed.includes(r[0].bookId) && closed.length === load.FRAME_BOOKS, String(closed));
+      assert.deepStrictEqual(load.framePriority(full, prefs).order, r.map((g) => g.bookId));
+    });
+
+    await check('commentary preload: the preloader reads its targets one at a time (nearest FULL_TARGETS complete, the rest first frames); afterwards the drawer opens on every target with NO statement', async () => {
+      const lib = router();
+      const plain = Array.from({ length: total }, (_, i) => ({ line_index: 1 + i, is_heading: 0 }));
+      const rows = commentary.attachLinkCounts(plain, await commentary.fetchLinkCounts(lib, BASE, 1, total));
+      const at = (l) => rows.findIndex((r) => r.line_index === l);
+      const targets = preload.preloadTargets(rows, { anchor: at(verse(2, 1)), last: at(verse(2, 4)) });
+      assert.ok(targets.length >= preload.FULL_TARGETS + 3 && targets.length <= preload.MAX_TARGETS, String(targets));
+      assert.strictEqual(targets[0], verse(2, 1));
+      const live = load.createLiveKeys();
+      const cache = load.createCommentaryLoadCache({ maxEntries: 48 });
+      const prefs = { bookTitle: 'בראשית', pinned: [], selection: [], expanded: {} };
+      const session = (l) => {
+        const k = `${BASE}:${l}`;
+        return cache.ensure(lib, k, () => load.createCommentaryLoad(lib, BASE, l, { isStale: () => !live.has(k), prioritize: (sk) => load.framePriority(sk, prefs), yieldFn: async () => undefined }));
+      };
+      let idles = 0;
+      let concurrent = 0;
+      let maxConcurrent = 0;
+      const p = preload.createCommentaryPreloader({
+        live,
+        keyOf: (l) => `${BASE}:${l}`,
+        session: (l) => {
+          const s = session(l);
+          return { ...s, snapshot: s.snapshot, start: async (o) => { concurrent++; maxConcurrent = Math.max(maxConcurrent, concurrent); try { return await s.start(o); } finally { concurrent--; } } };
+        },
+        idle: async () => void idles++,
+      });
+      await p.update(targets);
+      await p.idle();
+      const st = p.stats();
+      assert.strictEqual(st.completed, preload.FULL_TARGETS);
+      assert.strictEqual(st.firstFrames, targets.length - preload.FULL_TARGETS);
+      assert.strictEqual(maxConcurrent, 1, 'one paragraph at a time');
+      assert.ok(idles >= targets.length, 'idle() before each paragraph');
+      // The drawer, opened on any target (it wants the whole paragraph): its first frame is there already, no SQL before it.
+      const q0 = core.sql.length + ext.sql.length;
+      for (const l of targets) assert.ok(session(l).snapshot().ready, `line ${l} ready`);
+      assert.strictEqual(core.sql.length + ext.sql.length, q0, 'opening the drawer on a preloaded paragraph issues no statement');
+      for (const l of targets.slice(0, preload.FULL_TARGETS)) assert.ok(session(l).snapshot().complete, `line ${l} complete`);
+      // ... and a first-frame target completes when the drawer starts it, == the full load.
+      const lt = targets[targets.length - 1];
+      live.set('drawer', [`${BASE}:${lt}`]);
+      await session(lt).start();
+      assert.deepStrictEqual(session(lt).snapshot().groups, await fullGroups(lib, BASE, lt));
+      live.clear('drawer');
+      // The same targets again: nothing to read.
+      const q1 = core.sql.length + ext.sql.length;
+      await p.update(targets.slice());
+      await p.idle();
+      assert.strictEqual(core.sql.length + ext.sql.length, q1, 'already preloaded: no statement');
+      // Scrolled the other way: the nearest ones are now others, and those are completed.
+      const back = [...targets].reverse();
+      await p.update(back);
+      await p.idle();
+      for (const l of back.slice(0, preload.FULL_TARGETS)) assert.ok(session(l).snapshot().complete, `line ${l} completed as one of the nearest`);
+      p.stop();
+      assert.deepStrictEqual(live.keys(), []);
+    });
+
+    await check('commentary preload: the user scrolled on (new targets): the old ones stop at their next statement and keep what they read; disabled (drawer open) = nothing runs; enabled again picks the targets up', async () => {
+      // Each statement is a native hop on the device (expo-sqlite's async API): one event-loop turn here.
+      const hop = (a) => ({ all: async (sql, params) => (await new Promise((r) => setImmediate(r)), a.all(sql, params)) });
+      const lib = sources.createRouter([
+        { name: 'core', adapter: hop(core), idBase: 0 },
+        { name: 'extended', adapter: hop(ext), idBase: indexer.EXTENDED_ID_BASE },
+      ]);
+      const live = load.createLiveKeys();
+      const cache = load.createCommentaryLoadCache({ maxEntries: 48 });
+      const session = (l) => {
+        const k = `${BASE}:${l}`;
+        return cache.ensure(lib, k, () => load.createCommentaryLoad(lib, BASE, l, { isStale: () => !live.has(k), yieldFn: async () => undefined }));
+      };
+      const A = [verse(3, 1), verse(3, 2), verse(3, 3)];
+      const B = [verse(3, 4), verse(3, 5)];
+      let release;
+      let gate = new Promise((r) => (release = r));
+      const p = preload.createCommentaryPreloader({ live, keyOf: (l) => `${BASE}:${l}`, session, idle: () => gate });
+      const first = p.update(A);
+      // While waiting for idle, the user scrolls on: B replaces A before anything was read.
+      const second = p.update(B);
+      release();
+      await first;
+      await second;
+      assert.ok(A.every((l) => !session(l).snapshot().ready), 'nothing of the old targets was read');
+      assert.ok(B.every((l) => session(l).snapshot().groups.length >= 5), 'real paragraphs (commentators on every target)');
+      assert.ok(B.every((l) => session(l).snapshot().complete), 'the new ones are');
+      // Mid-load retarget: A's first paragraph is being read when C arrives: it pauses at its next statement.
+      gate = Promise.resolve();
+      const C = [verse(4, 1)];
+      const pa = p.update(A);
+      await new Promise((r) => setImmediate(r));
+      const pc = p.update(C);
+      await Promise.all([pa, pc]);
+      assert.ok(session(C[0]).snapshot().complete);
+      assert.ok(['paused', 'idle', 'complete'].includes(session(A[0]).snapshot().status));
+      assert.ok(!session(A[2]).snapshot().ready, 'the rest of the old targets is not read');
+      // Disabled: no keys wanted, nothing runs; enabled: the current targets are read.
+      p.setEnabled(false);
+      const q0 = core.sql.length + ext.sql.length;
+      const D = [verse(4, 5)];
+      await p.update(D);
+      assert.strictEqual(core.sql.length + ext.sql.length, q0, 'disabled: no statement');
+      assert.ok(!live.has(`${BASE}:${D[0]}`));
+      p.setEnabled(true);
+      await p.idle();
+      assert.ok(session(D[0]).snapshot().complete);
+      p.stop();
+    });
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -5952,6 +6130,39 @@ async function commentaryProgressiveTests() {
     } finally {
       db.close();
     }
+  });
+
+  await check('commentary preload: targets = the screen from the reading line in the reading direction, then AHEAD past it, then BEHIND; linked paragraphs only; at most MAX_TARGETS', () => {
+    const preload = require('../shared/commentaryPreload');
+    // lines 1..30: line 1 a heading, every 3rd line has no links.
+    const rows = Array.from({ length: 30 }, (_, i) => ({ line_index: i + 1, is_heading: i === 0 ? 1 : 0, link_count: i === 0 || (i + 1) % 3 === 0 ? 0 : 2 }));
+    const T = (o) => preload.preloadTargets(rows, o);
+    // reading line 5 (index 4), screen to line 9 (index 8), forward: 5 7 8 (screen) 10 11 13 (ahead) 4 (behind)
+    assert.deepStrictEqual(T({ anchor: 4, last: 8 }), [5, 7, 8, 10, 11, 13, 4]);
+    // backward (scrolling up): the screen from the bottom up, then above it, then one below it.
+    assert.deepStrictEqual(T({ anchor: 4, last: 8, direction: -1 }), [8, 7, 5, 4, 2, 10]);
+    // the reading line has no links (a heading): the next linked paragraph is first (what follow mode would show).
+    assert.deepStrictEqual(T({ anchor: 0, last: 0 }).slice(0, 2), [2, 4]);
+    assert.deepStrictEqual(T({ anchor: 2, last: 2 })[0], 4);
+    // the budget
+    assert.strictEqual(T({ anchor: 0, last: 29 }).length, preload.MAX_TARGETS);
+    assert.deepStrictEqual(T({ anchor: 4, last: 8, max: 2 }), [5, 7]);
+    assert.deepStrictEqual(T({ anchor: 28, last: 29 }), [29, 28]);
+    assert.deepStrictEqual(preload.preloadTargets([], { anchor: 0 }), []);
+    assert.ok(T({ anchor: 0, last: 29 }).every((l) => rows[l - 1].link_count > 0 && !rows[l - 1].is_heading));
+  });
+
+  await check('commentary preload: the drawer and the reader share one session per paragraph, one live-key registry and one first-frame priority (src/services/commentarySessions.ts)', () => {
+    const src = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
+    const pane = src('src/components/reader/CommentaryPane.tsx');
+    const readerSrc = src('src/components/reader/BookReader.tsx');
+    const svc = src('src/services/commentarySessions.ts');
+    assert.ok(!/createCommentaryLoad\(/.test(pane) && /commentarySession\(adapter, bookId, line, bookTitle\)/.test(pane), 'the drawer gets its sessions from the service');
+    assert.ok(/commentaryLive\.set\(owner/.test(pane) && /commentaryLive\.clear\(owner\)/.test(pane), 'the drawer registers its live keys');
+    assert.ok(/isStale: \(\) => !commentaryLive\.has\(k\)/.test(svc) && /framePriority\(/.test(svc), 'sessions read the shared registry + priority');
+    assert.ok(/createCommentaryPreloader\(/.test(readerSrc) && /preloadTargets\(rows, \{ anchor, last, direction/.test(readerSrc), 'the reader preloads');
+    assert.ok(/setEnabled\(!drawerOpen && focused\)/.test(readerSrc), 'off while the drawer is open or the reader is covered');
+    assert.ok(/__KODESHREAD_COMMENTARY_PRELOAD__/.test(readerSrc), 'e2e switch');
   });
 
   await check('progressive drawer: no vocalization (niqqud / te\'amim) detection on the drawer path', () => {
@@ -6193,7 +6404,9 @@ async function commentaryDrawerPerfTests() {
     assert.ok(pane.includes('scopeSelection(') && pane.includes('rescope(bookId'), 'the pane scopes it to the shown book');
     assert.ok(pane.includes('data.bookId === bookId && keysKnown') && pane.includes('!!data && !loading'), 'decided on the new book\'s own paragraph, never on the old one');
     assert.ok(pane.includes('testID="commentary-show-all-here"') && pane.includes('הצג את כל המפרשים לפסקה זו') && pane.includes('testID="commentary-override-note"'), 'per-paragraph show-all');
-    assert.ok(pane.includes('isStale: () => !this.live.has(k)'), 'abandoned loads pause (shared/commentaryLoad.js)');
+    // The drawer's sessions live in src/services/commentarySessions.ts (shared with the reader's background preload).
+    const sessions = fs.readFileSync(path.join(ROOT, 'src/services/commentarySessions.ts'), 'utf8');
+    assert.ok(sessions.includes('isStale: () => !commentaryLive.has(k)') && pane.includes('commentaryLive.set(owner'), 'abandoned loads pause (shared/commentaryLoad.js)');
     assert.ok(pane.includes('prefetchLines') && readerSrc.includes('prefetchLines={prefetchLines}'), '‹ › neighbours prefetched');
     assert.ok(pane.includes('entryHtml(e, showNikkud, showCantillation)'), 'prepared entry HTML memoized');
   });
@@ -12640,7 +12853,10 @@ async function parallelWorksTests() {
     // (mergeParallelGroups / parallelGroups run in shared/commentaryLoad.js, the drawer's progressive loader.)
     const loader = fs.readFileSync(path.join(ROOT, 'shared/commentaryLoad.js'), 'utf8');
     assert.ok(loader.includes('mergeParallelGroups') && loader.includes('parallelGroups'), 'parallel groups merged by the loader');
-    for (const id of ['findParallels', 'createCommentaryLoad', 'parallel-group', 'parallel-group-name', 'parallel-section', 'parallel-focus-row', 'parallel-block', 'מקבילים', 'ספרים עצמאיים']) assert.ok(pane.includes(id), id);
+    // The progressive load (with the parallels) is built in src/services/commentarySessions.ts, shared with the reader's preload.
+    const sessions = fs.readFileSync(path.join(ROOT, 'src/services/commentarySessions.ts'), 'utf8');
+    for (const id of ['findParallels', 'createCommentaryLoad']) assert.ok(sessions.includes(id), id);
+    for (const id of ['commentarySession(', 'parallel-group', 'parallel-group-name', 'parallel-section', 'parallel-focus-row', 'parallel-block', 'מקבילים', 'ספרים עצמאיים']) assert.ok(pane.includes(id), id);
     assert.ok(!pane.includes('commentary-kind-') && !pane.includes('KIND_LABELS') && !pane.includes('setKindFilter'), 'no פרשנים / תרגומים / מקבילים category buttons');
     const picker = fs.readFileSync(path.join(ROOT, 'src/components/reader/CommentatorPicker.tsx'), 'utf8');
     assert.ok(pane.includes('items={pickerRows}') && pane.includes('pickerItems(ranked)') && picker.includes("'⇄ מקביל'") && picker.includes('commentary-picker-others') && picker.includes('לא מפרשים'), 'the dropdown lists commentators first, then a "לא מפרשים" part for parallels / cross-references, each row tagged');
